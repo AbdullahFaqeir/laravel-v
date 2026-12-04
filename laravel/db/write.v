@@ -321,6 +321,34 @@ pub fn (q Query) insert_many_returning[T](ctx context.Context, rows []Values) ![
 	return read_all[T](q.returning(scoped, dialect, 'insert', stmt, args)!, q.origin())
 }
 
+// insert_returning_row adds a row and returns it as the database stored
+// it, without mapping it to a type, for code that fills a struct of its
+// own from it.
+pub fn (q Query) insert_returning_row(ctx context.Context, values Values) !Row {
+	scoped := q.scoped(ctx)
+	dialect := dialect_of(scoped)!
+	stmt, args := q.insert_sql(dialect, 'insert into', plain_rows([values]))!
+	found := q.returning(scoped, dialect, 'insert', stmt, args)!
+	if found.len == 0 {
+		return NotFoundError{
+			table: q.from
+		}
+	}
+	return found[0]
+}
+
+// update_returning_rows changes the rows that match and returns them as
+// they are after the update, without mapping them to a type.
+pub fn (q Query) update_returning_rows(ctx context.Context, values Values) ![]Row {
+	if values.len == 0 {
+		return error('db: update_returning_rows needs at least one column to update')
+	}
+	scoped := q.scoped(ctx)
+	dialect := dialect_of(scoped)!
+	stmt, args := q.update_sql(dialect, values)!
+	return q.returning(scoped, dialect, 'update', stmt, args)
+}
+
 // update_returning changes the rows that match and returns them as they
 // are after the update. PostgreSQL and SQLite have a returning clause for
 // updates; MySQL and MariaDB have none.
