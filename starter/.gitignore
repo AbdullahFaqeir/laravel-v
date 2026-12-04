@@ -1,0 +1,5 @@
+.env
+.env.testing
+/storage/logs/*.log
+/app
+/main
