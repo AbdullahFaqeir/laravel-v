@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs every test: the framework's, the starter application's, the
-# database suites, and the Phase 0 spikes.
+# database suites, the sample package's, and the spikes.
 #
 # The database suites run on SQLite always, and on each server whose URL
 # is set (any database of a server whose user may create databases):
@@ -13,4 +13,5 @@ cd "$(dirname "$0")"
 (cd laravel && v -W test .)
 (cd starter && v -W test tests)
 (cd dbtests && v -W test .)
+(cd sample && v -W test tests)
 ./spikes/run.sh

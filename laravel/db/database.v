@@ -3,7 +3,7 @@ module db
 import context
 import sync
 import time
-import laravel.foundation
+import laravel.container
 
 // Connection describes one named connection.
 pub struct Connection {
@@ -262,7 +262,6 @@ fn (mut p Pool) prune() {
 
 const database_key = 'laravel.db'
 const connection_key = 'laravel.db.connection'
-const binding = 'db'
 
 // with_database returns a context whose queries run on d. Applications
 // don't need it: their contexts carry the database already.
@@ -270,25 +269,21 @@ pub fn with_database(parent context.Context, d &Database) context.Context {
 	return context.with_value(parent, database_key, context.Any(d))
 }
 
-// bind attaches the database to an application, at startup.
-pub fn bind(mut app foundation.App, d &Database) {
-	app.bind(binding, context.Any(d))
-}
-
-// from returns the database a context carries.
+// from returns the database a context carries: the one given to
+// with_database, or else the application's, which is a service in its
+// container.
 pub fn from(ctx context.Context) !&Database {
 	if v := ctx.value(database_key) {
 		if v is &Database {
 			return v
 		}
 	}
-	if app := foundation.app_from(ctx) {
-		if v := app.binding(binding) {
-			if v is &Database {
-				return v
-			}
+	if mut services := container.from(ctx) {
+		// The application registers its database as a finished service,
+		// so reading it never runs a factory.
+		return services.built[Database]() or {
+			return error('db: the application has no database; list a driver in drivers and set DATABASE_URL')
 		}
-		return error('db: the application has no database; list a driver in drivers and set DATABASE_URL')
 	}
 	return error('db: the context does not carry an application; pass the request or a context from the application')
 }

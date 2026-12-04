@@ -55,9 +55,10 @@ These should be reported upstream to vlang/v with minimal reproductions.
 
 ## The service container (`container/`)
 
-PHP Laravel and the Rust port have a service container, and this port will
-too. Before planning it, `container/container_test.v` checked what the design
-needs from V. Every check passes with `-W`:
+PHP Laravel and the Rust port have a service container, and so does this
+port: `laravel.container`, built after this spike. Before planning it,
+`container/container_test.v` checked what the design needs from V. Every
+check passes with `-W`:
 
 | Check | Result |
 | --- | --- |

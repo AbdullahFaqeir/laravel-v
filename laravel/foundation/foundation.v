@@ -5,6 +5,7 @@ module foundation
 
 import context
 import laravel.config
+import laravel.container
 
 pub const version = '0.1.0'
 
@@ -20,27 +21,24 @@ pub mut:
 	services context.Any = NoServices{}
 	root     string
 	routes   RouteLookup = unsafe { nil }
-mut:
-	bindings map[string]context.Any
+	// container holds the application's services: the framework's own,
+	// such as the database, and the ones providers and the application
+	// register.
+	container &container.Container = unsafe { nil }
 }
 
 pub struct NoServices {}
 
-// bind attaches a framework subsystem, such as the database, to the
-// application at startup. Subsystems read themselves back with binding.
-pub fn (mut a App) bind(name string, value context.Any) {
-	a.bindings[name] = value
-}
-
-pub fn (a &App) binding(name string) ?context.Any {
-	return a.bindings[name] or { return none }
-}
-
 const app_key = 'laravel.app'
 
-// with_app returns a context that carries app and its configuration.
+// with_app returns a context that carries app, its configuration and its
+// service container.
 pub fn with_app(parent context.Context, app &App) context.Context {
-	return context.with_value(config.with_config(parent, &app.config), app_key, context.Any(app))
+	mut ctx := context.with_value(config.with_config(parent, &app.config), app_key, context.Any(app))
+	if app.container != unsafe { nil } {
+		ctx = container.with(ctx, app.container)
+	}
+	return ctx
 }
 
 // app_from reads the application from a context.

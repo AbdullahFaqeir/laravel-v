@@ -4,16 +4,17 @@ A port of the Laravel framework to the V language. It follows the official
 Go port ([laravel/go-framework](https://github.com/laravel/go-framework))
 for how an application is put together: one `Options` struct describes the
 application, the application travels in a `context.Context`, and commands,
-migrations and seeders are explicit lists. It will keep Laravel's service
-container, as PHP Laravel and the Rust port
-([laravel/rust-framework](https://github.com/laravel/rust-framework)) have;
-see "The service container" below.
+migrations and seeders are explicit lists. It has Laravel's service
+container and service providers, built the way the Rust port
+([laravel/rust-framework](https://github.com/laravel/rust-framework))
+builds them; see "The service container" below.
 
 | Directory | What it is |
 | --- | --- |
 | `laravel/` | The framework (`import laravel`, `laravel.web`, `laravel.db`, ...) |
 | `starter/` | A new application, the equivalent of `laravel/laravel` |
 | `dbtests/` | The database tests that every supported database must pass |
+| `sample/` | A sample package and an application that uses it, with the service container |
 | `spikes/` | Experiments that checked a design against the V compiler first |
 
 ## Status
@@ -23,7 +24,7 @@ see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Core done on four databases; see "What Phase 2 doesn't have yet" |
-| - | Service container | Planned; `spikes/container` proves the mechanics |
+| - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
 
@@ -147,13 +148,117 @@ Measured against the Go port's database layer, method by method:
 
 ## The service container
 
-PHP Laravel and the Rust port have a service container; the Go port has
-none. This port will have one. `spikes/container` proves what the design
-needs from V: services keyed by type, `instance`, `singleton` and `bind`,
-interfaces as contracts, a singleton built once when many threads ask
-first, a service that depends on itself reported with its chain, a failed
-factory tried again, and a struct built from its `@[Inject]` fields at
-compile time. The plan is in the study doc.
+PHP Laravel and the Rust port have a service container; the Go port has a
+typed `Services` struct instead. This port has both, each as its port has
+it. The container follows the Rust port's source: the same lifetimes, the
+same rules, the same start-up order, and its error messages.
+
+Register services while the application starts, in `bootstrap/app.v`:
+
+```v
+pub fn options() laravel.Options {
+	return laravel.Options{
+		// ...
+		providers: [inspire.provider]
+		register:  register
+	}
+}
+
+fn register(mut app laravel.Registrar) {
+	// Read and check settings now, so a missing one stops the application.
+	mut env := app.env()
+	key := env.require('STRIPE_KEY')
+	// Built the first time something asks, then shared.
+	app.singleton[Stripe](fn [key] (mut app container.Resolver) !&Stripe {
+		return stripe.new(key)
+	})
+	// A contract: handlers ask for Geocoder, and tests swap in a fake.
+	app.singleton_as[Geocoder](fn (mut app container.Resolver) !Geocoder {
+		return Mapbox{}
+	})
+	// A service that needs another resolves it in its factory.
+	app.singleton[Checkout](fn (mut app container.Resolver) !&Checkout {
+		return &Checkout{
+			stripe: app.resolve[Stripe]()!
+		}
+	})
+}
+```
+
+`sample/` holds this as a running application, with a package of its own
+and tests that swap its services for fakes.
+
+Use services anywhere the application runs:
+
+```v
+pub fn store(mut r web.Request) web.Response {
+	checkout := container.inject[Checkout](r) // a failure answers 500
+	// ...
+}
+
+stripe := container.resolve[Stripe](ctx)! // commands, jobs, your own code
+```
+
+| To | Use |
+| --- | --- |
+| Register a finished value | `app.instance(&Pricing{...})`, `app.instance_as[I](value)` |
+| Build once, on first use | `app.singleton[T](factory)`, `app.singleton_as[I](factory)` |
+| Build every time, in the request that asks | `app.bind[T](factory)`, `app.bind_as[I](factory)`; the factory reads the request through `app.context()` |
+| Build a struct from its `@[container.Inject]` fields | `app.singleton_struct[T]()`, `app.bind_struct[T]()`, or `app.build[T]()` in a factory |
+| Resolve | `container.inject[T](r)` and `inject_as[I](r)` in handlers; `container.resolve[T](ctx)!` and `resolve_as[I](ctx)!` elsewhere |
+| Check a service when the application starts | Resolve it in `booted`, or in a provider's `boot` |
+| Swap a service in a test | `client.swap(&fake)`, `client.swap_as[I](fake)` |
+
+The rules are the Rust port's. A singleton is built once, however many
+threads ask first. Registering a type again replaces the earlier
+registration. A resolution fails when the service isn't registered, when it
+depends on itself (the error shows the chain, as in `A → B → A`), or when
+its factory fails or panics; the next resolution builds it again.
+
+**Service providers** are how a package adds itself to an application:
+
+```v
+pub const provider = laravel.ServiceProvider{
+	name:     'inspire'
+	config:   fn (mut cfg config.Config, mut env config.Env) {} // defaults
+	register: fn (mut app laravel.Registrar) {
+		app.singleton[Quotes](new_quotes)
+		app.web_routes(routes)
+		app.commands(console.Command(QuoteCommand{}))
+		app.migrations(migrations)
+	}
+	boot:     fn (mut app container.Resolver) ! {} // start-up checks
+}
+```
+
+All three functions are optional. The application starts in this order:
+each provider's `config`, the application's `configure`, the framework's
+own services (the database is one), each provider's `register`, the
+application's `register`, the start-up checks, each provider's `boot`, and
+the application's `booted`. So the application can replace anything a
+package registers, and a boot hook that fails stops the application and
+names the provider.
+
+What differs from the Rust port, because of V:
+
+- Rust finds `#[singleton]` and `#[bind]` functions at compile time. V
+  can't find functions by attribute, so services are registered by a call.
+- Rust resolves a handler's `Inject<T>` arguments. Here a handler calls
+  `container.inject[T](r)`.
+- A concrete service and an interface need two functions, `resolve` and
+  `resolve_as`, because one returns `&T` and the other the interface.
+- A provider is a struct of three optional functions, not a trait, as
+  migrations, seeders and drivers already are in this port.
+- Rust reads the current request from a task-local context. A factory here
+  receives it as `app.context()`.
+- Rust checks at start-up that every injected service is registered. V
+  can't see what a handler will ask for, so resolve what must exist in
+  `booted`.
+- Typed configuration sections (`Section<T>`) aren't ported yet: read the
+  environment in `register`.
+- A provider can add routes, middleware, commands, migrations and seeders.
+  The Rust port's other builders (views, events, schedule, mail, cache,
+  queue) come with those subsystems.
 
 ## Differences from the Go port
 

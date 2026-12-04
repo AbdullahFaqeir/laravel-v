@@ -5,6 +5,7 @@ import context
 import os
 import laravel.config
 import laravel.console
+import laravel.container
 import laravel.db
 import laravel.foundation
 import laravel.middleware
@@ -55,6 +56,19 @@ pub:
 	routes     Routes
 	middleware fn (mut m Middleware, cfg &config.Config) = unsafe { nil }
 	commands   []console.Command
+	// providers lists the service providers of the packages the
+	// application uses, in the order they run.
+	providers []ServiceProvider
+	// register registers the application's own services in the service
+	// container. It runs after every provider's register, so it can
+	// replace a package's service.
+	register fn (mut app Registrar) = unsafe { nil }
+	// booted runs once when the application starts, after every
+	// provider's boot. It may resolve a service, so that one that can't
+	// be built stops the application before it serves.
+	booted fn (mut app container.Resolver) ! = unsafe { nil }
+	// services builds your typed Services struct, the simplest way to
+	// share what your application builds once: services.from(ctx).
 	services   ServicesBuilder = unsafe { nil }
 	// drivers lists the database drivers the application compiles in, such
 	// as sqlite.driver. DATABASE_URL picks one by its scheme.
@@ -118,11 +132,21 @@ pub fn find_root() string {
 
 // new builds the application and checks it. Problems such as invalid
 // environment variables or conflicting routes are all reported together.
+//
+// The application is put together in this order: the configuration (each
+// provider's config, then the application's configure), the framework's
+// own services, each provider's register, the application's register, the
+// checks, each provider's boot, and the application's booted.
 pub fn new(opts Options) !&Application {
 	root := if opts.root != '' { os.real_path(opts.root) } else { find_root() }
 	mut env := if opts.testing { config.read_testing_env(root) } else { config.read_env(root) }
 	env.with(opts.env)
 	mut cfg := config.from_env(mut env)
+	for provider in opts.providers {
+		if provider.config != unsafe { nil } {
+			provider.config(mut cfg, mut env)
+		}
+	}
 	if opts.configure != unsafe { nil } {
 		opts.configure(mut cfg, mut env)
 	}
@@ -131,23 +155,70 @@ pub fn new(opts Options) !&Application {
 		env:    env
 		root:   root
 	}
+	app.container = container.new(&app.config, env)
+	mut registrar := &Registrar{
+		services: app.container.registrar()
+	}
+
+	// The framework's own services come first, so a provider or the
+	// application can replace one.
+	settings := database_settings(app.config.database, opts.drivers, root)
+	mut database_problems := db.check(settings)
+	if app.config.database.default != '' && settings.default !in settings.connections {
+		database_problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
+	}
+	if database_problems.len == 0 && settings.connections.len > 0 {
+		registrar.services.instance[db.Database](db.open(settings)!)
+	}
+
+	mut names := map[string]bool{}
+	mut provider_problems := []string{}
+	for provider in opts.providers {
+		if provider.name == '' {
+			provider_problems << 'providers: every service provider needs a name'
+			continue
+		}
+		if provider.name in names {
+			provider_problems << 'providers: `${provider.name}` is listed twice'
+		}
+		names[provider.name] = true
+		registrar.services.provider = provider.name
+		if provider.register != unsafe { nil } {
+			provider.register(mut registrar)
+		}
+	}
+	registrar.services.provider = ''
+	if opts.register != unsafe { nil } {
+		opts.register(mut registrar)
+	}
 
 	mut m := Middleware{
 		global: [web.Middleware(middleware.SpoofMethods{})]
+	}
+	for change in registrar.middleware {
+		change(mut m, &app.config)
 	}
 	if opts.middleware != unsafe { nil } {
 		opts.middleware(mut m, &app.config)
 	}
 
-	mut router := routing.new_router()
+	mut web_files := registrar.web.clone()
 	if opts.routes.web != unsafe { nil } {
-		mut group := router.middleware(...m.web).labelled('web')
-		opts.routes.web(mut group, &app.config)
+		web_files << opts.routes.web
 	}
+	mut api_files := registrar.api.clone()
 	if opts.routes.api != unsafe { nil } {
-		prefix := '/' + opts.routes.api_prefix.trim('/')
+		api_files << opts.routes.api
+	}
+	mut router := routing.new_router()
+	for routes in web_files {
+		mut group := router.middleware(...m.web).labelled('web')
+		routes(mut group, &app.config)
+	}
+	prefix := '/' + opts.routes.api_prefix.trim('/')
+	for routes in api_files {
 		mut group := router.prefix(prefix).middleware(...m.api).json().labelled('api')
-		opts.routes.api(mut group, &app.config)
+		routes(mut group, &app.config)
 	}
 	mut table := router.table()
 	public := os.join_path(root, 'public')
@@ -155,24 +226,27 @@ pub fn new(opts Options) !&Application {
 		table.serve_public(public)
 	}
 
+	mut commands := registrar.commands.clone()
+	commands << opts.commands
+	mut migrations := registrar.migrations.clone()
+	migrations << opts.migrations
+	seeders := merge_seeders(registrar.seeders, opts.seeders)
+
 	mut problems := env.problems()
 	problems << table.compile()
-	settings := database_settings(app.config.database, opts.drivers, root)
-	problems << db.check(settings)
-	if app.config.database.default != '' && settings.default !in settings.connections {
-		problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
-	}
-	problems << db.check_migrations(opts.migrations)
-	problems << check_seeders(opts.seeders)
-	mut names := map[string]bool{}
+	problems << database_problems
+	problems << provider_problems
+	problems << db.check_migrations(migrations)
+	problems << check_seeders(seeders)
+	mut command_names := map[string]bool{}
 	for c in builtin_commands() {
-		names[c.name()] = true
+		command_names[c.name()] = true
 	}
-	for c in opts.commands {
-		if c.name() in names {
+	for c in commands {
+		if c.name() in command_names {
 			problems << 'console: the command "${c.name()}" is defined twice'
 		}
-		names[c.name()] = true
+		command_names[c.name()] = true
 	}
 	if problems.len > 0 {
 		return StartupError{
@@ -183,28 +257,56 @@ pub fn new(opts Options) !&Application {
 	app.routes = fn [table] (name string) ?string {
 		return table.lookup(name)
 	}
-	if settings.connections.len > 0 {
-		database := db.open(settings)!
-		db.bind(mut app, database)
-	}
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
 	mut bg := context.background()
+	base := foundation.with_app(bg, app)
+	app.container.use_context(base)
+
+	// Booting builds no service by itself: each is built the first time
+	// something asks for it. A boot hook that resolves one checks it now.
+	mut resolver := app.container.resolver(base)
+	for provider in opts.providers {
+		if provider.boot != unsafe { nil } {
+			mut hooked := Hooked{}
+			run_hook(provider.boot, mut resolver, mut hooked)
+			if failed := hooked.failed {
+				return StartupError{
+					problems: ['booting `${provider.name}` failed: ${failed.msg()}']
+				}
+			}
+		}
+	}
+	if opts.booted != unsafe { nil } {
+		mut hooked := Hooked{}
+		run_hook(opts.booted, mut resolver, mut hooked)
+		if failed := hooked.failed {
+			return StartupError{
+				problems: ['booting the application failed: ${failed.msg()}']
+			}
+		}
+	}
+
 	return &Application{
-		base:     foundation.with_app(bg, app)
-		app:      app
-		table:    table
-		health:   opts.routes.health
-		commands: opts.commands
-		migrations: opts.migrations
-		seeders:  opts.seeders
-		drivers:  opts.drivers
-		handler:  web.through(fn [table] (mut r web.Request) web.Response {
+		base:       base
+		app:        app
+		table:      table
+		health:     opts.routes.health
+		commands:   commands
+		migrations: migrations
+		seeders:    seeders
+		drivers:    opts.drivers
+		handler:    web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)
-		dotenv:   env.dotenv()
+		dotenv:     env.dotenv()
 	}
+}
+
+// container is the application's service container.
+pub fn (a &Application) container() &container.Container {
+	return a.app.container
 }
 
 // use_context makes ctx the context that every request and command of
