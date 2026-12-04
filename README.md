@@ -1,62 +1,180 @@
 # Laravel for V
 
-A port of the Laravel framework to the V language, modelled on the official
-Go port ([laravel/go-framework](https://github.com/laravel/go-framework)):
-one `Options` struct describes the application, the application travels in a
-`context.Context`, and there are no globals, no service container and no
-facades.
+A port of the Laravel framework to the V language. It follows the official
+Go port ([laravel/go-framework](https://github.com/laravel/go-framework))
+for how an application is put together: one `Options` struct describes the
+application, the application travels in a `context.Context`, and commands,
+migrations and seeders are explicit lists. It will keep Laravel's service
+container, as PHP Laravel and the Rust port
+([laravel/rust-framework](https://github.com/laravel/rust-framework)) have;
+see "The service container" below.
 
 | Directory | What it is |
 | --- | --- |
-| `laravel/` | The framework (`import laravel`, `laravel.web`, `laravel.routing`, ...) |
+| `laravel/` | The framework (`import laravel`, `laravel.web`, `laravel.db`, ...) |
 | `starter/` | A new application, the equivalent of `laravel/laravel` |
-| `spikes/` | Phase 0 experiments that checked the design against the V compiler |
+| `dbtests/` | The database tests that every supported database must pass |
+| `spikes/` | Experiments that checked a design against the V compiler first |
 
-Status: **Phase 1 (core kernel) done.** See the roadmap in the study doc.
+## Status
+
+| Phase | What | State |
+| --- | --- | --- |
+| 0 | Prove V can carry the design | Done |
+| 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
+| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Core done on four databases; see "What Phase 2 doesn't have yet" |
+| - | Service container | Planned; `spikes/container` proves the mechanics |
 
 ## Requirements
 
-- V 0.5.2 at commit 3c1ca71 or later (`v version`)
+- V 0.5.2 at commit 3c1ca71 or later (`v version`).
 - Link the framework so applications can import it:
   `ln -s "$PWD/laravel" ~/.vmodules/laravel`
+- For the database you use, its client library and headers:
+
+| Database | Driver | Debian and Ubuntu | macOS (Homebrew) |
+| --- | --- | --- | --- |
+| SQLite | `laravel.db.sqlite` | `libsqlite3-dev` | included |
+| PostgreSQL | `laravel.db.postgres` | `libpq-dev` | `libpq` |
+| MySQL, MariaDB | `laravel.db.mysql` | `libmysqlclient-dev` or `libmariadb-dev` | `mysql-client` or `mariadb-connector-c` |
+
+A program compiles only the drivers it lists, so an application on
+PostgreSQL needs only `libpq`.
 
 ## Running the starter
 
 ```sh
 cd starter
 cp .env.example .env
+v run . migrate          # creates storage/database.sqlite and its tables
+v run . db:seed
 v run .                  # serves on http://127.0.0.1:8000
-v run . route:list       # or: list, about, inspire
+v run . route:list       # or: list, about, migrate:status, inspire
 v -W test tests          # feature tests
 ```
 
-Build with `-W` (warnings are errors) so a misspelled attribute name fails.
+Build with `-W` (warnings are errors), so a misspelled attribute name fails.
 
 ## Tests
 
-`./test.sh` runs the framework, starter and spike suites.
+`./test.sh` runs everything. The database suites in `dbtests/` always run on
+SQLite, and on each server whose URL you set:
 
-## What Phase 1 includes
+```sh
+LARAVEL_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/laravel \
+LARAVEL_TEST_MYSQL_URL=mysql://root@127.0.0.1:3306/laravel \
+LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel ./test.sh
+```
 
-- `.env` and environment reading with typed getters; every invalid or missing
-  variable and every routing conflict is listed at startup, and the app exits
-  before serving.
-- Router: `{param}` segments, prefixes, groups, named routes and URL generation,
-  405 with `Allow`, HEAD answered by GET routes, fallback route, files from
-  `public/`.
-- Kernel: health route before middleware, request IDs, trailing-slash
-  removal, method spoofing (`_method`), global/web/api middleware, panic
-  recovery to 500, JSON or HTML error rendering (details only with `APP_DEBUG`).
-- Services built once per application and read with `services.from(ctx)`.
+The same checks pass on SQLite 3.45, PostgreSQL 16, MySQL 8.0 and MariaDB
+10.11, with both MySQL's and MariaDB's client library.
+
+## Phase 1: the core kernel
+
+- `.env` and environment reading with typed getters. Every invalid or
+  missing variable and every routing conflict is listed at startup, and the
+  application exits before serving.
+- Router with the Go port's rules: literal segments beat `{param}`, which
+  beats `{wildcard...}`; two routes that could match the same request stop
+  the application; optional `{param?}`; constraints; named routes and URL
+  generation; 405 with `Allow`; fallbacks per prefix; files from `public/`.
+- Kernel: health route before middleware, request IDs, method spoofing,
+  global, web and API middleware, request size limits, panic recovery, and
+  JSON or HTML error rendering at every middleware layer.
 - Console: `serve`, `list`, `route:list`, `about`, and your own commands.
-- Serving on `fasthttp` (epoll) with graceful shutdown on SIGINT/SIGTERM.
-- `laravel.laraveltest`: an in-process client with `assert_ok`, `assert_json`,
-  `assert_see`, command assertions and more; each test builds its own app.
+  A command's result goes to standard output, and what it says about its
+  work to standard error.
+- `laravel.laraveltest`: an in-process client with response, command and
+  database assertions.
 
-## Differences from the Go port so far
+## Phase 2: the database
+
+- **Drivers** for SQLite, PostgreSQL, and MySQL and MariaDB. Values are
+  always bound, never written into the SQL. Times are stored and read in
+  UTC. Failures have the same kind on every database:
+  `db.failure_of(err) == .unique_violation`.
+- **Connections**: a pool per connection (10 by default,
+  `DB_MAX_CONNECTIONS`), opened on first use. The pool checks an idle
+  connection before reusing it, closes one that sat for five minutes, and
+  drops one that broke. Named connections, and `init` statements for each
+  new connection.
+- **Raw queries**: `db.select[T]`, `db.select_one[T]`, `db.exec`,
+  `db.unprepared`, with `?` placeholders on every database and lists that
+  expand.
+- **Query builder**: `db.table('posts').where_gt('votes', 100).order_by('id').get[Post](r)!`
+  with conditions, joins, grouping, aggregates, locks, inserts, updates,
+  deletes and pagination. Queries are values: each clause returns a new one.
+- **Transactions**: `db.transaction`, savepoints for nested ones,
+  `transaction_value`, `transaction_with_attempts` for deadlocks,
+  `db.after_commit`, `db.outside`, and `db.begin` to manage one yourself.
+- **Schema builder**: `schema.create`, `alter`, `rename`, `drop`, column
+  types and modifiers, indexes and foreign keys, written for each database.
+- **Migrations**: forward-only, each in a transaction with its record.
+  `migrate` holds a lock in the database, so two deployments at once don't
+  run a migration twice, and offers to create a missing database.
+  `migrate:status`, `migrate:fresh`, `make:migration`.
+- **Seeding**: `db:seed` in one transaction; seeders may call other
+  seeders, and each runs once in a run.
+- **Pagination** in Laravel's JSON shape; `r.page(15)` reads the page from
+  the request.
+- **Testing**: with `refresh_database`, a test never uses the database
+  that `DATABASE_URL` names. On SQLite each client gets a database in
+  memory. On PostgreSQL, MySQL and MariaDB each test program borrows a
+  numbered copy beside yours, such as `laravel_test_1`, creates it when it
+  must, and rebuilds it when your source changes. Each test runs in a
+  transaction that is never committed.
+
+### What Phase 2 doesn't have yet
+
+Measured against the Go port's database layer, method by method:
+
+- **Query builder**: 72 of its 150 methods. Missing: chunking and
+  streaming, cursor pagination, `returning`, upserts, unions, subqueries
+  and `where_exists`, closure joins, `having`, date, JSON, full-text and
+  vector conditions, `skip_locked` and `no_wait`.
+- **Schema builder**: 49 of its 81 table methods. Missing: changing a
+  column (`change`), check constraints, comments, generated columns,
+  full-text, spatial and vector indexes, and reading a table's indexes and
+  foreign keys. On SQLite, a change that needs the table rebuilt is an
+  error that says so, where the Go port rebuilds the table.
+- **Not started**: read and write connections (replicas), squashing
+  migrations (`schema:dump`), `DB_TIME_PRECISION`, query logging and
+  listeners, seeding a test database once (`seed_once`).
+- **Not tested**: TLS to a database server, and PostgreSQL through
+  PgBouncer.
+
+## The service container
+
+PHP Laravel and the Rust port have a service container; the Go port has
+none. This port will have one. `spikes/container` proves what the design
+needs from V: services keyed by type, `instance`, `singleton` and `bind`,
+interfaces as contracts, a singleton built once when many threads ask
+first, a service that depends on itself reported with its chain, a failed
+factory tried again, and a struct built from its `@[Inject]` fields at
+compile time. The plan is in the study doc.
+
+## Differences from the Go port
+
+A few things differ, because of what V allows:
 
 - Route files export `web_routes` and `api_routes`: a function named `web`
   would clash with the `laravel.web` import in the same file.
-- Eager loading will be `with_('relation')`, since `with` is a V keyword.
-- Attributes are typed schemas, such as `@[model.HasMany]`, instead of
-  string tags.
+- `insert(ctx, values)` takes one row, and `insert_many(ctx, rows)` several;
+  `db.row({...})` makes a row for a list.
+- `db.in_list(items)` for Go's `db.In`, and `enumeration()` for `Enum()`.
+- A single value that may be NULL is read as `db.Value`, since V's
+  generics don't take option types: `value.string_or('')`.
+- Go passes a `*db.DB` around; here the context carries the database, so
+  `db.begin(ctx)` returns the transaction and `tx.context()` its context.
+- A test client on a server database ends the clients made before it,
+  since V has no hook that runs when a test function returns. Pass
+  `keep_clients: true` to use two at once.
+- The test database's copy is rebuilt when the application's source
+  changes, not when the test binary does: V builds a different binary from
+  the same source each time.
+- `db.failure_of` also reports `.not_null_violation`, which the Go port
+  doesn't distinguish, and `db:wipe` comes from PHP Laravel.
+- Or-conditions such as `or_where_in` and `or_where_null` come from PHP
+  Laravel.
+
+Notes about the V compiler found along the way are in `spikes/README.md`.

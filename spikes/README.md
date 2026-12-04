@@ -1,4 +1,4 @@
-# Phase 0 spikes: can V carry a Go-style Laravel?
+# Spikes: can V carry Laravel's design?
 
 Each spike tests one part of the planned API against a real V compiler:
 V 0.5.2, commit 3c1ca71, built 4 Dec 2026. Run them all with `./run.sh`.
@@ -46,10 +46,35 @@ All spikes build with `-W` (warnings are errors).
 | `json` module removed | Use `json2` |
 | `net.http.Server.stop()` waits up to `accept_timeout` (30 s) | Irrelevant once we serve through `fasthttp`, which has `shutdown(timeout:)` |
 
+| A closure that captures a value of a generic type inside a generic function needs the type listed (found in Phase 2) | Write `fn [factory] [T](...)`, with the generic list after the captures |
+| A smart cast doesn't survive `unsafe { v }`: after `if v is &T { x := unsafe { v } }`, `x` is still the interface in C | Return the cast value from a small function |
+| A function in `module main` named like a C library function, such as `mysql_options`, fails to compile | Give it another name; functions in other modules are prefixed |
+| Two builds of the same source give different binaries: the debug information holds a temporary path | Hash the source, not the binary, to tell whether something changed |
+
 These should be reported upstream to vlang/v with minimal reproductions.
+
+## The service container (`container/`)
+
+PHP Laravel and the Rust port have a service container, and this port will
+too. Before planning it, `container/container_test.v` checked what the design
+needs from V. Every check passes with `-W`:
+
+| Check | Result |
+| --- | --- |
+| Services keyed by their type (`typeof[T]().idx`), registered and resolved through generics | Pass |
+| `instance` (a finished value), `singleton` (built on first use, then shared), `bind` (built every time) | Pass |
+| Contracts: an interface registered under its own type, kept in a box on the heap, and replaced by registering again, as a test's fake would | Pass |
+| A service that isn't registered, and a factory that fails, are errors; the failed factory runs again on the next resolution | Pass |
+| A service that depends on itself is an error that shows the chain (`A -> B -> A`), found without global state | Pass |
+| Sixteen threads asking for a singleton first build it once and get the same one | Pass |
+| A struct is built from its `@[Inject]` fields at compile time | Pass |
+
+Two things V can't do, which shape the plan: it has no runtime reflection, so
+nothing can be built from a constructor's parameter types as in PHP, and no
+way to find every function that carries an attribute, so services are listed
+by providers or by the application, not discovered.
 
 ## Not covered yet
 
-- PostgreSQL and MySQL: their C client headers are not installed in this sandbox.
 - Typed columns generated from models (we use string column names, as in Go).
-- Templates, sessions, queues and the rest: Phase 1 and later.
+- Templates, sessions, queues and the rest: Phase 3 and later.
