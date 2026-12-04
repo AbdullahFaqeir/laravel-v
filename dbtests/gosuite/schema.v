@@ -966,3 +966,85 @@ fn failures_classify_checks(ctx context.Context) ! {
 		check(db.failure_of(err) == .unique_violation, 'a duplicate key failed as ${db.failure_of(err)}, want a unique violation')!
 	}
 }
+
+// These two are the Go port's json_column_test.go tests. A field marked
+// @[laravel.db.JsonColumn] takes the place of the Go port's db.JSON[T].
+
+pub struct Preferences {
+pub:
+	theme  string
+	digest bool
+}
+
+struct Account {
+	id          i64 @[json: '-']
+	name        string
+	steps       []string     @[laravel.db.JsonColumn]
+	preferences ?Preferences @[laravel.db.JsonColumn]
+}
+
+struct NoteRow {
+	steps []string @[laravel.db.JsonColumn]
+}
+
+fn json_column_cases() []Case {
+	return [
+		Case{'JSON columns bind, scan and encode their value', json_columns_bind_and_scan},
+		Case{'JSON columns reject invalid JSON', json_columns_reject_invalid_json},
+	]
+}
+
+fn json_columns_bind_and_scan(ctx context.Context) ! {
+	create(ctx, 'jsontest_accounts', fn (mut table schema.Blueprint) {
+		table.id()
+		table.string('name')
+		table.json('steps')
+		table.jsonb('preferences').nullable()
+	})!
+	defer {
+		drop(ctx, 'jsontest_accounts')
+	}
+	accounts := db.table('jsontest_accounts')
+	accounts.insert_many(ctx, [
+		{
+			'name':        db.Value('taylor')
+			'steps':       db.json(['Log in', 'Open "Billing"'])
+			'preferences': db.json(Preferences{
+				theme:  'dark'
+				digest: true
+			})
+		},
+		{
+			'name':        db.Value('abigail')
+			'steps':       db.json([]string{})
+			'preferences': db.null
+		},
+	])!
+
+	dark := accounts.where('preferences->theme', '=', 'dark').pluck[string](ctx, 'name')!
+	check(dark == ['taylor'], 'the accounts whose preferences->theme is dark are ${dark}, want [taylor]')!
+
+	found := accounts.order_by('id').get[Account](ctx)!
+	check(found.len == 2, 'got ${found.len} accounts, want 2')!
+	taylor := found[0]
+	second := found[1]
+	preferences := taylor.preferences or { return error("taylor's preferences scan as none") }
+	check(taylor.steps == ['Log in', 'Open "Billing"'] && preferences.theme == 'dark'
+		&& preferences.digest, 'taylor scans as ${taylor.steps} and ${preferences}')!
+	no_preferences := if _ := second.preferences { false } else { true }
+	check(second.steps.len == 0 && no_preferences, 'abigail scans as ${second.steps} and ${second.preferences}, want an empty list and none')!
+}
+
+fn json_columns_reject_invalid_json(ctx context.Context) ! {
+	create(ctx, 'jsontest_notes', fn (mut table schema.Blueprint) {
+		table.id()
+		table.text('steps')
+	})!
+	defer {
+		drop(ctx, 'jsontest_notes')
+	}
+	db.exec(ctx, 'insert into jsontest_notes (steps) values (?)', 'not json')!
+	if _ := db.select_one[NoteRow](ctx, 'select steps from jsontest_notes') {
+		return error("scanning text that isn't JSON succeeded")
+	}
+}
