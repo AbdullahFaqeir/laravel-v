@@ -262,3 +262,16 @@ pub fn (q Query) cursor[T](ctx context.Context) !Cursor[T] {
 		strict: q.every_column()
 	}
 }
+
+// cursor runs a query written in SQL once and reads its rows one at a
+// time, building each value only when the loop reaches it:
+//
+//	mut posts := db.cursor[Post](r, 'select * from posts where votes > ? order by votes desc', 10)!
+//	for posts.next()! {
+//		println(posts.row.title)
+//	}
+pub fn cursor[T](ctx context.Context, stmt string, args ...Value) !Cursor[T] {
+	return Cursor[T]{
+		found: run_query(ctx, stmt, args)!
+	}
+}

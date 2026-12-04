@@ -110,6 +110,7 @@ pub fn run(ctx context.Context) ! {
 	cases << json_cases()
 	cases << join_cases()
 	cases << write_cases()
+	cases << aggregate_cases()
 	for c in cases {
 		reset(ctx)!
 		c.run(ctx) or { return error('${c.name} (${db.dialect_of(ctx)!}): ${err.msg()}') }
