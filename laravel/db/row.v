@@ -32,6 +32,21 @@ pub:
 	name string
 }
 
+// Default marks a column that has a default in the database:
+// `status string @[laravel.db.Default]`. A model created with the field
+// left at its zero value leaves the column out, so the database fills
+// it, and then reads the stored value back into the field.
+@[attribute]
+pub struct Default {}
+
+// DefaultColumn is Default for a column that isn't named after its
+// field: `status string @[laravel.db.DefaultColumn(name: 'state')]`.
+@[attribute]
+pub struct DefaultColumn {
+pub:
+	name string
+}
+
 // Skip marks a field that isn't a column: `unread int @[laravel.db.Skip]`.
 @[attribute]
 pub struct Skip {}
@@ -345,8 +360,8 @@ pub fn fill[T](row Row, source Source) !T {
 fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing []string) !T {
 	mut m := T{}
 	$for field in T.fields {
-		column := meta.value(field.attrs, 'Column', 'name') or { field.name }
-		skip := meta.has(field.attrs, 'Skip')
+		column := column_name(field.attrs, field.name)
+		skip := meta.has(field.attrs, 'Skip') || is_relation(field.attrs)
 		embed := meta.has(field.attrs, 'Embed')
 		if !skip && meta.has(field.attrs, 'JsonColumn') {
 			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
@@ -419,4 +434,284 @@ pub fn read[T](row Row, source Source) !T {
 	mut holder := []T{len: 1}
 	scan(mut holder[0], row.values[0], row.columns[0])!
 	return holder[0]
+}
+
+
+// merge sets the fields of a struct whose columns a row holds, and
+// leaves the others as they are: for a write that reads back the columns
+// it changed.
+pub fn merge[T](mut m T, row Row) ! {
+	merge_fields(mut m, row, '', T.name.all_after_last('.'))!
+}
+
+fn merge_fields[T](mut m T, row Row, prefix string, owner string) ! {
+	$for field in T.fields {
+		column := column_name(field.attrs, field.name)
+		if meta.has(field.attrs, 'Skip') || is_relation(field.attrs) {
+		} else if meta.has(field.attrs, 'JsonColumn') {
+			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
+			if v := row.get(name) {
+				decode_json(mut m.$(field.name), v, name, '${owner}.${field.name}')!
+			}
+		} else {
+			$if field.is_embed {
+				merge_fields(mut m.$(field.name), row, prefix, owner)!
+			} $else $if field.typ is $option {
+				if v := row.get(prefix + column) {
+					scan(mut m.$(field.name), v, prefix + column)!
+				}
+			} $else $if field.typ is time.Time {
+				if v := row.get(prefix + column) {
+					scan(mut m.$(field.name), v, prefix + column)!
+				}
+			} $else $if field.typ is $struct {
+				if meta.has(field.attrs, 'Embed') {
+					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
+					merge_fields(mut m.$(field.name), row, prefix + inner + '_', owner)!
+				}
+			} $else {
+				if v := row.get(prefix + column) {
+					scan(mut m.$(field.name), v, prefix + column)!
+				}
+			}
+		}
+	}
+}
+
+// ColumnInfo describes one column that a struct's fields map to.
+pub struct ColumnInfo {
+pub:
+	// name is the column's name.
+	name string
+	// field is the name of the field it fills, with the fields it is
+	// inside for an embedded struct: total.amount.
+	field string
+	// fallback is a column that has a default in the database.
+	fallback bool
+}
+
+// columns_of lists the columns that the fields of T map to, in the
+// fields' order, by the rules that rows fill structs by.
+pub fn columns_of[T]() []ColumnInfo {
+	mut out := []ColumnInfo{}
+	// An array element gives a zero value of any type: T{} here would
+	// name a struct of this module that has the same name as T.
+	holder := []T{len: 1}
+	collect_columns(holder[0], '', '', mut out)
+	return out
+}
+
+fn collect_columns[T](m T, prefix string, path string, mut out []ColumnInfo) {
+	$for field in T.fields {
+		fallback := meta.has(field.attrs, 'Default') || meta.has(field.attrs, 'DefaultColumn')
+		column := column_name(field.attrs, field.name)
+		if meta.has(field.attrs, 'Skip') || is_relation(field.attrs) {
+		} else if meta.has(field.attrs, 'JsonColumn') {
+			out << ColumnInfo{
+				name:     prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
+				field:    path + field.name
+				fallback: fallback
+			}
+		} else {
+			$if field.is_embed {
+				collect_columns(m.$(field.name), prefix, path, mut out)
+			} $else $if field.typ is $option {
+				out << ColumnInfo{prefix + column, path + field.name, fallback}
+			} $else $if field.typ is time.Time {
+				out << ColumnInfo{prefix + column, path + field.name, fallback}
+			} $else $if field.typ is $struct {
+				if meta.has(field.attrs, 'Embed') {
+					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
+					collect_columns(m.$(field.name), prefix + inner + '_', path + field.name + '.', mut
+						out)
+				}
+			} $else {
+				out << ColumnInfo{prefix + column, path + field.name, fallback}
+			}
+		}
+	}
+}
+
+// column_name returns the column a field reads: the one its Column or
+// DefaultColumn attribute names, or the field's name.
+fn column_name(attrs []string, field string) string {
+	return meta.value(attrs, 'Column', 'name') or {
+		meta.value(attrs, 'DefaultColumn', 'name') or { field }
+	}
+}
+
+// is_relation reports whether a field holds related models, which the
+// model package fills, and no column does.
+fn is_relation(attrs []string) bool {
+	for name in ['BelongsTo', 'HasOne', 'HasMany', 'BelongsToMany', 'HasOneThrough', 'HasManyThrough',
+		'MorphTo', 'MorphOne', 'MorphMany', 'MorphToMany', 'Aggregate'] {
+		if meta.has(attrs, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// values_of returns the value of each column that the fields of a struct
+// map to: the reverse of filling a struct from a row.
+pub fn values_of[T](m T) Values {
+	mut out := Values{}
+	collect_values(m, '', mut out)
+	return out
+}
+
+fn collect_values[T](m T, prefix string, mut out Values) {
+	$for field in T.fields {
+		column := column_name(field.attrs, field.name)
+		if meta.has(field.attrs, 'Skip') || is_relation(field.attrs) {
+		} else if meta.has(field.attrs, 'JsonColumn') {
+			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
+			out[name] = json_field_value(m.$(field.name))
+		} else {
+			$if field.is_embed {
+				collect_values(m.$(field.name), prefix, mut out)
+			} $else $if field.typ is $option {
+				out[prefix + column] = optional_field_value(m.$(field.name))
+			} $else $if field.typ is time.Time {
+				out[prefix + column] = Value(m.$(field.name))
+			} $else $if field.typ is $struct {
+				if meta.has(field.attrs, 'Embed') {
+					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
+					collect_values(m.$(field.name), prefix + inner + '_', mut out)
+				}
+			} $else {
+				out[prefix + column] = field_value(m.$(field.name))
+			}
+		}
+	}
+}
+
+// plain_value turns a field's value into the value a query binds.
+fn field_value[F](v F) Value {
+	$if F is string {
+		return Value(v)
+	} $else $if F is bool {
+		return Value(v)
+	} $else $if F is i64 {
+		return Value(v)
+	} $else $if F is int {
+		return Value(v)
+	} $else $if F is u64 {
+		return Value(v)
+	} $else $if F is i8 {
+		return Value(int(v))
+	} $else $if F is i16 {
+		return Value(int(v))
+	} $else $if F is u8 {
+		return Value(int(v))
+	} $else $if F is u16 {
+		return Value(int(v))
+	} $else $if F is u32 {
+		return Value(i64(v))
+	} $else $if F is f64 {
+		return Value(v)
+	} $else $if F is f32 {
+		return Value(f64(v))
+	} $else $if F is []u8 {
+		return Value(v)
+	} $else $if F is time.Time {
+		return Value(v)
+	} $else $if F is Value {
+		return v
+	} $else $if F is []f32 {
+		return vector(v)
+	} $else {
+		return Value(Null{})
+	}
+}
+
+// option_value turns an optional field into its value, or NULL.
+fn optional_field_value[B](v ?B) Value {
+	if inner := v {
+		return field_value(inner)
+	}
+	return Value(Null{})
+}
+
+// json_value encodes a JSON column's field.
+fn json_field_value[F](v F) Value {
+	$if F is $option {
+		return json_optional_value(v)
+	} $else $if F is $array {
+		return Value(Json{
+			text: json2.encode(v)
+		})
+	} $else $if F is $map {
+		return Value(Json{
+			text: json2.encode(v)
+		})
+	} $else $if F is time.Time {
+		return Value(Null{})
+	} $else $if F is $struct {
+		return Value(Json{
+			text: json2.encode(v)
+		})
+	} $else {
+		return Value(Null{})
+	}
+}
+
+fn json_optional_value[B](v ?B) Value {
+	if inner := v {
+		return json_field_value(inner)
+	}
+	return Value(Null{})
+}
+
+// is_zero reports whether a value is its type's zero: NULL, 0, '', false,
+// no bytes, or the zero time.
+pub fn is_zero(v Value) bool {
+	return match v {
+		Null { true }
+		string { v == '' }
+		bool { !v }
+		i64 { v == 0 }
+		int { v == 0 }
+		u64 { v == 0 }
+		f64 { v == 0 }
+		[]u8 { v.len == 0 }
+		time.Time { v.unix() == 0 && v.nanosecond == 0 && v.year <= 1 }
+		else { false }
+	}
+}
+
+// same_value reports whether two values are the same to a database: a
+// number as int or i64, a time as its moment.
+pub fn same_value(a Value, b Value) bool {
+	if a is Null || b is Null {
+		return a is Null && b is Null
+	}
+	if a is time.Time && b is time.Time {
+		return a.unix() == b.unix() && a.nanosecond == b.nanosecond
+	}
+	if a is string && b is string {
+		return a == b
+	}
+	if a is bool && b is bool {
+		return a == b
+	}
+	if a is []u8 && b is []u8 {
+		return a == b
+	}
+	if a is Json && b is Json {
+		return a.text == b.text
+	}
+	whole_a := a is i64 || a is int || a is u64
+	whole_b := b is i64 || b is int || b is u64
+	if whole_a && whole_b {
+		left := to_i64('a', a, 'i64') or { return false }
+		right := to_i64('b', b, 'i64') or { return false }
+		return left == right
+	}
+	if (whole_a || a is f64) && (whole_b || b is f64) {
+		left := to_f64('a', a) or { return false }
+		right := to_f64('b', b) or { return false }
+		return left == right
+	}
+	return false
 }

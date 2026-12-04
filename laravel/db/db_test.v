@@ -350,3 +350,99 @@ fn test_configuration_problems() {
 	}
 	assert false
 }
+
+struct Money {
+	amount   i64
+	currency string
+}
+
+struct Stamps {
+	created_at ?time.Time
+	updated_at ?time.Time
+}
+
+struct Prefs {
+	theme string
+}
+
+struct Order {
+	Stamps
+	id       i64
+	number   string  @[laravel.db.Column(name: 'order_number')]
+	status   string  @[laravel.db.Default]
+	total    Money   @[laravel.db.Embed]
+	refunded Money   @[laravel.db.Embed(prefix: 'refund')]
+	note     ?string
+	paid     bool
+	prefs    ?Prefs   @[laravel.db.JsonColumn]
+	tags     []string @[laravel.db.JsonColumn]
+	cache    string   @[laravel.db.Skip]
+}
+
+fn held(values db.Values, name string) db.Value {
+	return values[name] or { db.null }
+}
+
+fn test_a_structs_columns_and_values() {
+	names := db.columns_of[Order]().map(it.name)
+	assert names == ['created_at', 'updated_at', 'id', 'order_number', 'status', 'total_amount',
+		'total_currency', 'refund_amount', 'refund_currency', 'note', 'paid', 'prefs', 'tags']
+	assert db.columns_of[Order]().filter(it.fallback).map(it.name) == ['status']
+	assert db.columns_of[Order]().filter(it.name == 'refund_amount')[0].field == 'refunded.amount'
+
+	at := time.new(year: 2026, month: 12, day: 4, hour: 9)
+	values := db.values_of(Order{
+		Stamps:   Stamps{
+			created_at: at
+		}
+		id:       7
+		number:   'A-1'
+		total:    Money{1500, 'USD'}
+		refunded: Money{500, 'USD'}
+		paid:     true
+		prefs:    Prefs{'dark'}
+		tags:     ['a', 'b']
+		cache:    'not a column'
+	})
+	assert values.len == 13
+	assert db.same_value(held(values, 'id'), 7) && db.same_value(held(values, 'order_number'), 'A-1')
+	assert db.same_value(held(values, 'total_amount'), 1500) && db.same_value(held(values, 'refund_currency'), 'USD')
+	assert db.same_value(held(values, 'created_at'), at) && held(values, 'updated_at') is db.Null
+	assert held(values, 'note') is db.Null && db.same_value(held(values, 'paid'), true)
+	assert db.same_value(held(values, 'prefs'), db.json_text('{"theme":"dark"}'))
+	assert db.same_value(held(values, 'tags'), db.json_text('["a","b"]'))
+	assert db.is_zero(held(values, 'status')) && db.is_zero(held(values, 'updated_at')) && !db.is_zero(held(values, 'id'))
+	assert db.same_value(i64(3), 3) && db.same_value(3, 3.0) && !db.same_value('3', 3) && !db.same_value(db.null, 0)
+}
+
+// A struct of an application may have the name of a struct of this
+// module (db.Order is a query's order): its rows still read as its own.
+fn test_a_struct_named_like_one_of_the_modules_reads_its_rows() {
+	_, ctx := open_memory()
+	db.exec(ctx, 'create table orders (id integer primary key, order_number text, status text default \'new\', total_amount integer, total_currency text, refund_amount integer, refund_currency text, note text, paid integer, prefs text, tags text, created_at datetime, updated_at datetime)')!
+	mut values := db.values_of(Order{
+		number: 'A-1'
+		total:  Money{1500, 'USD'}
+		tags:   ['a']
+	})
+	values.delete('id')
+	values.delete('status')
+	id := db.table('orders').insert_get_id(ctx, values)!
+	found := db.table('orders').find[Order](ctx, id)!
+	assert found.id == id && found.number == 'A-1' && found.status == 'new'
+	assert found.total == Money{1500, 'USD'} && found.refunded == Money{0, ''}
+	assert found.tags == ['a'] && found.prefs == none && found.note == none
+	all := db.table('orders').get[Order](ctx)!
+	assert all.len == 1 && all[0].number == 'A-1'
+
+	// merge sets the fields a row has columns for, and leaves the rest.
+	mut held := Order{
+		number: 'kept'
+		note:   'kept too'
+		cache:  'kept'
+	}
+	row := db.table('orders').select('id', 'total_amount', 'total_currency', 'tags').rows(ctx)![0]
+	db.merge(mut held, row)!
+	assert held.id == id && held.total == Money{1500, 'USD'} && held.tags == ['a']
+	assert held.number == 'kept' && held.cache == 'kept' && held.note or { '' } == 'kept too'
+}
