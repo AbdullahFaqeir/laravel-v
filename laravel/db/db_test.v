@@ -413,6 +413,7 @@ fn test_a_structs_columns_and_values() {
 	assert db.same_value(held(values, 'tags'), db.json_text('["a","b"]'))
 	assert db.is_zero(held(values, 'status')) && db.is_zero(held(values, 'updated_at')) && !db.is_zero(held(values, 'id'))
 	assert db.same_value(i64(3), 3) && db.same_value(3, 3.0) && !db.same_value('3', 3) && !db.same_value(db.null, 0)
+	assert db.is_zero(time.Time{}) && !db.is_zero(at) && !db.is_zero(time.unix(0))
 }
 
 // A struct of an application may have the name of a struct of this

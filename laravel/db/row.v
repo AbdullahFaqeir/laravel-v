@@ -675,7 +675,7 @@ pub fn is_zero(v Value) bool {
 		u64 { v == 0 }
 		f64 { v == 0 }
 		[]u8 { v.len == 0 }
-		time.Time { v.unix() == 0 && v.nanosecond == 0 && v.year <= 1 }
+		time.Time { v.year == 0 && v.month == 0 && v.day == 0 && v.hour == 0 && v.minute == 0 && v.second == 0 && v.nanosecond == 0 }
 		else { false }
 	}
 }

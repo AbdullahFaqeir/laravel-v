@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Not started |
+| 3 | Models and validation | Started: single models (find, create, update, save, delete, timestamps, defaults); relationships, hooks, events and validation are next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
