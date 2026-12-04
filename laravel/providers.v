@@ -1,0 +1,192 @@
+module laravel
+
+import laravel.config
+import laravel.console
+import laravel.container
+import laravel.db
+
+// ServiceProvider is the entry point for everything a package adds to an
+// application. A package exposes one, and the application lists it in the
+// providers of its options:
+//
+//	pub const provider = laravel.ServiceProvider{
+//		name:     'inspire'
+//		register: fn (mut app laravel.Registrar) {
+//			app.singleton[Quotes](new_quotes)
+//			app.web_routes(routes)
+//		}
+//	}
+//
+// All three functions are optional. Laravel calls them in this order:
+//
+//  1. config runs on every provider, to set the package's defaults in the
+//     configuration. The application's own configure runs afterwards, so
+//     its settings override a package's.
+//  2. register runs on every provider, to register services, routes,
+//     middleware, commands, migrations and seeders. The configuration is
+//     final by then. Services aren't built yet, so a service that needs
+//     another resolves it in its factory, not here.
+//  3. boot runs once when the application starts, before it serves a
+//     request or runs a command. Use it to check the package's setup: an
+//     error stops the application, and names the provider.
+//
+// Providers run in the order they are listed, and the application's own
+// callbacks always run after every provider, so the application can
+// replace anything a package registers.
+pub struct ServiceProvider {
+pub:
+	// name identifies the provider in error messages.
+	name     string
+	config   fn (mut cfg config.Config, mut env config.Env) = unsafe { nil }
+	register fn (mut app Registrar)                         = unsafe { nil }
+	boot     fn (mut app container.Resolver) !              = unsafe { nil }
+}
+
+// Registrar is what a service provider's register function receives, and
+// the application's own register callback: the services of the
+// application, and the routes, middleware, commands, migrations and
+// seeders that a package adds to it.
+@[heap]
+pub struct Registrar {
+mut:
+	services   container.Registrar
+	web        []RouteFile
+	api        []RouteFile
+	middleware []fn (mut m Middleware, cfg &config.Config)
+	commands   []console.Command
+	migrations []db.Migration
+	seeders    []Seeder
+}
+
+// config is the application's final configuration, after every provider's
+// config and the application's configure have run.
+pub fn (r &Registrar) config() &config.Config {
+	return r.services.config()
+}
+
+// env reads the application's environment. Read and check a service's
+// settings here, while the application starts, so that a missing or
+// invalid variable stops it with the others:
+//
+//	mut env := app.env()
+//	key := env.require('STRIPE_KEY')
+//	app.singleton[Stripe](fn [key] (mut app container.Resolver) !&Stripe {
+//		return stripe.new(key)
+//	})
+pub fn (r &Registrar) env() &config.Env {
+	return r.services.env()
+}
+
+// is_bound reports whether a service is registered as T.
+pub fn (mut r Registrar) is_bound[T]() bool {
+	return r.services.is_bound[T]()
+}
+
+// instance registers a finished service, for one that needs nothing from
+// your configuration or other services: `app.instance(&Pricing{rate: 0.07})`.
+pub fn (mut r Registrar) instance[T](service &T) {
+	r.services.instance[T](service)
+}
+
+// instance_as registers a finished service under the interface I.
+pub fn (mut r Registrar) instance_as[I](service I) {
+	r.services.instance_as[I](service)
+}
+
+// singleton registers a factory that runs the first time something asks
+// for the service. The container shares what it builds from then on. If
+// the factory fails, the code that asked gets the error, and the next
+// resolution runs the factory again.
+pub fn (mut r Registrar) singleton[T](factory fn (mut app container.Resolver) !&T) {
+	r.services.singleton[T](factory)
+}
+
+// singleton_as registers a singleton under the interface I, so code can
+// ask for the contract without naming its implementation.
+pub fn (mut r Registrar) singleton_as[I](factory fn (mut app container.Resolver) !I) {
+	r.services.singleton_as[I](factory)
+}
+
+// bind registers a factory that runs every time something asks for the
+// service, inside the request that asks.
+pub fn (mut r Registrar) bind[T](factory fn (mut app container.Resolver) !&T) {
+	r.services.bind[T](factory)
+}
+
+// bind_as registers a service under the interface I that is built every
+// time something asks for it.
+pub fn (mut r Registrar) bind_as[I](factory fn (mut app container.Resolver) !I) {
+	r.services.bind_as[I](factory)
+}
+
+// singleton_struct registers T as a singleton that the container builds
+// from its fields marked `@[container.Inject]`.
+pub fn (mut r Registrar) singleton_struct[T]() {
+	r.services.singleton_struct[T]()
+}
+
+// bind_struct registers T as a service that the container builds from
+// its fields marked `@[container.Inject]` every time something asks.
+pub fn (mut r Registrar) bind_struct[T]() {
+	r.services.bind_struct[T]()
+}
+
+// web_routes adds routes to the web group, with its middleware.
+pub fn (mut r Registrar) web_routes(routes RouteFile) {
+	r.web << routes
+}
+
+// api_routes adds routes to the API group, under its prefix.
+pub fn (mut r Registrar) api_routes(routes RouteFile) {
+	r.api << routes
+}
+
+// middleware changes the middleware lists. The application's own
+// middleware function runs after every provider's, so it can remove what
+// a package added.
+pub fn (mut r Registrar) middleware(change fn (mut m Middleware, cfg &config.Config)) {
+	r.middleware << change
+}
+
+// commands adds console commands.
+pub fn (mut r Registrar) commands(commands ...console.Command) {
+	r.commands << commands
+}
+
+// migrations adds a package's migrations, which migrate runs together
+// with the application's, in name order.
+pub fn (mut r Registrar) migrations(migrations []db.Migration) {
+	r.migrations << migrations
+}
+
+// seeders adds a package's seeders. An application's seeder with the same
+// name takes a package's place.
+pub fn (mut r Registrar) seeders(seeders []Seeder) {
+	r.seeders << seeders
+}
+
+// merge_seeders returns the packages' seeders that the application
+// doesn't replace, then the application's own.
+fn merge_seeders(packages []Seeder, own []Seeder) []Seeder {
+	mut merged := packages.filter(fn [own] (seeder Seeder) bool {
+		return !own.any(it.name == seeder.name)
+	})
+	merged << own
+	return merged
+}
+
+// Hooked is how a boot hook ended.
+struct Hooked {
+mut:
+	failed ?IError
+}
+
+// run_hook runs a boot hook, and turns a panic into its error.
+fn run_hook(hook fn (mut app container.Resolver) !, mut app container.Resolver, mut out Hooked) {
+	defer {
+		if message := recover() {
+			out.failed = error('it panicked: ${message}')
+		}
+	}
+	hook(mut app) or { out.failed = err }
+}

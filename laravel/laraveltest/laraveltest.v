@@ -113,6 +113,32 @@ pub fn (c &Client) context() context.Context {
 	return c.app.context()
 }
 
+// swap registers a service in place of the application's T, and returns
+// it, so a test can make assertions on a fake:
+//
+//	stripe := client.swap(stripe.fake())
+//	client.post('/checkout').assert_redirect('/orders')
+//	stripe.assert_charged(2_000)
+//
+// After a swap, everything that resolves the service receives the
+// replacement: handlers, middleware, commands and factories. Services
+// already built with the original keep the original, so swap a service
+// before you send the requests that use it.
+pub fn (c &Client) swap[T](service &T) &T {
+	mut services := c.app.container()
+	services.insert[T](service)
+	return service
+}
+
+// swap_as registers a service in place of the application's service
+// under the interface I. Keep your own reference to the fake to make
+// assertions on it.
+pub fn (c &Client) swap_as[I](service I) &Client {
+	mut services := c.app.container()
+	services.insert_as[I](service)
+	return c
+}
+
 @[params]
 pub struct RequestOptions {
 pub:
