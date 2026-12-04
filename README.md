@@ -70,7 +70,7 @@ LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel ./test.sh
 
 `dbtests/suite` holds this port's own checks. `dbtests/gosuite` holds the
 Go port's query, builder, pagination, schema and JSON column tests written
-again in V: 82 of them, each building what the Go test builds and expecting
+again in V: 77 of them, each building what the Go test builds and expecting
 what it expects. `dbtests/replicas_test.v` holds its replica and listener
 tests, which use MySQL as the writer and MariaDB as its replica.
 `laravel/pagination` carries the Go port's twelve pagination tests the
@@ -80,10 +80,10 @@ Two parts are checked against the Go port's code itself, not only its
 tests:
 
 - **The schema builder's SQL.** The Go port's blueprint and grammar code
-  was run over 54 table definitions on four dialects
-  (`laravel/schema/testdata/go_scenarios.go.txt`), and the V builder must
-  write the same 610 statements, character for character
-  (`go_schema_sql.txt`).
+  was run over 49 table definitions on four dialects
+  (`laravel/schema/testdata/go_scenarios.go.txt`). The V builder must
+  write the same 558 statements, character for character, and refuse the
+  same 52 definitions (`go_schema_sql.txt`).
 - **Plurals and singulars.** `laravel/str/testdata/pluralize_words.tsv`
   holds 6,418 words with the answers of go-pluralize 0.2.1, the library
   the Go port uses. The V inflector also agreed with it on all 274,137
