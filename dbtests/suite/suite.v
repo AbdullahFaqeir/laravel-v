@@ -234,14 +234,15 @@ pub fn run(ctx context.Context) ! {
 	page := db.table('posts').order_by('id').paginate[Post](ctx, pagination.Page{
 		number: 2
 		size:   3
-		path:   '/posts'
+		url:    '/posts'
 	})!
-	check(page.total == 4 && page.last_page == 2 && titles(page.data) == ['delta'], 'paginate')!
+	check(page.total() == 4 && page.last_page() == 2 && titles(page.items()) == ['delta'],
+		'paginate')!
 	simple := db.table('posts').order_by('id').simple_paginate[Post](ctx, pagination.Page{
 		size: 3
-		path: '/posts'
+		url:  '/posts'
 	})!
-	check(simple.data.len == 3 && simple.has_more_pages(), 'simple_paginate')!
+	check(simple.items().len == 3 && simple.has_more_pages(), 'simple_paginate')!
 
 	// --- updates
 	check(db.table('posts').where_eq('id', 4).update(ctx, {

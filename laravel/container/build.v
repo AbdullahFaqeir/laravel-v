@@ -1,7 +1,9 @@
 module container
 
+import laravel.meta
+
 // build makes a T from its fields: each field marked
-// `@[container.Inject]` is resolved from the container, and every other
+// `@[laravel.container.Inject]` is resolved from the container, and every other
 // field starts from its default. A field of type &S receives the service
 // S, and a field of an interface type receives the service registered
 // under that interface.
@@ -12,16 +14,10 @@ pub fn (mut r Resolver) build[T]() !&T {
 }
 
 // fill resolves the fields of a struct that are marked
-// `@[container.Inject]`.
+// `@[laravel.container.Inject]`.
 pub fn (mut r Resolver) fill[T](mut target T) ! {
 	$for field in T.fields {
-		mut wanted := false
-		$for a in field.attributes {
-			$if a is Inject {
-				wanted = true
-			}
-		}
-		if wanted {
+		if meta.has(field.attrs, 'Inject') {
 			owner := typeof[T]().name
 			if field.is_option {
 				return error('the field `${owner}.${field.name}` can\'t be injected: an injected field is a `&Service` or an interface, not an option')

@@ -423,7 +423,14 @@ fn (q &Query) union_sql(dialect Dialect) !(string, []Value) {
 	first := q.body_sql(dialect, mut args)!
 	mut stmt := opening + first + ')'
 	for u in q.unions {
-		member, member_args := u.query.select_sql(dialect)!
+		// Each query of the union reads the page's keys, so every row
+		// holds them.
+		mut united := u.query
+		if q.keys.len > 0 {
+			united = u.query.fork()
+			united.keys = q.keys.clone()
+		}
+		member, member_args := united.select_sql(dialect)!
 		stmt += if u.all { ' union all ' } else { ' union ' }
 		stmt += opening + member + ')'
 		args << member_args

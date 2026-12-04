@@ -205,8 +205,8 @@ fn test_a_package_adds_its_services_routes_middleware_commands_and_migrations() 
 	c.seed('quotes')
 	c.assert_database_count('quotes', 1)
 	// the framework's own database is a service too
-	assert c.app.container().services() == ['db.Database', 'laraveltest.Greeter', 'laraveltest.Quotes',
-		'laraveltest.Tenant']
+	assert c.app.container().services() == ['date.Clock', 'db.Database', 'laraveltest.Greeter',
+		'laraveltest.Quotes', 'laraveltest.Tenant']
 }
 
 fn test_the_application_runs_after_every_provider_and_can_replace_what_one_registers() {

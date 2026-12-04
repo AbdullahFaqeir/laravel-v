@@ -23,7 +23,8 @@ builds them; see "The service container" below.
 | --- | --- | --- |
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
-| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Core done on four databases; see "What Phase 2 doesn't have yet" |
+| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder and pagination done, and checked with the Go port's own tests on four databases; schema builder and connection tooling still partial: see "What Phase 2 doesn't have yet" |
+| 3 | Models and validation | Not started |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -67,6 +68,12 @@ LARAVEL_TEST_MYSQL_URL=mysql://root@127.0.0.1:3306/laravel \
 LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel ./test.sh
 ```
 
+`dbtests/suite` holds this port's own checks. `dbtests/gosuite` holds the
+Go port's query, builder and pagination tests written again in V: 57 of
+them, each building what the Go test builds and expecting what it expects.
+`laravel/pagination` carries the Go port's twelve pagination tests the
+same way.
+
 The database suites compile all three drivers, so they need all three
 client libraries. The same checks pass on SQLite 3.45, PostgreSQL 16, MySQL
 8.0 and MariaDB 10.11, with the MySQL driver built on either MySQL's or
@@ -105,8 +112,20 @@ MariaDB's client library.
   `db.unprepared`, with `?` placeholders on every database and lists that
   expand.
 - **Query builder**: `db.table('posts').where_gt('votes', 100).order_by('id').get[Post](r)!`
-  with conditions, joins, grouping, aggregates, locks, inserts, updates,
-  deletes and pagination. Queries are values: each clause returns a new one.
+  with every clause of the Go port's builder: conditions, subqueries
+  (`where_in_sub`, `where_exists`, `where_sub`, `select_sub`, `table_sub`),
+  joins by columns, by a function or to a subquery, unions, grouping and
+  `having`, `scope`, JSON paths (`options->theme`) in conditions, selects,
+  orders and updates, date parts, `where_past` and its relatives read from
+  the application's clock, full-text and vector search, `limit_per`,
+  locks with `skip_locked` and `no_wait`, typed aggregates
+  (`sum[i64]`), upserts, `insert_using`, `returning`, and reads a page or a
+  row at a time (`chunk_by_id`, `lazy_by_id`, `chunk`, `cursor`). Queries
+  are values: each clause returns a new one.
+- **Rows into structs**: by column name, with embedded structs,
+  `@[laravel.db.Column(name: ..)]`, `@[laravel.db.Skip]` and
+  `@[laravel.db.Embed]`. A query that reads whole rows treats a field
+  without a column as a mistake.
 - **Transactions**: `db.transaction`, savepoints for nested ones,
   `transaction_value`, `transaction_with_attempts` for deadlocks,
   `db.after_commit`, `db.outside`, and `db.begin` to manage one yourself.
@@ -118,8 +137,13 @@ MariaDB's client library.
   `migrate:status`, `migrate:fresh`, `make:migration`.
 - **Seeding**: `db:seed` in one transaction; seeders may call other
   seeders, and each runs once in a run.
-- **Pagination** in Laravel's JSON shape; `r.page(15)` reads the page from
-  the request.
+- **Pagination**: `paginate`, `simple_paginate` and `cursor_paginate`, in
+  Laravel's JSON shape, with `with_query_string`, `appends`, `with_path`
+  and `on_each_side`. `r.page(15)` reads the page or the cursor from the
+  request.
+- **The clock**: `date.now(ctx)` reads the application's clock, which the
+  test client stops and moves with `travel`, `travel_to`, `freeze` and
+  `travel_back`.
 - **Testing**: with `refresh_database`, a test never uses the database
   that `DATABASE_URL` names. On SQLite each client gets a database in
   memory. On PostgreSQL, MySQL and MariaDB each test program borrows a
@@ -131,10 +155,13 @@ MariaDB's client library.
 
 Measured against the Go port's database layer, method by method:
 
-- **Query builder**: 72 of its 150 methods. Missing: chunking and
-  streaming, cursor pagination, `returning`, upserts, unions, subqueries
-  and `where_exists`, closure joins, `having`, date, JSON, full-text and
-  vector conditions, `skip_locked` and `no_wait`.
+- **Query builder**: every method of the Go builder has its V form, but
+  `cursor` and `db.cursor` read the whole result from the driver before
+  the loop starts, where the Go port streams it; values that the write
+  leaves out (`validation.Sometimes`) wait for the validation package; and
+  V has no decimal, uuid or IP address type, so those are read and written
+  as text. Vector search is checked by its SQL only: no test server here
+  has vectors.
 - **Schema builder**: 49 of its 81 table methods. Missing: changing a
   column (`change`), check constraints, comments, generated columns,
   full-text, spatial and vector indexes, and reading a table's indexes and
@@ -142,7 +169,10 @@ Measured against the Go port's database layer, method by method:
   error that says so, where the Go port rebuilds the table.
 - **Not started**: read and write connections (replicas), squashing
   migrations (`schema:dump`), `DB_TIME_PRECISION`, query logging and
-  listeners, seeding a test database once (`seed_once`).
+  listeners, typed JSON columns, seeding a test database once
+  (`seed_once`). Seven of the Go port's query tests wait for these, or for
+  the schema builder's full-text indexes, check constraints and column
+  collations.
 - **Not tested**: TLS to a database server, and PostgreSQL through
   PgBouncer.
 
@@ -205,7 +235,7 @@ stripe := container.resolve[Stripe](ctx)! // commands, jobs, your own code
 | Register a finished value | `app.instance(&Pricing{...})`, `app.instance_as[I](value)` |
 | Build once, on first use | `app.singleton[T](factory)`, `app.singleton_as[I](factory)` |
 | Build every time, in the request that asks | `app.bind[T](factory)`, `app.bind_as[I](factory)`; the factory reads the request through `app.context()` |
-| Build a struct from its `@[container.Inject]` fields | `app.singleton_struct[T]()`, `app.bind_struct[T]()`, or `app.build[T]()` in a factory |
+| Build a struct from its `@[laravel.container.Inject]` fields | `app.singleton_struct[T]()`, `app.bind_struct[T]()`, or `app.build[T]()` in a factory |
 | Resolve | `container.inject[T](r)` and `inject_as[I](r)` in handlers; `container.resolve[T](ctx)!` and `resolve_as[I](ctx)!` elsewhere |
 | Check a service when the application starts | Resolve it in `booted`, or in a provider's `boot` |
 | Swap a service in a test | `client.swap(&fake)`, `client.swap_as[I](fake)` |
@@ -268,7 +298,24 @@ A few things differ, because of what V allows:
 - Route files export `web_routes` and `api_routes`: a function named `web`
   would clash with the `laravel.web` import in the same file.
 - `insert(ctx, values)` takes one row, and `insert_many(ctx, rows)` several;
-  `db.row({...})` makes a row for a list.
+  `db.row({...})` makes a row for a list. `insert_returning` returns one
+  row and `insert_many_returning`, `update_returning` and
+  `delete_returning` a list, where Go chooses by the type in brackets.
+- A subquery in a list has a method of its own (`where_in_sub`), and a
+  JSON document is wrapped: `db.json(['en', 'de'])`. V has no overloads.
+- Reads a page at a time are pulled, not ranged over:
+  `pages.next()!` until it returns no rows, and `rows.next()!` with
+  `rows.row`, so an error can't be missed and the loop can change its own
+  variables.
+- `pagination.transform(page, fn)` for Go's `page.Map(fn)`: a V method
+  can't take a type of its own.
+- An attribute is written with its module's whole path,
+  `@[laravel.db.Skip]` and `@[laravel.container.Inject]`: V 0.5.2 doesn't
+  match `db.Skip` to a module that is nested in another.
+- V's times carry no zone, so a cursor writes a time in UTC where Go
+  keeps the zone it was given in. Either reads the other's.
+- When a join brings two columns of one name, the last wins, as in
+  Laravel and the Go port.
 - `db.in_list(items)` for Go's `db.In`, and `enumeration()` for `Enum()`.
 - A single value that may be NULL is read as `db.Value`, since V's
   generics don't take option types: `value.string_or('')`.

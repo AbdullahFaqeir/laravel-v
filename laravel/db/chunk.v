@@ -122,13 +122,13 @@ pub fn (q Query) row_pages(ctx context.Context, size int) RowPages {
 pub struct Pages[T] {
 mut:
 	rows   RowPages
-	strict bool
+	source Source
 }
 
 // next returns the next page, or an empty list once every page has been
 // read.
 pub fn (mut p Pages[T]) next() ![]T {
-	return read_all[T](p.rows.next()!, p.strict)
+	return read_all[T](p.rows.next()!, p.source)
 }
 
 // Lazy reads a query's rows one at a time, a page behind the scenes: see
@@ -136,7 +136,7 @@ pub fn (mut p Pages[T]) next() ![]T {
 pub struct Lazy[T] {
 mut:
 	rows   RowPages
-	strict bool
+	source Source
 	page   []Row
 	at     int
 pub mut:
@@ -153,7 +153,7 @@ pub fn (mut l Lazy[T]) next() !bool {
 			return false
 		}
 	}
-	l.row = read[T](l.page[l.at], l.strict)!
+	l.row = read[T](l.page[l.at], l.source)!
 	l.at++
 	return true
 }
@@ -177,7 +177,7 @@ pub fn (mut l Lazy[T]) next() !bool {
 pub fn (q Query) chunk_by_id[T](ctx context.Context, size int, key string) Pages[T] {
 	return Pages[T]{
 		rows:   q.row_pages_by_id(ctx, size, key, false)
-		strict: q.every_column()
+		source: q.origin()
 	}
 }
 
@@ -185,7 +185,7 @@ pub fn (q Query) chunk_by_id[T](ctx context.Context, size int, key string) Pages
 pub fn (q Query) chunk_by_id_desc[T](ctx context.Context, size int, key string) Pages[T] {
 	return Pages[T]{
 		rows:   q.row_pages_by_id(ctx, size, key, true)
-		strict: q.every_column()
+		source: q.origin()
 	}
 }
 
@@ -199,7 +199,7 @@ pub fn (q Query) chunk_by_id_desc[T](ctx context.Context, size int, key string) 
 pub fn (q Query) lazy_by_id[T](ctx context.Context, size int, key string) Lazy[T] {
 	return Lazy[T]{
 		rows:   q.row_pages_by_id(ctx, size, key, false)
-		strict: q.every_column()
+		source: q.origin()
 	}
 }
 
@@ -207,7 +207,7 @@ pub fn (q Query) lazy_by_id[T](ctx context.Context, size int, key string) Lazy[T
 pub fn (q Query) lazy_by_id_desc[T](ctx context.Context, size int, key string) Lazy[T] {
 	return Lazy[T]{
 		rows:   q.row_pages_by_id(ctx, size, key, true)
-		strict: q.every_column()
+		source: q.origin()
 	}
 }
 
@@ -218,7 +218,7 @@ pub fn (q Query) lazy_by_id_desc[T](ctx context.Context, size int, key string) L
 pub fn (q Query) chunk[T](ctx context.Context, size int) Pages[T] {
 	return Pages[T]{
 		rows:   q.row_pages(ctx, size)
-		strict: q.every_column()
+		source: q.origin()
 	}
 }
 
@@ -226,7 +226,7 @@ pub fn (q Query) chunk[T](ctx context.Context, size int) Pages[T] {
 pub struct Cursor[T] {
 mut:
 	found  []Row
-	strict bool
+	source Source
 	at     int
 pub mut:
 	// row is the row that the last call of next read.
@@ -238,7 +238,7 @@ pub fn (mut c Cursor[T]) next() !bool {
 	if c.at >= c.found.len {
 		return false
 	}
-	c.row = read[T](c.found[c.at], c.strict)!
+	c.row = read[T](c.found[c.at], c.source)!
 	c.at++
 	return true
 }
@@ -259,7 +259,7 @@ pub fn (mut c Cursor[T]) close() {
 pub fn (q Query) cursor[T](ctx context.Context) !Cursor[T] {
 	return Cursor[T]{
 		found:  q.fetch(ctx)!
-		strict: q.every_column()
+		source: q.origin()
 	}
 }
 

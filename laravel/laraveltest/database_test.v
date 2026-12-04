@@ -121,6 +121,17 @@ fn db_routes(mut route routing.Router, _ &config.Config) {
 		}
 		return web.json(page)
 	})
+	route.get('/subscribers/kept', fn (mut r web.Request) web.Response {
+		page := db.table('subscribers').order_by('id').paginate[Subscriber](r, r.page(15)) or {
+			return web.fail(err)
+		}
+		return web.json(page.with_query_string())
+	})
+	route.get('/subscribers/feed', fn (mut r web.Request) web.Response {
+		page := db.table('subscribers').order_by_desc('id').cursor_paginate[Subscriber](r,
+			r.page(15)) or { return web.fail(err) }
+		return web.json(page)
+	})
 	route.get('/subscribers/{id}', fn (mut r web.Request) web.Response {
 		id := r.path_int('id') or { return web.fail(err) }
 		// a missing row answers 404 with no check of our own
@@ -231,8 +242,20 @@ fn test_pagination_reads_the_page_from_the_request() {
 	body := second.body()
 	assert body.starts_with('{"current_page":2,"data":[{"id":16,"email":"user16@example.com","plan":"pro"}')
 	assert body.contains('"total":40') && body.contains('"last_page":3') && body.contains('"from":16')
-	assert body.contains('"next_page_url":"https://demo.test/api/subscribers?sort=new&page=3"')
+	// A page's links carry the page alone, unless the handler keeps the
+	// request's query string.
+	assert body.contains('"next_page_url":"https://demo.test/api/subscribers?page=3"')
 	assert body.contains('"path":"https://demo.test/api/subscribers"')
+	kept := c.get('/api/subscribers/kept?page=2&sort=new').body()
+	assert kept.contains('"next_page_url":"https://demo.test/api/subscribers/kept?sort=new&page=3"')
+	feed := c.get('/api/subscribers/feed')
+	feed.assert_ok()
+	first := feed.body()
+	assert first.starts_with('{"data":[{"id":40,') && first.contains('"prev_cursor":null')
+	next := first.all_after('"next_page_url":"').all_before('"')
+	assert next.starts_with('https://demo.test/api/subscribers/feed?cursor=')
+	following := c.get(next.all_after('https://demo.test')).body()
+	assert following.starts_with('{"data":[{"id":25,') && !following.contains('"prev_cursor":null')
 	// a page that isn't a number is page 1
 	assert c.get('/api/subscribers?page=abc').body().starts_with('{"current_page":1,')
 }

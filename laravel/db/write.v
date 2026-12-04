@@ -64,7 +64,7 @@ pub fn (q Query) insert_get_id(ctx context.Context, values Values) !i64 {
 				table: q.from
 			}
 		}
-		return read[i64](found[0], false)
+		return read[i64](found[0], Source{})
 	}
 	return run_exec(scoped, stmt, args)!.last_insert_id
 }
@@ -318,7 +318,7 @@ pub fn (q Query) insert_many_returning[T](ctx context.Context, rows []Values) ![
 	scoped := q.scoped(ctx)
 	dialect := dialect_of(scoped)!
 	stmt, args := q.insert_sql(dialect, 'insert into', plain_rows(rows))!
-	return read_all[T](q.returning(scoped, dialect, 'insert', stmt, args)!, q.every_column())
+	return read_all[T](q.returning(scoped, dialect, 'insert', stmt, args)!, q.origin())
 }
 
 // update_returning changes the rows that match and returns them as they
@@ -331,7 +331,7 @@ pub fn (q Query) update_returning[T](ctx context.Context, values Values) ![]T {
 	scoped := q.scoped(ctx)
 	dialect := dialect_of(scoped)!
 	stmt, args := q.update_sql(dialect, values)!
-	return read_all[T](q.returning(scoped, dialect, 'update', stmt, args)!, q.every_column())
+	return read_all[T](q.returning(scoped, dialect, 'update', stmt, args)!, q.origin())
 }
 
 // delete_returning removes the rows that match and returns them as they
@@ -341,7 +341,7 @@ pub fn (q Query) delete_returning[T](ctx context.Context) ![]T {
 	scoped := q.scoped(ctx)
 	dialect := dialect_of(scoped)!
 	stmt, args := q.delete_sql(dialect)!
-	return read_all[T](q.returning(scoped, dialect, 'delete', stmt, args)!, q.every_column())
+	return read_all[T](q.returning(scoped, dialect, 'delete', stmt, args)!, q.origin())
 }
 
 fn product_name(dialect Dialect) string {

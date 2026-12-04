@@ -1,6 +1,7 @@
 module db
 
 import time
+import laravel.meta
 
 // Row is one row of a result: its columns' names and values, in order.
 pub struct Row {
@@ -10,9 +11,11 @@ pub:
 }
 
 // get returns a column's value, or none when the row has no such column.
+// When a join brings two columns of the same name, the last one wins, as
+// it does in Laravel: select the columns you want, or give one an alias.
 pub fn (r Row) get(column string) ?Value {
-	for i, c in r.columns {
-		if c == column {
+	for i := r.columns.len - 1; i >= 0; i-- {
+		if r.columns[i] == column {
 			return r.values[i]
 		}
 	}
@@ -20,16 +23,28 @@ pub fn (r Row) get(column string) ?Value {
 }
 
 // Column names the column a field reads, when it isn't the field's name:
-// `email string @[db.Column(name: 'email_address')]`.
+// `email string @[laravel.db.Column(name: 'email_address')]`. An attribute
+// is written with its module's whole path.
 @[attribute]
 pub struct Column {
 pub:
 	name string
 }
 
-// Skip marks a field that isn't a column: `unread int @[db.Skip]`.
+// Skip marks a field that isn't a column: `unread int @[laravel.db.Skip]`.
 @[attribute]
 pub struct Skip {}
+
+// Embed marks a struct field whose own fields are columns, named after
+// the field: `total Money @[laravel.db.Embed]` reads total_amount and
+// total_currency. A prefix takes the place of the field's name:
+// `refunded Money @[laravel.db.Embed(prefix: 'refund')]` reads
+// refund_amount and refund_currency.
+@[attribute]
+pub struct Embed {
+pub:
+	prefix string
+}
 
 fn mismatch(column string, v Value, want string) IError {
 	if v is Null {
@@ -200,43 +215,116 @@ pub fn scan[F](mut dest F, v Value, column string) ! {
 		} else {
 			dest = ?time.Time(to_time(column, v)!)
 		}
+	} $else $if F is []f32 {
+		// A vector column; NULL reads as no components.
+		if v is Null {
+			dest = []f32{}
+		} else {
+			dest = to_vector(column, v)!
+		}
+	} $else $if F is Value {
+		dest = v
 	} $else {
-		return error('db: the column ${column} can\'t be read into a ${typeof(dest).name} field; mark the field @[db.Skip] if it isn\'t a column')
+		return error('db: the column ${column} can\'t be read into a ${typeof(dest).name} field; mark the field @[laravel.db.Skip] if it isn\'t a column')
 	}
 }
 
+// Source says where rows came from, which decides how strictly they are
+// read: a query that reads every column of a table treats a field without
+// a column as a mistake.
+pub struct Source {
+pub:
+	table        string
+	every_column bool
+}
+
 // fill builds a T from a row, matching each field to the column with its
-// name (or its db.Column name). Extra columns are ignored. With strict, a
-// field without a column is an error, which catches a misspelled name.
-pub fn fill[T](row Row, strict bool) !T {
+// name (or its db.Column name). Extra columns are ignored. When the rows
+// hold every column, a field without a column is an error, which catches
+// a misspelled name.
+//
+// A struct embedded in T gives its fields as if T declared them, so
+// tables that share columns can share a struct:
+//
+//	struct Timestamps {
+//		created_at ?time.Time
+//		updated_at ?time.Time
+//	}
+//
+//	struct Post {
+//		Timestamps
+//		id    i64
+//		title string
+//	}
+//
+// A struct field marked @[laravel.db.Embed] reads columns named after the
+// field: `total Money @[laravel.db.Embed]` reads total_amount and
+// total_currency.
+pub fn fill[T](row Row, source Source) !T {
+	mut missing := []string{}
+	m := fill_fields[T](row, '', T.name.all_after_last('.'), source.every_column, mut missing)!
+	if missing.len > 0 {
+		return error("db: ${source.table} has no column ${missing.join(', ')}: name the column with @[laravel.db.Column(name: 'column_name')], or mark a field that isn't a column @[laravel.db.Skip]")
+	}
+	return m
+}
+
+fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing []string) !T {
 	mut m := T{}
 	$for field in T.fields {
-		mut column := field.name
-		mut skip := false
-		$for a in field.attributes {
-			$if a is Column {
-				column = a.name
-			} $else $if a is Skip {
-				skip = true
-			}
-		}
+		column := meta.value(field.attrs, 'Column', 'name') or { field.name }
+		skip := meta.has(field.attrs, 'Skip')
+		embed := meta.has(field.attrs, 'Embed')
 		if !skip {
-			if v := row.get(column) {
-				scan(mut m.$(field.name), v, column)!
-			} else if strict {
-				return error('db: the result has no column ${column} for ${T.name}.${field.name}')
+			$if field.is_embed {
+				m.$(field.name) = fill_as(m.$(field.name), row, prefix, owner, strict, mut
+					missing)!
+			} $else $if field.typ is $option {
+				name := prefix + column
+				if v := row.get(name) {
+					scan(mut m.$(field.name), v, name)!
+				} else if strict {
+					missing << '${name} for ${owner}.${field.name}'
+				}
+			} $else $if field.typ is time.Time {
+				name := prefix + column
+				if v := row.get(name) {
+					scan(mut m.$(field.name), v, name)!
+				} else if strict {
+					missing << '${name} for ${owner}.${field.name}'
+				}
+			} $else $if field.typ is $struct {
+				if embed {
+					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
+					m.$(field.name) = fill_as(m.$(field.name), row, prefix + inner + '_',
+						owner, strict, mut missing)!
+				} else {
+					return error("db: the field ${owner}.${field.name} is a struct, which one column can't fill: mark it @[laravel.db.Embed] to read its fields from columns named ${prefix}${column}_..., or @[laravel.db.Skip] if it isn't stored")
+				}
+			} $else {
+				name := prefix + column
+				if v := row.get(name) {
+					scan(mut m.$(field.name), v, name)!
+				} else if strict {
+					missing << '${name} for ${owner}.${field.name}'
+				}
 			}
 		}
 	}
 	return m
 }
 
+// fill_as fills a struct of the type of its first argument.
+fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, mut missing []string) !T {
+	return fill_fields[T](row, prefix, owner, strict, mut missing)
+}
+
 // read builds a T from a row: a struct by column names, or a plain value
 // (a string, a number, an optional...) from the row's first column.
-pub fn read[T](row Row, strict bool) !T {
+pub fn read[T](row Row, source Source) !T {
 	$if T is $struct {
 		$if T !is time.Time {
-			return fill[T](row, strict)!
+			return fill[T](row, source)!
 		}
 	}
 	if row.values.len == 0 {

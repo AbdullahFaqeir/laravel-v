@@ -30,7 +30,7 @@ import sync
 import laravel.config
 
 // Inject marks a field of a service's struct for the container to fill
-// when it builds the struct: `stripe &Stripe = unsafe { nil } @[container.Inject]`.
+// when it builds the struct: `stripe &Stripe = unsafe { nil } @[laravel.container.Inject]`.
 @[attribute]
 pub struct Inject {}
 
