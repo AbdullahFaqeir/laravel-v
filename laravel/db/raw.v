@@ -297,7 +297,7 @@ pub fn select[T](ctx context.Context, stmt string, args ...Value) ![]T {
 	found := run_query(ctx, stmt, args)!
 	mut out := []T{cap: found.len}
 	for row in found {
-		out << read[T](row, false)!
+		out << read[T](row, Source{})!
 	}
 	return out
 }
@@ -309,7 +309,7 @@ pub fn select_one[T](ctx context.Context, stmt string, args ...Value) !T {
 	if found.len == 0 {
 		return NotFoundError{}
 	}
-	return read[T](found[0], false)!
+	return read[T](found[0], Source{})!
 }
 
 // exec runs a statement that changes rows, or returns nothing.

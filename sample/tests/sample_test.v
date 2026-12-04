@@ -26,7 +26,7 @@ fn test_the_package_and_the_application_share_the_container() {
 	client.command('inspire:quote').assert_successful().assert_output_contains('Simplicity')
 	client.get('/locate/Cairo').assert_ok().assert_see('mapbox: Cairo')
 	assert client.app.container().services() == ['billing.Checkout', 'billing.Geocoder', 'billing.Stripe',
-		'inspire.Quotes']
+		'date.Clock', 'inspire.Quotes']
 }
 
 fn test_a_test_swaps_services_for_fakes() {

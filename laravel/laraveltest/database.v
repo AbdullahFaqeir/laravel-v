@@ -148,7 +148,7 @@ fn last_build(mut conn db.Conn, dialect db.Dialect) !Build {
 	if builds.len != 1 {
 		return Build{}
 	}
-	return db.read[Build](builds[0], false)!
+	return db.read[Build](builds[0], db.Source{})!
 }
 
 // Claim is a copy this program has locked, and whether its tables are

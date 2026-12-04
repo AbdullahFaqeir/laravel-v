@@ -287,7 +287,7 @@ fn test_mistakes_are_reported_when_the_query_runs() {
 	// a misspelled field fails loudly when the query reads every column
 	assert failure(fn [ctx] () ! {
 		db.table('posts').get[Misspelled](ctx)!
-	}) == 'db: the result has no column titel for Misspelled.titel'
+	}) == "db: posts has no column titel for Misspelled.titel: name the column with @[laravel.db.Column(name: 'column_name')], or mark a field that isn't a column @[laravel.db.Skip]"
 }
 
 struct Misspelled {

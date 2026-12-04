@@ -19,17 +19,25 @@ fn (q &Query) every_column() bool {
 	return q.picks.all(it.wildcard())
 }
 
-fn read_all[T](found []Row, strict bool) ![]T {
+fn read_all[T](found []Row, source Source) ![]T {
 	mut out := []T{cap: found.len}
 	for row in found {
-		out << read[T](row, strict)!
+		out << read[T](row, source)!
 	}
 	return out
 }
 
+// origin says where the query's rows come from, for reading them.
+fn (q &Query) origin() Source {
+	return Source{
+		table:        q.from
+		every_column: q.every_column()
+	}
+}
+
 // get runs the query and returns every row as a T.
 pub fn (q Query) get[T](ctx context.Context) ![]T {
-	return read_all[T](q.fetch(ctx)!, q.every_column())
+	return read_all[T](q.fetch(ctx)!, q.origin())
 }
 
 // rows runs the query and returns every row with its columns' names and
@@ -97,12 +105,12 @@ pub fn (q Query) value[T](ctx context.Context, column string) !T {
 			table: q.from
 		}
 	}
-	return read[T](found[0], false)!
+	return read[T](found[0], Source{})!
 }
 
 // pluck returns one column of every row.
 pub fn (q Query) pluck[T](ctx context.Context, column string) ![]T {
-	return read_all[T](q.only(column).fetch(ctx)!, false)
+	return read_all[T](q.only(column).fetch(ctx)!, Source{})
 }
 
 // only reads one column in place of the query's own. A query with unions
@@ -179,39 +187,39 @@ pub fn (q Query) doesnt_exist(ctx context.Context) !bool {
 // count returns how many rows match. A query with groups, distinct, a
 // limit or unions counts the rows it would return.
 pub fn (q Query) count(ctx context.Context) !i64 {
-	return read[i64](q.aggregate(ctx, 'count(*)', '')!, false)
+	return read[i64](q.aggregate(ctx, 'count(*)', '')!, Source{})
 }
 
 // count_distinct returns how many different values a column has in the
 // matching rows, not counting NULL.
 pub fn (q Query) count_distinct(ctx context.Context, column string) !i64 {
-	return read[i64](q.aggregate(ctx, 'count(distinct %s)', column)!, false)
+	return read[i64](q.aggregate(ctx, 'count(distinct %s)', column)!, Source{})
 }
 
 // sum adds up a column and returns the total as the type in brackets:
 // q.sum[i64](r, 'votes')!. It is 0 when no row matches. Read a decimal
 // column's total as a string to keep every digit.
 pub fn (q Query) sum[T](ctx context.Context, column string) !T {
-	return read[T](q.aggregate(ctx, 'coalesce(sum(%s), 0)', column)!, false)
+	return read[T](q.aggregate(ctx, 'coalesce(sum(%s), 0)', column)!, Source{})
 }
 
 // avg returns a column's average as the type in brackets. No matching
 // row reads NULL, which only a db.Value holds:
 // q.avg[db.Value](r, 'stars')!.f64_or(0).
 pub fn (q Query) avg[T](ctx context.Context, column string) !T {
-	return read[T](q.aggregate(ctx, 'avg(%s)', column)!, false)
+	return read[T](q.aggregate(ctx, 'avg(%s)', column)!, Source{})
 }
 
 // min returns a column's smallest value as the type in brackets, or NULL
 // when no row matches: see avg.
 pub fn (q Query) min[T](ctx context.Context, column string) !T {
-	return read[T](q.aggregate(ctx, 'min(%s)', column)!, false)
+	return read[T](q.aggregate(ctx, 'min(%s)', column)!, Source{})
 }
 
 // max returns a column's largest value as the type in brackets, or NULL
 // when no row matches: see avg.
 pub fn (q Query) max[T](ctx context.Context, column string) !T {
-	return read[T](q.aggregate(ctx, 'max(%s)', column)!, false)
+	return read[T](q.aggregate(ctx, 'max(%s)', column)!, Source{})
 }
 
 // aggregate runs one aggregate over the matching rows and returns its

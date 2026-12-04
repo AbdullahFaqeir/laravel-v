@@ -7,6 +7,7 @@ import net.http
 import net.urllib
 import time
 import json2
+import strconv
 import laravel.foundation
 import laravel.pagination
 
@@ -185,32 +186,31 @@ pub fn (r &Request) full_url() string {
 	return if r.raw_query == '' { r.url() } else { r.url() + '?' + r.raw_query }
 }
 
-// page reads the page number from the `page` query parameter, for a
-// query's paginate: db.table('users').order_by('id').paginate[User](r, r.page(15)).
-// A missing or invalid number is page 1.
+// page reads the page a request asks for: its number from the `page`
+// query parameter, or its cursor from the `cursor` parameter, for a
+// query's paginate or cursor_paginate:
+// db.table('users').order_by('id').paginate[User](r, r.page(15)).
+// A missing or invalid number is page 1, and a missing or invalid cursor
+// reads the first page.
 pub fn (r &Request) page(size int) pagination.Page {
-	return r.page_named('page', size)
+	return r.page_from('page', 'cursor', '', size)
 }
 
-// page_named is page with a query parameter of your choosing, for two
-// paginated lists on one page.
+// page_named is page with a query parameter of your choosing, which
+// carries the page number or the cursor, for two paginated lists on one
+// page.
 pub fn (r &Request) page_named(name string, size int) pagination.Page {
-	mut number := r.query_value(name).int()
-	if number < 1 {
-		number = 1
-	}
-	mut query := map[string]string{}
-	for key, values in r.query.to_map() {
-		if values.len > 0 {
-			query[key] = values[0]
-		}
-	}
+	return r.page_from(name, name, name, size)
+}
+
+fn (r &Request) page_from(number_param string, cursor_param string, name string, size int) pagination.Page {
+	number := strconv.atoi(r.query_value(number_param)) or { 0 }
 	return pagination.Page{
-		number: number
+		number: if number < 1 { 1 } else { number }
 		size:   size
+		cursor: pagination.parse_cursor(r.query_value(cursor_param)) or { pagination.Cursor{} }
 		name:   name
-		path:   r.url()
-		query:  query
+		url:    r.full_url()
 	}
 }
 
