@@ -103,7 +103,10 @@ fn (m Migrator) check() ! {
 // at once don't run a migration twice: an advisory lock on PostgreSQL, a
 // named lock on MySQL and MariaDB (which takes a second connection), and
 // on SQLite the write lock of each migration's transaction.
-pub fn (m Migrator) migrate(ctx context.Context) !int {
+pub fn (m Migrator) migrate(given context.Context) !int {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := writer(given)
 	return m.run_all(ctx, false)
 }
 
@@ -112,7 +115,10 @@ pub fn (m Migrator) migrate(ctx context.Context) !int {
 // also drops the types (enums included), domains, functions, procedures
 // and sequences that no table owns, so migrations can create them again.
 // It leaves extensions and what they own.
-pub fn (m Migrator) fresh(ctx context.Context) !int {
+pub fn (m Migrator) fresh(given context.Context) !int {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := writer(given)
 	return m.run_all(ctx, true)
 }
 
@@ -220,7 +226,10 @@ fn sorted(all []Migration) []Migration {
 
 // status returns every migration the application lists or the database
 // has run, in name order. It changes nothing in the database.
-pub fn (m Migrator) status(ctx context.Context) ![]MigrationStatus {
+pub fn (m Migrator) status(given context.Context) ![]MigrationStatus {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := writer(given)
 	m.check()!
 	mut ran := map[string]MigrationRecord{}
 	if has_table(ctx, migrations_table)! {

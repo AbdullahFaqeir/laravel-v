@@ -2,6 +2,7 @@ module db
 
 import context
 import sync
+import time
 
 // Work is a function waiting for a commit.
 struct Work {
@@ -154,7 +155,8 @@ fn begin_statement(dialect Dialect) string {
 }
 
 // statement runs one of the transaction's own statements.
-fn (mut c Core) statement(stmt string) ! {
+fn (mut c Core) statement(ctx context.Context, stmt string) ! {
+	start := time.now()
 	c.mu.lock()
 	c.conn.exec(stmt, []Value{}) or {
 		c.note(err)
@@ -162,6 +164,7 @@ fn (mut c Core) statement(stmt string) ! {
 		return wrap(err, stmt)
 	}
 	c.mu.unlock()
+	c.pool.listen(ctx, stmt, start)
 }
 
 // note remembers a connection that broke, so the pool doesn't keep it.
@@ -224,6 +227,8 @@ pub fn begin(ctx context.Context) !&Transaction {
 		return outer.begin_from(ctx)
 	}
 	mut pool := d.pool(name)!
+	// A transaction runs on the writer, and counts as a write.
+	pool.wrote(ctx)
 	mut conn := pool.acquire()!
 	return begin_on(ctx, name, mut pool, mut conn, []string{})
 }
@@ -238,11 +243,13 @@ fn begin_on(ctx context.Context, name string, mut pool Pool, mut conn Conn, rest
 		restore: restore
 	}
 	stmt := begin_statement(pool.dialect)
+	start := time.now()
 	conn.exec(stmt, []Value{}) or {
 		core.note(err)
 		core.give_back()
 		return wrap(err, stmt)
 	}
+	pool.listen(ctx, 'begin', start)
 	return &Transaction{
 		core:  core
 		frame: &Frame{}
@@ -280,7 +287,7 @@ fn (mut t Transaction) begin_from(ctx context.Context) !&Transaction {
 		t.core.guard()
 		t.core.mu.unlock()
 	}
-	t.core.statement('savepoint ${child.savepoint()}')!
+	t.core.statement(ctx, 'savepoint ${child.savepoint()}')!
 	return child
 }
 
@@ -310,7 +317,7 @@ pub fn (mut t Transaction) commit() ! {
 		return error(transaction_ended)
 	}
 	if t.depth > 1 {
-		t.core.statement('release savepoint ${t.savepoint()}') or {
+		t.core.statement(t.base, 'release savepoint ${t.savepoint()}') or {
 			failed := err
 			t.rollback() or {}
 			return failed
@@ -323,9 +330,9 @@ pub fn (mut t Transaction) commit() ! {
 			t.core.mu.unlock()
 		}
 		t.ended = true
-		t.core.statement('commit') or {
+		t.core.statement(t.base, 'commit') or {
 			failed := err
-			t.core.statement('rollback') or { t.core.broken = true }
+			t.core.statement(t.base, 'rollback') or { t.core.broken = true }
 			t.discard_held()
 			t.core.give_back()
 			return failed
@@ -348,11 +355,11 @@ pub fn (mut t Transaction) rollback() ! {
 	t.ended = true
 	t.discard_held()
 	if t.depth > 1 {
-		t.core.statement('rollback to savepoint ${t.savepoint()}')!
-		t.core.statement('release savepoint ${t.savepoint()}') or {}
+		t.core.statement(t.base, 'rollback to savepoint ${t.savepoint()}')!
+		t.core.statement(t.base, 'release savepoint ${t.savepoint()}') or {}
 		return
 	}
-	t.core.statement('rollback') or {
+	t.core.statement(t.base, 'rollback') or {
 		// A connection that couldn't roll back may still be in the
 		// transaction, so the pool mustn't hand it out again.
 		t.core.broken = true

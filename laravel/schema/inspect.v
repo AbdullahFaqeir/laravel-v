@@ -67,7 +67,10 @@ pub:
 }
 
 // tables lists the database's tables, by name.
-pub fn tables(ctx context.Context) ![]TableInfo {
+pub fn tables(given context.Context) ![]TableInfo {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	return match db.dialect_of(ctx)! {
 		.postgres {
 			db.select[TableInfo](ctx, "select c.relname as name, n.nspname as schema from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -84,12 +87,18 @@ pub fn tables(ctx context.Context) ![]TableInfo {
 }
 
 // table_names lists the names of the database's tables.
-pub fn table_names(ctx context.Context) ![]string {
+pub fn table_names(given context.Context) ![]string {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	return tables(ctx)!.map(it.name)
 }
 
 // views lists the database's views.
-pub fn views(ctx context.Context) ![]ViewInfo {
+pub fn views(given context.Context) ![]ViewInfo {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	return match db.dialect_of(ctx)! {
 		.postgres {
 			db.select[ViewInfo](ctx, 'select viewname as name, schemaname as schema, definition from pg_views
@@ -105,7 +114,10 @@ pub fn views(ctx context.Context) ![]ViewInfo {
 }
 
 // types lists the types a PostgreSQL database defines.
-pub fn types(ctx context.Context) ![]TypeInfo {
+pub fn types(given context.Context) ![]TypeInfo {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	if db.dialect_of(ctx)! != .postgres {
 		return error('schema: only PostgreSQL has user-defined types')
 	}
@@ -119,7 +131,10 @@ pub fn types(ctx context.Context) ![]TypeInfo {
 }
 
 // columns lists a table's columns, in their order.
-pub fn columns(ctx context.Context, table string) ![]ColumnInfo {
+pub fn columns(given context.Context, table string) ![]ColumnInfo {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	d := db.dialect_of(ctx)!
 	return match d {
 		.postgres {
@@ -145,7 +160,10 @@ pub fn columns(ctx context.Context, table string) ![]ColumnInfo {
 }
 
 // column_names lists the names of a table's columns, in their order.
-pub fn column_names(ctx context.Context, table string) ![]string {
+pub fn column_names(given context.Context, table string) ![]string {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	return columns(ctx, table)!.map(it.name)
 }
 
@@ -161,7 +179,10 @@ fn split_list(list string) []string {
 }
 
 // indexes lists a table's indexes, the primary key's among them.
-pub fn indexes(ctx context.Context, table string) ![]IndexInfo {
+pub fn indexes(given context.Context, table string) ![]IndexInfo {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	d := db.dialect_of(ctx)!
 	found := match d {
 		.postgres {
@@ -211,12 +232,18 @@ pub fn indexes(ctx context.Context, table string) ![]IndexInfo {
 
 // has_index reports whether a table has an index of a name, or one on
 // exactly the columns given, in their order.
-pub fn has_index(ctx context.Context, table string, name_or_columns ...string) !bool {
+pub fn has_index(given context.Context, table string, name_or_columns ...string) !bool {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	return index_exists(ctx, table, name_or_columns, false)
 }
 
 // has_unique is has_index for unique indexes.
-pub fn has_unique(ctx context.Context, table string, name_or_columns ...string) !bool {
+pub fn has_unique(given context.Context, table string, name_or_columns ...string) !bool {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	return index_exists(ctx, table, name_or_columns, true)
 }
 
@@ -246,7 +273,10 @@ fn postgres_action(column string) string {
 
 // foreign_keys lists a table's foreign keys. SQLite keeps no names for
 // them.
-pub fn foreign_keys(ctx context.Context, table string) ![]ForeignKeyInfo {
+pub fn foreign_keys(given context.Context, table string) ![]ForeignKeyInfo {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := db.writer(given)
 	d := db.dialect_of(ctx)!
 	found := match d {
 		.postgres {

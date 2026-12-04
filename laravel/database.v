@@ -42,6 +42,9 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 			max_connections: cfg.max_connections
 			init:            cfg.init
 			time_precision:  cfg.time_precision
+			write_url:       cfg.write_url
+			read_hosts:      cfg.read_hosts
+			sticky:          if cfg.sticky { db.Sticky.after_writes } else { db.Sticky.never }
 		}
 	}
 	// A connection without a URL, as when its variable isn't set on this
@@ -52,6 +55,9 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 			max_connections: conn.max_connections
 			init:            conn.init
 			time_precision:  conn.time_precision
+			write_url:       conn.write_url
+			read_hosts:      conn.read_hosts
+			sticky:          if conn.sticky { db.Sticky.after_writes } else { db.Sticky.never }
 		}
 	}
 	default := if cfg.default != '' { cfg.default } else { 'default' }

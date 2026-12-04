@@ -8,6 +8,7 @@ import net
 import sync.stdatomic
 import net.http
 import laravel.console
+import laravel.db
 import laravel.web
 
 // call runs the command named by words[0] (serve when empty) and returns
@@ -20,7 +21,7 @@ pub fn (mut a Application) call(words []string) int {
 }
 
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
-	ctx := a.context()
+	ctx := db.track_writes(a.context())
 	for cmd in builtin_commands() {
 		if cmd.name() == name {
 			return a.run_builtin(name, ctx, mut c)
