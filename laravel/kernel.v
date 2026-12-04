@@ -4,6 +4,7 @@ import crypto.rand
 import os
 import time
 import laravel.config
+import laravel.db
 import laravel.web
 
 pub const request_id_header = 'X-Request-Id'
@@ -14,7 +15,9 @@ pub const request_id_header = 'X-Request-Id'
 // request never stops the server.
 pub fn (a &Application) handle(mut r web.Request) web.Response {
 	started := time.now()
-	r.ctx = a.base
+	// The request remembers the connections it writes to, so its later
+	// reads see those writes while read replicas catch up.
+	r.ctx = db.track_writes(a.base)
 	r.id = request_id(r.header_value(request_id_header))
 	a.trim_trailing_slashes(mut r)
 

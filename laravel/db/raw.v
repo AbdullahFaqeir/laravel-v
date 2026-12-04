@@ -9,6 +9,7 @@ import laravel.date
 // a connection borrowed from the pool for one statement.
 struct Session {
 	dialect Dialect
+	ctx     context.Context
 mut:
 	conn   Conn
 	pool   &Pool        = unsafe { nil }
@@ -16,7 +17,9 @@ mut:
 	broken bool
 }
 
-fn open_session(ctx context.Context) !Session {
+// open_session readies the connection that runs a statement: the
+// transaction's, or one from the pool of the writer or of a read replica.
+fn open_session(ctx context.Context, stmt string) !Session {
 	d := from(ctx)!
 	name := connection_name(ctx, d)
 	if tx := tx_from(ctx, name) {
@@ -25,15 +28,18 @@ fn open_session(ctx context.Context) !Session {
 		}
 		return Session{
 			dialect: tx.core.pool.dialect
+			ctx:     ctx
 			conn:    tx.core.conn
 			pool:    tx.core.pool
 			tx:      tx
 		}
 	}
-	mut pool := d.pool(name)!
+	mut configured := d.pool(name)!
+	mut pool := configured.route(ctx, stmt)
 	conn := pool.acquire()!
 	return Session{
 		dialect: pool.dialect
+		ctx:     ctx
 		conn:    conn
 		pool:    pool
 	}
@@ -71,34 +77,40 @@ fn (mut s Session) failed(err IError) {
 
 fn (mut s Session) query(stmt string, args []Value) ![]Row {
 	s.begin_statement()
+	start := time.now()
 	found := s.conn.query(stmt, args) or {
 		s.failed(err)
 		s.end_statement()
 		return wrap(err, stmt)
 	}
 	s.end_statement()
+	s.pool.listen(s.ctx, stmt, start)
 	return found
 }
 
 fn (mut s Session) exec(stmt string, args []Value) !Result {
 	s.begin_statement()
+	start := time.now()
 	result := s.conn.exec(stmt, args) or {
 		s.failed(err)
 		s.end_statement()
 		return wrap(err, stmt)
 	}
 	s.end_statement()
+	s.pool.listen(s.ctx, stmt, start)
 	return result
 }
 
 fn (mut s Session) script(stmt string) ! {
 	s.begin_statement()
+	start := time.now()
 	s.conn.script(stmt) or {
 		s.failed(err)
 		s.end_statement()
 		return wrap(err, stmt)
 	}
 	s.end_statement()
+	s.pool.listen(s.ctx, stmt, start)
 }
 
 fn (mut s Session) close() {
@@ -294,7 +306,7 @@ fn placeholder(dialect Dialect, n int) string {
 }
 
 fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
-	mut s := open_session(ctx)!
+	mut s := open_session(ctx, stmt)!
 	defer {
 		s.close()
 	}
@@ -303,7 +315,7 @@ fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
 }
 
 fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
-	mut s := open_session(ctx)!
+	mut s := open_session(ctx, stmt)!
 	defer {
 		s.close()
 	}
@@ -349,7 +361,8 @@ pub fn exec(ctx context.Context, stmt string, args ...Value) !Result {
 // unprepared runs several statements separated by semicolons, without
 // binding values. Never put user input in it.
 pub fn unprepared(ctx context.Context, stmt string) ! {
-	mut s := open_session(ctx)!
+	// A script may write, so it runs on the writer.
+	mut s := open_session(ctx, '')!
 	defer {
 		s.close()
 	}

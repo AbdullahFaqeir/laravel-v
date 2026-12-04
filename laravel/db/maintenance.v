@@ -3,7 +3,10 @@ module db
 import context
 
 // has_table reports whether a table exists in the context's database.
-pub fn has_table(ctx context.Context, name string) !bool {
+pub fn has_table(given context.Context, name string) !bool {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := writer(given)
 	found := match dialect_of(ctx)! {
 		.sqlite {
 			rows(ctx, "select 1 from sqlite_master where type = 'table' and name = ?", name)!
@@ -112,7 +115,10 @@ fn drop_statements(d Dialect, views []string, tables []string, suffix string) []
 
 // drop_all_tables drops every table and view in the database, whatever
 // refers to what.
-pub fn drop_all_tables(ctx context.Context) ! {
+pub fn drop_all_tables(given context.Context) ! {
+	// A read replica may lag behind the table changes, so this reads the
+	// writer.
+	ctx := writer(given)
 	d := dialect_of(ctx)!
 	match d {
 		.postgres {

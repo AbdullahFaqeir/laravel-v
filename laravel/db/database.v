@@ -22,7 +22,48 @@ pub mut:
 	// it, so the database never rounds one forward, and the schema
 	// builder gives time columns the same digits.
 	time_precision int = 6
+	// write_url is the writer's URL, such as postgres://app@primary/app.
+	// When it is set, writes and transactions run on it, and url stays
+	// the URL that the read hosts given as hosts take their credentials,
+	// database and options from. When it is empty, url is the writer.
+	write_url string
+	// read_hosts lists the read replicas. A select outside a transaction
+	// runs on one of them, picked at random, and writes and transactions
+	// run on the writer. An entry is a whole URL, such as
+	// postgres://reader@replica-1/app, or a host, such as replica-1:5432,
+	// which takes the place of url's host.
+	read_hosts []string
+	// sticky is where reads go after a write in the same request or
+	// command: to the writer unless you set .never.
+	sticky Sticky
+	// listener is called after every query that completes without an
+	// error, with what ran and how long it took.
+	listener Listener = unsafe { nil }
 }
+
+// ExecutedQuery describes a query that completed without an error.
+pub struct ExecutedQuery {
+pub:
+	// statement is the SQL sent to the database, with its placeholders.
+	// The values bound to them are left out, so secrets stay out of logs.
+	statement string
+	// duration is how long the query took.
+	duration time.Duration
+	dialect  Dialect
+	// connection is the connection's name, such as default or reporting.
+	connection string
+}
+
+// Listener is called after every query that completes without an error,
+// with the query's context: use one to log slow queries or to count them.
+// It runs before the query returns, so keep its work short.
+//
+//	fn (ctx context.Context, q db.ExecutedQuery) {
+//		if q.duration > 500 * time.millisecond {
+//			log.warn(ctx, 'slow query', {'sql': q.statement})
+//		}
+//	}
+pub type Listener = fn (ctx context.Context, q ExecutedQuery)
 
 // Settings describe an application's databases.
 pub struct Settings {
@@ -42,6 +83,7 @@ mut:
 	conn Conn
 }
 
+@[heap]
 struct Pool {
 	name    string
 	driver  Driver
@@ -55,6 +97,10 @@ struct Pool {
 	init         []string
 	idle_timeout time.Duration
 	digits       int = 6
+	// readers are the pools of the connection's read replicas.
+	readers  []&Pool
+	sticky   bool
+	listener Listener = unsafe { nil }
 mut:
 	mu   &sync.Mutex = sync.new_mutex()
 	idle []Idle
@@ -128,42 +174,85 @@ pub fn open(settings Settings) !&Database {
 		}
 		scheme := scheme_of(conn.url)
 		driver := settings.drivers.filter(scheme in it.schemes)[0]
-		options := Options{
-			url:       conn.url
-			scheme:    scheme
-			base_path: settings.base_path
+		writer_url := if conn.write_url != '' { conn.write_url } else { conn.url }
+		if scheme_of(writer_url) !in driver.schemes {
+			return error("db: the write URL ${redact(writer_url)}: its scheme is ${scheme_of(writer_url)}, but the connection's driver opens ${driver.schemes.join(', ')}")
 		}
-		mut size := if conn.max_connections > 0 { conn.max_connections } else { 10 }
-		single := driver.single != unsafe { nil } && driver.single(options)
-		if single {
-			size = 1
+		mut readers := []&Pool{}
+		for entry in conn.read_hosts {
+			url := reader_url(entry, conn.url)!
+			if scheme_of(url) !in driver.schemes {
+				return error("db: the read host ${redact(entry)}: its scheme is ${scheme_of(url)}, but the connection's driver opens ${driver.schemes.join(', ')}")
+			}
+			readers << new_pool(name, url, driver, conn, settings)
 		}
+		mut pool := new_pool(name, writer_url, driver, conn, settings)
 		d.pools[name] = &Pool{
-			name:         name
-			driver:       driver
-			options:      options
-			dialect:      driver.dialect(scheme)
-			timeout:      settings.acquire_timeout
-			single:       single
-			size:         size
-			init:         conn.init
-			idle_timeout: if conn.idle_timeout > 0 { conn.idle_timeout } else { 5 * time.minute }
-			digits:       conn.time_precision
-			slots:        chan bool{cap: size}
+			...pool
+			readers: readers
+			sticky:  conn.sticky == .after_writes
 		}
 	}
 	return d
 }
 
+// new_pool makes the pool of one server of a connection.
+fn new_pool(name string, url string, driver Driver, conn Connection, settings Settings) &Pool {
+	scheme := scheme_of(url)
+	options := Options{
+		url:       url
+		scheme:    scheme
+		base_path: settings.base_path
+	}
+	mut size := if conn.max_connections > 0 { conn.max_connections } else { 10 }
+	single := driver.single != unsafe { nil } && driver.single(options)
+	if single {
+		size = 1
+	}
+	return &Pool{
+		name:         name
+		driver:       driver
+		options:      options
+		dialect:      driver.dialect(scheme)
+		timeout:      settings.acquire_timeout
+		single:       single
+		size:         size
+		init:         conn.init
+		idle_timeout: if conn.idle_timeout > 0 { conn.idle_timeout } else { 5 * time.minute }
+		digits:       conn.time_precision
+		listener:     conn.listener
+		slots:        chan bool{cap: size}
+	}
+}
+
+fn (mut p Pool) close_idle() {
+	p.mu.lock()
+	for mut entry in p.idle {
+		entry.conn.close()
+	}
+	p.idle = []Idle{}
+	p.mu.unlock()
+}
+
 // close closes every idle connection.
 pub fn (mut d Database) close() {
 	for _, mut pool in d.pools {
-		pool.mu.lock()
-		for mut entry in pool.idle {
-			entry.conn.close()
+		pool.close_idle()
+		for mut reader in pool.readers {
+			reader.close_idle()
 		}
-		pool.idle = []Idle{}
-		pool.mu.unlock()
+	}
+}
+
+// listen tells the connection's listener about a statement that ran.
+fn (p &Pool) listen(ctx context.Context, stmt string, start time.Time) {
+	if p.listener != unsafe { nil } {
+		p.listener(ctx, ExecutedQuery{
+			statement:  stmt
+			duration:   time.since(start)
+			dialect:    p.dialect
+			connection: p.name
+		})
 	}
 }
 

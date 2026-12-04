@@ -35,6 +35,11 @@ pub mut:
 	// time_precision is how many digits of a second the connection keeps
 	// in a time, from 0 to 6.
 	time_precision int = 6
+	// write_url, read_hosts and sticky set the connection's writer and
+	// read replicas, as they do for the default database.
+	write_url  string
+	read_hosts []string
+	sticky     bool = true
 }
 
 // Database holds the default database, read from DATABASE_URL and
@@ -60,6 +65,19 @@ pub mut:
 	// truncate the times they write to it, and the schema builder's time
 	// columns keep the same digits.
 	time_precision int = 6
+	// write_url is the writer's URL, from DB_WRITE_URL. When it is set,
+	// writes and transactions run on it in place of url, which stays the
+	// URL that read hosts take their credentials, database and options
+	// from.
+	write_url string
+	// read_hosts lists the read replicas, from DB_READ_HOSTS, separated by
+	// commas: a select outside a transaction runs on one of them. An entry
+	// is a whole URL, or a host that takes the place of url's.
+	read_hosts []string
+	// sticky sends a request's or a command's reads to the writer after
+	// it writes, so it reads its own writes while the replicas catch up.
+	// DB_STICKY=false keeps them on the replicas.
+	sticky bool = true
 }
 
 // Config is the framework's own configuration, read once at startup.
@@ -114,6 +132,9 @@ pub fn from_env(mut env Env) Config {
 			max_connections: env.value('DB_MAX_CONNECTIONS', 10, parse_count)
 			default:         env.string('DB_CONNECTION', '')
 			time_precision:  env.value('DB_TIME_PRECISION', 6, parse_time_precision)
+			write_url:       env.string('DB_WRITE_URL', '')
+			read_hosts:      env.list('DB_READ_HOSTS')
+			sticky:          env.bool('DB_STICKY', true)
 		}
 	}
 }
