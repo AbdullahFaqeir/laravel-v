@@ -1,0 +1,81 @@
+module db
+
+// Dialect is the SQL a database speaks.
+pub enum Dialect {
+	sqlite
+	postgres
+	mysql
+	mariadb
+}
+
+// Result is what a statement that changes rows reports.
+pub struct Result {
+pub:
+	rows_affected  i64
+	last_insert_id i64
+}
+
+// Conn is one open connection, which a driver provides. Statements use
+// `?` placeholders on SQLite and MySQL and `$1` on PostgreSQL; the values
+// are already normalized (see normalize).
+pub interface Conn {
+mut:
+	query(stmt string, args []Value) ![]Row
+	exec(stmt string, args []Value) !Result
+	// script runs several statements separated by semicolons, without
+	// binding values.
+	script(stmt string) !
+	close()
+}
+
+// Options are what a driver needs to open a connection.
+pub struct Options {
+pub:
+	url       string // the whole connection string, such as postgres://user@host/name
+	scheme    string // the URL's scheme: sqlite, postgres, mysql or mariadb
+	base_path string // the application's directory, for relative SQLite paths
+}
+
+// Driver connects Laravel to one kind of database. Each driver is a module
+// of its own, so an application compiles only the drivers it lists:
+// `drivers: [sqlite.driver]`.
+pub struct Driver {
+pub:
+	name    string
+	schemes []string
+	// dialect returns the SQL dialect for a URL scheme the driver handles.
+	dialect fn (scheme string) Dialect = unsafe { nil }
+	open    fn (options Options) !Conn = unsafe { nil }
+	// single reports whether a URL names a database that only one
+	// connection can see, such as SQLite in memory.
+	single fn (options Options) bool = unsafe { nil }
+}
+
+// Failure is the kind of error a database reported, the same on every
+// database.
+pub enum Failure {
+	other
+	unique_violation
+	foreign_key_violation
+	check_violation
+	not_null_violation
+	deadlock
+	lock_timeout
+	connection_failure
+	missing_database
+	lost_connection
+	invalid_value
+}
+
+// DriverError is what a driver returns for a failed statement.
+pub struct DriverError {
+	Error
+pub:
+	message string
+	failure Failure
+	code    string // the database's own error code, such as a SQLSTATE
+}
+
+pub fn (e DriverError) msg() string {
+	return e.message
+}
