@@ -108,7 +108,7 @@ fn test_eager_loading_has_many_in_one_query() {
 	for pair in [[i64(1), 1], [i64(1), 2], [i64(3), 3]] {
 		db.insert(mut conn, 'comments', ['post_id', 'body'], [db.Value(pair[0]), 'c${pair[1]}'])!
 	}
-	posts := model.query[Post]().with_('comments').get(mut conn)!
+	posts := model.query[Post]().with('comments').get(mut conn)!
 	assert posts[0].comments.map(it.body) == ['c1', 'c2']
 	assert posts[1].comments.len == 0
 	assert posts[2].comments.map(it.body) == ['c3']

@@ -182,8 +182,8 @@ fn values_of[T](m T, skip_zero_id bool) ([]string, []db.Value) {
 // Query[T] wraps the runtime builder and returns typed models.
 pub struct Query[T] {
 pub mut:
-	q    db.Query
-	with []string
+	q      db.Query
+	eager  []string
 }
 
 pub fn query[T]() Query[T] {
@@ -195,47 +195,48 @@ pub fn query[T]() Query[T] {
 pub fn (mq Query[T]) where_eq(column string, value db.Value) Query[T] {
 	return Query[T]{
 		q:    mq.q.where_eq(column, value)
-		with: mq.with
+		eager: mq.eager
 	}
 }
 
 pub fn (mq Query[T]) where(column string, op string, value db.Value) Query[T] {
 	return Query[T]{
 		q:    mq.q.where(column, op, value)
-		with: mq.with
+		eager: mq.eager
 	}
 }
 
 pub fn (mq Query[T]) where_not_null(column string) Query[T] {
 	return Query[T]{
 		q:    mq.q.where_not_null(column)
-		with: mq.with
+		eager: mq.eager
 	}
 }
 
 pub fn (mq Query[T]) latest(column string) Query[T] {
 	return Query[T]{
 		q:    mq.q.latest(column)
-		with: mq.with
+		eager: mq.eager
 	}
 }
 
 pub fn (mq Query[T]) take(n int) Query[T] {
 	return Query[T]{
 		q:    mq.q.take(n)
-		with: mq.with
+		eager: mq.eager
 	}
 }
 
-// with_ asks for relationships to be eager loaded (`with` is a V keyword).
-// Variadic `...string` on a generic struct's method fails to compile in
-// V 0.5.2 (3c1ca71), so each call adds one relationship; chain to add more.
-pub fn (mq Query[T]) with_(relation string) Query[T] {
-	mut w := mq.with.clone()
+// with asks for a relationship to be eager loaded; chain it to add more.
+// It takes one name rather than `...string`: in V 0.5.2 (3c1ca71), a
+// variadic call on a generic struct's method fails to compile when another
+// call is chained after it (`.with('a', 'b').get()`).
+pub fn (mq Query[T]) with(relation string) Query[T] {
+	mut w := mq.eager.clone()
 	w << relation
 	return Query[T]{
 		q:    mq.q
-		with: w
+		eager: w
 	}
 }
 
@@ -245,8 +246,8 @@ pub fn (mq Query[T]) get(mut conn db.Driver) ![]T {
 	for r in rows {
 		out << fill[T](r)!
 	}
-	if mq.with.len > 0 && out.len > 0 {
-		load[T](mut conn, mut out, mq.with)!
+	if mq.eager.len > 0 && out.len > 0 {
+		load[T](mut conn, mut out, mq.eager)!
 	}
 	return out
 }

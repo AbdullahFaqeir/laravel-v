@@ -6,9 +6,9 @@ import laravel.web
 import handlers.welcome
 
 pub fn web_routes(mut route routing.Router, _ &config.Config) {
-	route.get('/', welcome.show).named('home')
+	route.get('/', welcome.show).name('home')
 
-	route.set_fallback(fn (mut _ web.Request) web.Response {
+	route.fallback(fn (mut _ web.Request) web.Response {
 		return web.abort(404)
 	})
 }

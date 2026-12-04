@@ -77,18 +77,22 @@ pub fn (mut c Console) error(s string) {
 
 // table prints rows in aligned columns.
 pub fn (mut c Console) table(headers []string, rows [][]string) {
-	mut widths := headers.map(it.len)
+	// Widths count characters, not bytes, so non-ASCII text stays aligned.
+	mut widths := headers.map(it.len_utf8())
 	for row in rows {
 		for i, cell in row {
-			if i < widths.len && cell.len > widths[i] {
-				widths[i] = cell.len
+			if i >= widths.len {
+				widths << 0
+			}
+			if cell.len_utf8() > widths[i] {
+				widths[i] = cell.len_utf8()
 			}
 		}
 	}
 	fmt := fn [widths] (cells []string) string {
 		mut parts := []string{}
 		for i, cell in cells {
-			parts << cell + ' '.repeat(widths[i] - cell.len)
+			parts << cell + ' '.repeat(widths[i] - cell.len_utf8())
 		}
 		return '  ' + parts.join('  ').trim_right(' ')
 	}

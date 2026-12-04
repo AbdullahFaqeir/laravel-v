@@ -56,7 +56,7 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 	}
 	r.body = opts.body
 	mut res := c.app.handle(mut r)
-	if r.method == 'HEAD' {
+	if method.to_upper() == 'HEAD' {
 		res.body = ''
 	}
 	return TestResponse{

@@ -1,11 +1,11 @@
 module welcome
 
 import laravel
-import laravel.foundation
+import laravel.config
 import laravel.web
 
 pub fn show(mut r web.Request) web.Response {
-	name := if app := foundation.app_from(r.ctx) { app.config.app.name } else { 'Laravel' }
+	name := web.escape_html(config.from(r).app.name)
 	return web.html('<!DOCTYPE html>
 <html lang="en">
 <head>

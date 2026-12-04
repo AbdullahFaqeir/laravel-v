@@ -11,3 +11,11 @@ fn test_the_api_reports_laravels_version() {
 		'laravel': laravel.version
 	})
 }
+
+fn test_unknown_api_paths_answer_in_json() {
+	client := tests.new(laraveltest.Setup{})
+
+	client.get('/api/nope').assert_not_found().assert_json({
+		'message': 'Not Found'
+	})
+}

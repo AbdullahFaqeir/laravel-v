@@ -1,16 +1,25 @@
 module web
 
 import net.http
+import os
+import net.http.mime
 import json2
+import laravel.urls
+
+// Then runs when the response is finished, with the request in hand. An
+// error from it turns the response into an error response.
+pub type Then = fn (mut r Request, mut res Response) !
 
 pub struct Response {
 pub mut:
 	status int = 200
 	header http.Header
 	body   string
-	// err holds the failure for web.fail; the kernel renders it for the
-	// request (JSON or HTML), after the route's middleware have seen it.
+	// err holds a failure from fail; it is rendered for the request (as
+	// JSON or a page) before the response leaves the handler's layer.
 	err ?IError
+mut:
+	thens []Then
 }
 
 pub fn (r Response) with_header(key string, value string) Response {
@@ -22,6 +31,15 @@ pub fn (r Response) with_header(key string, value string) Response {
 pub fn (r Response) with_status(code int) Response {
 	mut c := r
 	c.status = code
+	return c
+}
+
+// then defers work until the response is finished, when the request is
+// known: redirect_route uses it to look up the route's URL.
+pub fn (r Response) then(f Then) Response {
+	mut c := r
+	c.thens = r.thens.clone()
+	c.thens << f
 	return c
 }
 
@@ -49,51 +67,45 @@ pub fn no_content() Response {
 	}
 }
 
+// redirect answers with a 302 to a URL or path.
 pub fn redirect(url string) Response {
 	return Response{
 		status: 302
 	}.with_header('Location', url)
 }
 
-pub fn status_text(code int) string {
-	return http.status_from_int(code).str()
-}
-
-// HttpError stops a request with a status, like Laravel's abort(404).
-pub struct HttpError {
-	Error
-pub:
-	status  int
-	message string
-}
-
-pub fn (e HttpError) msg() string {
-	return if e.message != '' { e.message } else { status_text(e.status) }
-}
-
-pub fn (e HttpError) code() int {
-	return e.status
-}
-
-pub fn abort(code int) Response {
-	return fail(HttpError{
-		status: code
+// redirect_route answers with a 302 to a named route. If the name or the
+// parameters are wrong, the response is a 500.
+pub fn redirect_route(name string, params urls.Params) Response {
+	return redirect('').then(fn [name, params] (mut r Request, mut res Response) ! {
+		location := urls.route(r, name, params)!
+		res.header.set_custom('Location', location) or {}
 	})
 }
 
-pub fn abort_with(code int, message string) Response {
-	return fail(HttpError{
-		status:  code
-		message: message
-	})
-}
-
-// fail turns an error into a response. An error whose code() is an HTTP
-// status (404, 403, 422...) keeps it; anything else is a 500.
-pub fn fail(err IError) Response {
-	c := err.code()
-	return Response{
-		status: if c >= 400 && c < 600 { c } else { 500 }
-		err:    err
+// finish runs the response's deferred work and returns its failure, if any.
+fn (mut res Response) finish(mut r Request) ?IError {
+	if e := res.err {
+		return e
 	}
+	thens := res.thens.clone()
+	res.thens = []
+	for f in thens {
+		f(mut r, mut res) or { return err }
+	}
+	return none
+}
+
+// file answers with a file's contents, with a Content-Type from its
+// extension. A file that can't be read is a 404.
+pub fn file(path string) Response {
+	body := os.read_file(path) or { return abort(404) }
+	ext := os.file_ext(path).trim_left('.').to_lower()
+	mut content_type := mime.get_content_type(mime.get_mime_type(ext))
+	if content_type == '' {
+		content_type = 'application/octet-stream'
+	}
+	return Response{
+		body: body
+	}.with_header('Content-Type', content_type)
 }

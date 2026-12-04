@@ -39,10 +39,10 @@ All spikes build with `-W` (warnings are errors).
 
 | Problem | Workaround |
 | --- | --- |
-| Variadic `...string` on a generic struct's method fails at the call site | `with_('comments')` takes one relation; chain calls for more |
+| A variadic call on a generic struct's method fails to compile when another call is chained after it (`.with('a', 'b').get()`) | `with('comments')` takes one relation; chain calls for more |
 | Inside `$for field in T.fields`, `item.id` is rejected ("no field named id") | Read keys into an array before the reflection loop |
 | Inside `$for`, a local inferred from a generic call gets the wrong C type (`string` instead of `[]Comment`) | Pass results straight to generic helper functions |
-| `sql` is a keyword (the built-in ORM), `it` is magic in loops, `with` is a keyword | Name things `stmt_sql`, `item`, `with_` |
+| `sql` can't name a variable or parameter (it is the built-in ORM's keyword), and `it` is magic inside `map`/`filter` | Name them `stmt_sql` and `item`. Keywords are fine as method names (`match`, `select`, `lock`), and `with` isn't a keyword at all |
 | `json` module removed | Use `json2` |
 | `net.http.Server.stop()` waits up to `accept_timeout` (30 s) | Irrelevant once we serve through `fasthttp`, which has `shutdown(timeout:)` |
 

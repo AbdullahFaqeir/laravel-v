@@ -1,26 +1,17 @@
 module config
 
-pub enum Environment {
-	production
-	local
-	testing
-	staging
-}
+import context
 
-pub fn parse_environment(s string) !Environment {
-	return match s.to_lower() {
-		'production' { .production }
-		'local' { .local }
-		'testing' { .testing }
-		'staging' { .staging }
-		else { error("isn't one of production, local, testing, staging") }
-	}
-}
+// The environments Laravel knows by name. APP_ENV may hold any name, such
+// as staging; these three change the framework's own behavior.
+pub const production = 'production'
+pub const local = 'local'
+pub const testing = 'testing'
 
 pub struct App {
 pub mut:
 	name  string
-	env   Environment
+	env   string
 	debug bool
 	url   string
 	key   string
@@ -61,7 +52,7 @@ pub fn from_env(mut env Env) Config {
 	return Config{
 		app:    App{
 			name:  env.string('APP_NAME', 'Laravel')
-			env:   env.value('APP_ENV', Environment.production, parse_environment)
+			env:   env.string('APP_ENV', production)
 			debug: env.bool('APP_DEBUG', false)
 			url:   env.string('APP_URL', 'http://localhost').trim_right('/')
 			key:   env.string('APP_KEY', '')
@@ -75,5 +66,28 @@ pub fn from_env(mut env Env) Config {
 }
 
 pub fn (c &Config) is_local() bool {
-	return c.app.env == .local
+	return c.app.env == local
+}
+
+pub fn (c &Config) is_production() bool {
+	return c.app.env == production
+}
+
+const context_key = 'laravel.config'
+
+// with_config returns a context that carries the configuration.
+pub fn with_config(parent context.Context, cfg &Config) context.Context {
+	return context.with_value(parent, context_key, context.Any(cfg))
+}
+
+// from reads the application's configuration from a request or a context:
+// config.from(r).app.name. It panics when the context carries no application.
+pub fn from(ctx context.Context) &Config {
+	v := ctx.value(context_key) or {
+		panic('config.from: the context does not carry an application; pass the request or a context from the application')
+	}
+	if v is &Config {
+		return v
+	}
+	panic('config.from: the context holds something other than the configuration')
 }

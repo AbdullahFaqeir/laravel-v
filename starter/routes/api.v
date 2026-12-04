@@ -7,6 +7,10 @@ import laravel.web
 
 pub fn api_routes(mut route routing.Router, _ &config.Config) {
 	route.get('/version', version)
+
+	route.fallback(fn (mut _ web.Request) web.Response {
+		return web.abort(404)
+	})
 }
 
 fn version(mut _ web.Request) web.Response {
