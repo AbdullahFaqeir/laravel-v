@@ -170,6 +170,12 @@ MariaDB's client library.
   `migrate` holds a lock in the database, so two deployments at once don't
   run a migration twice, and offers to create a missing database.
   `migrate:status`, `migrate:fresh`, `make:migration`.
+- **Schema dumps**: `schema:dump` writes the database's schema and its
+  migration records to `database/schema/<connection>-schema.sql` with the
+  database's own client (`pg_dump`, `mysqldump` or `sqlite3`), and
+  `--prune` deletes the migrations it squashes. `migrate` loads the dump
+  into a database that has run no migrations, then runs the ones made
+  since.
 - **Seeding**: `db:seed` in one transaction; seeders may call other
   seeders, and each runs once in a run.
 - **Pagination**: `paginate`, `simple_paginate` and `cursor_paginate`, in
@@ -203,9 +209,10 @@ Measured against the Go port's database layer, method by method:
 - **Connections**: a pool has no maximum lifetime for a connection, and a
   person's reads don't yet stay on the writer across requests after a
   write (the Go port's session middleware), which waits for sessions.
-- **Not started**: squashing migrations (`schema:dump`), query logging and
-  tracing, encrypted columns (they wait for the encryption package), and
-  seeding a test database once (`seed_once`).
+- **Not started**: query logging and tracing, encrypted columns (they wait
+  for the logging, tracing and encryption packages), dumps embedded in the
+  binary (they are read from `database/schema` on disk), and seeding a
+  test database once (`seed_once`).
 - **Go tests not ported yet**: the transaction, raw query and decimal
   tests in `db_test.go`, `migrate_test.go`, `tracing_test.go`,
   `encrypted_test.go` and `vector_test.go`.

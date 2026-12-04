@@ -298,6 +298,76 @@ fn (mut a Application) database_command(name string, base context.Context, mut c
 	}
 }
 
+const empty_migration_list = 'pub const all = []db.Migration{}'
+
+// schema_dir is where schema:dump writes a connection's dump, and where
+// migrate looks for it.
+const schema_dir = 'database/schema'
+
+// base_path resolves a path from the command line against the
+// application's directory.
+fn (a &Application) base_path(path string) string {
+	return if os.is_abs_path(path) { path } else { os.join_path(a.app.root, path) }
+}
+
+// schema_dump returns the dump that migrate loads into a database that
+// has run no migrations: the file at path, which --schema-path gives, or
+// else the connection's dump in database/schema, where a .dump file (a
+// PostgreSQL archive) comes before a .sql one. It returns none when there
+// is no such file: migrate runs the migrations then.
+fn (a &Application) schema_dump(target Target, path string) ?db.SchemaDump {
+	if path != '' {
+		contents := os.read_file(a.base_path(path)) or { return none }
+		return db.SchemaDump{
+			path:     path
+			contents: contents
+		}
+	}
+	for file in ['${target.connection}-schema.dump', '${target.connection}-schema.sql'] {
+		contents := os.read_file(os.join_path(a.app.root, schema_dir, file)) or { continue }
+		return db.SchemaDump{
+			path:     '${schema_dir}/${file}'
+			contents: contents
+		}
+	}
+	return none
+}
+
+// prune_migrations deletes every migration file, and empties the list in
+// migrations.v so the module still builds. It returns how many it deleted.
+fn (a &Application) prune_migrations() !int {
+	dir := os.join_path(a.app.root, 'database', 'migrations')
+	list := os.join_path(dir, 'migrations.v')
+	mut emptied := ''
+	if os.exists(list) {
+		content := os.read_file(list)!
+		if !content.contains(empty_migration_list) {
+			start := content.index('pub const all = [') or {
+				return error('`database/migrations/migrations.v` has no `all` list to empty')
+			}
+			close := content.index_after_('\n]', start)
+			if close < 0 {
+				return error('`database/migrations/migrations.v` has an `all` list without a closing bracket on a line of its own')
+			}
+			emptied = content[..start] + empty_migration_list + content[close + 2..]
+		}
+	}
+	entries := os.ls(dir) or { return 0 }
+	mut pruned := 0
+	for name in entries {
+		if !name.ends_with('.v') || name == 'migrations.v' || name.ends_with('_test.v')
+			|| os.is_dir(os.join_path(dir, name)) {
+			continue
+		}
+		os.rm(os.join_path(dir, name))!
+		pruned++
+	}
+	if emptied != '' {
+		os.write_file(list, emptied)!
+	}
+	return pruned
+}
+
 // MigrationProgress prints each migration as it starts.
 @[heap]
 struct MigrationProgress {
@@ -343,6 +413,10 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 				starting:   fn [mut progress] (migration string) {
 					progress.console.step('Migrating `${migration}`...')
 				}
+				schema:     a.schema_dump(target, c.option('schema-path', ''))
+				loading:    fn [mut progress] (path string) {
+					progress.console.step('Loading schema dump `${path}`...')
+				}
 			}
 			mut ran := 0
 			if name == 'migrate:fresh' {
@@ -362,6 +436,16 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 		}
 		'migrate:status' {
 			a.migration_status(mut c, target)!
+		}
+		'schema:dump' {
+			path := c.option('path', '${schema_dir}/${target.connection}-schema.sql')
+			os.mkdir_all(os.dir(a.base_path(path)))!
+			db.dump_schema(target.ctx, a.base_path(path), c.has_option('without-migration-data'))!
+			c.success('Database schema dumped to `${path}`.')
+			if c.has_option('prune') {
+				pruned := a.prune_migrations()!
+				c.success('${pruned} ${plural(pruned, 'migration')} pruned.')
+			}
 		}
 		'db:seed' {
 			mut seeders := a.seeders.clone()
@@ -396,14 +480,22 @@ fn (a &Application) migration_status(mut c console.Console, target Target) ! {
 		}
 		return err
 	}
+	mut listed := statuses.clone()
+	mut squashed := 0
+	if _ := a.schema_dump(target, '') {
+		// The dump records the migrations that it squashes, whose files
+		// schema:dump --prune deleted.
+		listed = statuses.filter(!(it.batch > 0 && !it.registered))
+		squashed = statuses.len - listed.len
+	}
 	mut latest := ''
-	for status in statuses {
+	for status in listed {
 		if status.batch > 0 && status.name > latest {
 			latest = status.name
 		}
 	}
 	mut rows := [][]string{}
-	for status in statuses {
+	for status in listed {
 		label := if status.batch > 0 && !status.registered {
 			'ran, not registered'
 		} else if status.batch > 0 {
@@ -417,7 +509,12 @@ fn (a &Application) migration_status(mut c console.Console, target Target) ! {
 	}
 	if rows.len > 0 {
 		c.table(['Migration', 'Batch', 'Status'], rows)
-	} else {
+	}
+	if squashed == 1 {
+		c.info('1 migration is squashed into the schema dump.')
+	} else if squashed > 1 {
+		c.info('${squashed} migrations are squashed into the schema dump.')
+	} else if rows.len == 0 {
 		c.info('No migrations found.')
 	}
 	for name in a.unlisted_migrations() {
@@ -524,7 +621,9 @@ fn make_migration(root string, given string, create string, change string, now t
 	entry := "\tdb.Migration{\n\t\tname: '${migration}'\n\t\trun:  ${name}\n\t},\n"
 	mut listed := "// Module migrations holds the application's database migrations.\n// make:migration writes each one and adds it to all.\nmodule migrations\n\nimport laravel.db\n\n// all are the application's migrations, which migrate runs in name order.\npub const all = [\n${entry}]\n"
 	if os.exists(list) {
-		content := os.read_file(list)!
+		mut content := os.read_file(list)!
+		// schema:dump --prune leaves the list empty, on one line.
+		content = content.replace(empty_migration_list, 'pub const all = [\n]')
 		start := content.index('pub const all = [') or {
 			return error('`database/migrations/migrations.v` has no `all` list to add to')
 		}

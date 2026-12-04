@@ -64,6 +64,7 @@ fn builtin_commands() []console.Command {
 		Builtin{'migrate', 'Run the pending migrations (--seed, --database, --force)'},
 		Builtin{'migrate:status', 'Show which migrations have run'},
 		Builtin{'migrate:fresh', 'Drop all tables and run every migration (--seed)'},
+		Builtin{'schema:dump', 'Dump the database schema to a file (--database, --path, --prune, --without-migration-data)'},
 		Builtin{'db:seed', 'Run the seeders, or the one you name'},
 		Builtin{'db:wipe', 'Drop all tables'},
 		Builtin{'make:migration', 'Create a migration (--create=table, --table=table)'},
@@ -71,7 +72,7 @@ fn builtin_commands() []console.Command {
 }
 
 fn (mut a Application) run_builtin(name string, ctx context.Context, mut c console.Console) int {
-	if name.starts_with('migrate') || name.starts_with('db:') || name == 'make:migration' {
+	if name.starts_with('migrate') || name.starts_with('db:') || name in ['make:migration', 'schema:dump'] {
 		return a.database_command(name, ctx, mut c)
 	}
 	match name {

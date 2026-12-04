@@ -33,6 +33,14 @@ pub:
 	migrations []Migration
 	// starting is called with each migration's name just before it runs.
 	starting fn (name string) = unsafe { nil }
+	// schema is a schema dump that migrate and fresh load into a database
+	// whose migrations table has no rows, such as a new database, before
+	// they run the migrations that are still pending. Loading drops the
+	// migrations table first, since the dump makes it with the rows of the
+	// migrations it squashes.
+	schema ?SchemaDump
+	// loading is called with the dump's path just before it loads.
+	loading fn (path string) = unsafe { nil }
 }
 
 // MigrationStatus says whether a migration has run, and whether the
@@ -134,7 +142,24 @@ fn (m Migrator) run_all(ctx context.Context, fresh bool) !int {
 		}
 	}
 	create_migrations_table(ctx)!
-	ran := ran_migrations(ctx)!
+	mut ran := ran_migrations(ctx)!
+	if squash := m.schema {
+		if ran.len == 0 {
+			if m.loading != unsafe { nil } {
+				m.loading(squash.path)
+			}
+			table_gone := 'drop table if exists ${quote(dialect_of(ctx)!, migrations_table)}'
+			exec(ctx, table_gone) or {
+				return error('loading the schema dump `${squash.path}` failed: ${err.msg()}')
+			}
+			load_schema(ctx, squash) or {
+				return error('loading the schema dump `${squash.path}` failed: ${err.msg()}')
+			}
+			// A dump without migration data may have no migrations table.
+			create_migrations_table(ctx)!
+			ran = ran_migrations(ctx)!
+		}
+	}
 	mut batch := 1
 	for _, record in ran {
 		if record.batch + 1 > batch {
