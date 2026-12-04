@@ -5,6 +5,7 @@ import os
 import laravel.db
 import laravel.db.postgres
 import laravel.schema
+import gosuite
 import suite
 
 // Set LARAVEL_TEST_POSTGRES_URL to an empty database to run this, such as
@@ -27,4 +28,6 @@ fn test_postgres_passes_the_suite() {
 	ctx := db.with_database(bg, database)
 	schema.drop_all_tables(ctx)!
 	suite.run(ctx)!
+	schema.drop_all_tables(ctx)!
+	gosuite.run(ctx)!
 }
