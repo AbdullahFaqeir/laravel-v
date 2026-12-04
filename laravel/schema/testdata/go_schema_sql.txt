@@ -1,0 +1,610 @@
+integers|sqlite|0|create table "users" ("id" integer primary key autoincrement not null, "a" integer not null, "b" integer not null, "c" integer not null, "d" integer not null, "e" integer not null, "f" integer not null, "g" integer null)
+integers|postgres|0|create table "users" ("id" bigserial not null primary key, "a" integer not null, "b" bigint not null, "c" integer not null, "d" smallint not null, "e" smallint not null, "f" integer not null, "g" bigint null)
+integers|mysql|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `a` int not null, `b` bigint not null, `c` mediumint not null, `d` smallint not null, `e` tinyint not null, `f` int unsigned not null, `g` bigint unsigned null)
+integers|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `a` int not null, `b` bigint not null, `c` mediumint not null, `d` smallint not null, `e` tinyint not null, `f` int unsigned not null, `g` bigint unsigned null)
+increments|sqlite|0|create table "users" ("id" integer primary key autoincrement not null)
+increments|postgres|0|create table "users" ("id" serial not null primary key)
+increments|mysql|0|create table `users` (`id` int unsigned not null auto_increment primary key)
+increments|mariadb|0|create table `users` (`id` int unsigned not null auto_increment primary key)
+big_increments|sqlite|0|create table "users" ("id" integer primary key autoincrement not null)
+big_increments|postgres|0|create table "users" ("id" bigserial not null primary key)
+big_increments|mysql|0|create table `users` (`id` bigint unsigned not null auto_increment primary key)
+big_increments|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key)
+medium_increments|sqlite|0|create table "users" ("id" integer primary key autoincrement not null)
+medium_increments|postgres|0|create table "users" ("id" serial not null primary key)
+medium_increments|mysql|0|create table `users` (`id` mediumint unsigned not null auto_increment primary key)
+medium_increments|mariadb|0|create table `users` (`id` mediumint unsigned not null auto_increment primary key)
+small_increments|sqlite|0|create table "users" ("id" integer primary key autoincrement not null)
+small_increments|postgres|0|create table "users" ("id" smallserial not null primary key)
+small_increments|mysql|0|create table `users` (`id` smallint unsigned not null auto_increment primary key)
+small_increments|mariadb|0|create table `users` (`id` smallint unsigned not null auto_increment primary key)
+tiny_increments|sqlite|0|create table "users" ("id" integer primary key autoincrement not null)
+tiny_increments|postgres|0|create table "users" ("id" smallserial not null primary key)
+tiny_increments|mysql|0|create table `users` (`id` tinyint unsigned not null auto_increment primary key)
+tiny_increments|mariadb|0|create table `users` (`id` tinyint unsigned not null auto_increment primary key)
+numbers|sqlite|0|create table "users" ("a" float not null, "b" float not null, "c" double not null, "d" numeric not null, "e" float not null, "f" double not null, "g" numeric null, "h" tinyint(1) not null)
+numbers|postgres|0|create table "users" ("a" float(53) not null, "b" float(24) not null, "c" double precision not null, "d" decimal(8, 2) not null, "e" float(53) not null, "f" double precision not null, "g" decimal(10, 4) null, "h" boolean not null)
+numbers|mysql|0|create table `users` (`a` float(53) not null, `b` float(24) not null, `c` double not null, `d` decimal(8, 2) not null, `e` float(53) unsigned not null, `f` double unsigned not null, `g` decimal(10, 4) unsigned null, `h` tinyint(1) not null)
+numbers|mariadb|0|create table `users` (`a` float(53) not null, `b` float(24) not null, `c` double not null, `d` decimal(8, 2) not null, `e` float(53) unsigned not null, `f` double unsigned not null, `g` decimal(10, 4) unsigned null, `h` tinyint(1) not null)
+texts|sqlite|0|create table "users" ("a" varchar not null, "b" varchar not null, "c" varchar not null, "d" varchar not null, "e" text not null, "f" text not null, "g" text not null, "h" text not null, "i" varchar check ("i" in ('draft', 'it''s live')) not null, "j" text not null, "k" text not null)
+texts|postgres|0|create table "users" ("a" char(255) not null, "b" char(3) not null, "c" varchar(255) not null, "d" varchar(100) not null, "e" varchar(255) not null, "f" text not null, "g" text not null, "h" text not null, "i" varchar(255) check ("i" in ('draft', 'it''s live')) not null, "j" json not null, "k" jsonb not null)
+texts|mysql|0|create table `users` (`a` char(255) not null, `b` char(3) not null, `c` varchar(255) not null, `d` varchar(100) not null, `e` tinytext not null, `f` text not null, `g` mediumtext not null, `h` longtext not null, `i` enum('draft', 'it''s live') not null, `j` json not null, `k` json not null)
+texts|mariadb|0|create table `users` (`a` char(255) not null, `b` char(3) not null, `c` varchar(255) not null, `d` varchar(100) not null, `e` tinytext not null, `f` text not null, `g` mediumtext not null, `h` longtext not null, `i` enum('draft', 'it''s live') not null, `j` json not null, `k` json not null)
+times|sqlite|0|create table "users" ("a" date not null, "b" time not null, "c" time not null, "d" datetime not null, "e" datetime not null, "f" integer not null, "g" datetime not null, "h" time not null, "i" datetime null)
+times|postgres|0|create table "users" ("a" date not null, "b" time(6) without time zone not null, "c" time(6) with time zone not null, "d" timestamp(6) without time zone not null, "e" timestamp(6) without time zone not null, "f" integer not null, "g" timestamp(0) without time zone not null, "h" time(3) without time zone not null, "i" timestamp(2) without time zone null)
+times|mysql|0|create table `users` (`a` date not null, `b` time(6) not null, `c` time(6) not null, `d` datetime(6) not null, `e` datetime(6) not null, `f` year not null, `g` datetime not null, `h` time(3) not null, `i` datetime(2) null)
+times|mariadb|0|create table `users` (`a` date not null, `b` time(6) not null, `c` time(6) not null, `d` datetime(6) not null, `e` datetime(6) not null, `f` year not null, `g` datetime not null, `h` time(3) not null, `i` datetime(2) null)
+times_whole_seconds|sqlite|0|create table "users" ("a" time not null, "b" time not null, "c" datetime not null, "d" datetime not null default CURRENT_TIMESTAMP, "created_at" datetime null, "updated_at" datetime null, "deleted_at" datetime null)
+times_whole_seconds|postgres|0|create table "users" ("a" time(0) without time zone not null, "b" time(0) with time zone not null, "c" timestamp(0) without time zone not null, "d" timestamp(0) without time zone not null default CURRENT_TIMESTAMP, "created_at" timestamp(0) without time zone null, "updated_at" timestamp(0) without time zone null, "deleted_at" timestamp(0) without time zone null)
+times_whole_seconds|mysql|0|create table `users` (`a` time not null, `b` time not null, `c` datetime not null, `d` datetime not null default CURRENT_TIMESTAMP on update CURRENT_TIMESTAMP, `created_at` datetime null, `updated_at` datetime null, `deleted_at` datetime null)
+times_whole_seconds|mariadb|0|create table `users` (`a` time not null, `b` time not null, `c` datetime not null, `d` datetime not null default CURRENT_TIMESTAMP on update CURRENT_TIMESTAMP, `created_at` datetime null, `updated_at` datetime null, `deleted_at` datetime null)
+times_milliseconds|sqlite|0|create table "users" ("a" time not null, "d" datetime not null default CURRENT_TIMESTAMP)
+times_milliseconds|postgres|0|create table "users" ("a" time(3) without time zone not null, "d" timestamp(3) without time zone not null default CURRENT_TIMESTAMP)
+times_milliseconds|mysql|0|create table `users` (`a` time(3) not null, `d` datetime(3) not null default CURRENT_TIMESTAMP(3) on update CURRENT_TIMESTAMP(3))
+times_milliseconds|mariadb|0|create table `users` (`a` time(3) not null, `d` datetime(3) not null default CURRENT_TIMESTAMP(3) on update CURRENT_TIMESTAMP(3))
+others|sqlite|0|create table "users" ("a" blob not null, "b" blob not null, "c" blob not null, "d" varchar not null, "e" varchar not null, "f" varchar not null, "g" varchar not null, "h" geometry not null, "i" geometry not null, "j" integer not null, "k" varchar not null, "l" varchar not null, "remember_token" varchar null, "created_at" datetime null, "updated_at" datetime null, "deleted_at" datetime null)
+others|postgres|0|create table "users" ("a" bytea not null, "b" bytea not null, "c" bytea not null, "d" uuid not null, "e" char(26) not null, "f" inet not null, "g" macaddr not null, "h" geometry not null, "i" geography(geometry, 4326) not null, "j" bigint not null, "k" uuid not null, "l" char(26) not null, "remember_token" varchar(100) null, "created_at" timestamp(6) without time zone null, "updated_at" timestamp(6) without time zone null, "deleted_at" timestamp(6) without time zone null)
+others|mysql|0|create table `users` (`a` blob not null, `b` varbinary(16) not null, `c` binary(16) not null, `d` char(36) not null, `e` char(26) not null, `f` varchar(45) not null, `g` varchar(17) not null, `h` geometry not null, `i` geometry srid 4326 not null, `j` bigint unsigned not null, `k` char(36) not null, `l` char(26) not null, `remember_token` varchar(100) null, `created_at` datetime(6) null, `updated_at` datetime(6) null, `deleted_at` datetime(6) null)
+others|mariadb|0|create table `users` (`a` blob not null, `b` varbinary(16) not null, `c` binary(16) not null, `d` char(36) not null, `e` char(26) not null, `f` varchar(45) not null, `g` varchar(17) not null, `h` geometry not null, `i` geometry ref_system_id=4326 not null, `j` bigint unsigned not null, `k` char(36) not null, `l` char(26) not null, `remember_token` varchar(100) null, `created_at` datetime(6) null, `updated_at` datetime(6) null, `deleted_at` datetime(6) null)
+set|sqlite|ERR
+set|postgres|ERR
+set|mysql|0|create table `users` (`a` set('x', 'y') not null)
+set|mariadb|0|create table `users` (`a` set('x', 'y') not null)
+set_empty|sqlite|ERR
+set_empty|postgres|ERR
+set_empty|mysql|ERR
+set_empty|mariadb|ERR
+enum_empty|sqlite|ERR
+enum_empty|postgres|ERR
+enum_empty|mysql|ERR
+enum_empty|mariadb|ERR
+vector|sqlite|ERR
+vector|postgres|0|create table "users" ("id" bigserial not null primary key, "embedding" vector(3) not null)
+vector|postgres|1|create index "users_embedding_vectorindex" on "users" using hnsw ("embedding" vector_cosine_ops)
+vector|mysql|ERR
+vector|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `embedding` vector(3) not null)
+vector|mariadb|1|alter table `users` add vector index `users_embedding_vectorindex` (`embedding`) distance=cosine
+vector_column_index|sqlite|ERR
+vector_column_index|postgres|0|create table "users" ("embedding" vector(4) not null)
+vector_column_index|postgres|1|create index "users_embedding_vectorindex" on "users" using hnsw ("embedding" vector_cosine_ops)
+vector_column_index|mysql|ERR
+vector_column_index|mariadb|0|create table `users` (`embedding` vector(4) not null)
+vector_column_index|mariadb|1|alter table `users` add vector index `users_embedding_vectorindex` (`embedding`) distance=cosine
+vector_no_dimensions|sqlite|ERR
+vector_no_dimensions|postgres|ERR
+vector_no_dimensions|mysql|ERR
+vector_no_dimensions|mariadb|ERR
+defaults|sqlite|0|create table "users" ("a" varchar not null default 'it''s \ here', "b" integer not null default '180', "c" tinyint(1) not null default '0', "d" tinyint(1) not null default '1', "e" text not null default '[]', "f" text not null default 'none', "g" double not null default '1.5', "h" date not null default (current_date), "i" varchar check ("i" in ('a', 'b')) not null default 'a', "j" blob not null default 'x', "k" text not null default 't', "l" text not null default '{}', "m" integer not null default '9000000000', "n" varchar null, "o" text not null default 'long', "p" text not null default 'medium')
+defaults|postgres|0|create table "users" ("a" varchar(255) not null default 'it''s \ here', "b" integer not null default '180', "c" boolean not null default '0', "d" boolean not null default '1', "e" json not null default '[]', "f" text not null default 'none', "g" double precision not null default '1.5', "h" date not null default (current_date), "i" varchar(255) check ("i" in ('a', 'b')) not null default 'a', "j" bytea not null default 'x', "k" varchar(255) not null default 't', "l" jsonb not null default '{}', "m" bigint not null default '9000000000', "n" varchar(255) null, "o" text not null default 'long', "p" text not null default 'medium')
+defaults|mysql|0|create table `users` (`a` varchar(255) not null default 'it''s \\ here', `b` int not null default '180', `c` tinyint(1) not null default '0', `d` tinyint(1) not null default '1', `e` json not null default ('[]'), `f` text not null default ('none'), `g` double not null default '1.5', `h` date not null default (current_date), `i` enum('a', 'b') not null default 'a', `j` blob not null default ('x'), `k` tinytext not null default ('t'), `l` json not null default ('{}'), `m` bigint not null default '9000000000', `n` varchar(255) null, `o` longtext not null default ('long'), `p` mediumtext not null default ('medium'))
+defaults|mariadb|0|create table `users` (`a` varchar(255) not null default 'it''s \\ here', `b` int not null default '180', `c` tinyint(1) not null default '0', `d` tinyint(1) not null default '1', `e` json not null default ('[]'), `f` text not null default ('none'), `g` double not null default '1.5', `h` date not null default (current_date), `i` enum('a', 'b') not null default 'a', `j` blob not null default ('x'), `k` tinytext not null default ('t'), `l` json not null default ('{}'), `m` bigint not null default '9000000000', `n` varchar(255) null, `o` longtext not null default ('long'), `p` mediumtext not null default ('medium'))
+default_placeholder|sqlite|ERR
+default_placeholder|postgres|ERR
+default_placeholder|mysql|ERR
+default_placeholder|mariadb|ERR
+default_wrong_type|sqlite|ERR
+default_wrong_type|postgres|ERR
+default_wrong_type|mysql|ERR
+default_wrong_type|mariadb|ERR
+current|sqlite|0|create table "users" ("a" datetime not null default CURRENT_TIMESTAMP, "b" datetime not null default CURRENT_TIMESTAMP, "c" date not null default CURRENT_DATE, "d" integer not null default (CAST(strftime('%Y', 'now') AS INTEGER)), "e" time not null, "f" datetime not null default CURRENT_TIMESTAMP, "g" datetime null, "h" datetime not null default '2026-01-01 00:00:00')
+current|postgres|0|create table "users" ("a" timestamp(6) without time zone not null default CURRENT_TIMESTAMP, "b" timestamp(6) without time zone not null default CURRENT_TIMESTAMP, "c" date not null default CURRENT_DATE, "d" integer not null default EXTRACT(YEAR FROM CURRENT_DATE), "e" time(6) without time zone not null, "f" timestamp(0) without time zone not null default CURRENT_TIMESTAMP, "g" timestamp(6) without time zone null, "h" timestamp(6) without time zone not null default '2026-01-01 00:00:00')
+current|mysql|0|create table `users` (`a` datetime(6) not null default CURRENT_TIMESTAMP(6), `b` datetime(6) not null default CURRENT_TIMESTAMP(6) on update CURRENT_TIMESTAMP(6), `c` date not null default (CURDATE()), `d` year not null default (YEAR(CURDATE())), `e` time(6) not null, `f` datetime not null default CURRENT_TIMESTAMP on update CURRENT_TIMESTAMP, `g` datetime(6) null on update CURRENT_TIMESTAMP(6), `h` datetime(6) not null default '2026-01-01 00:00:00')
+current|mariadb|0|create table `users` (`a` datetime(6) not null default CURRENT_TIMESTAMP(6), `b` datetime(6) not null default CURRENT_TIMESTAMP(6) on update CURRENT_TIMESTAMP(6), `c` date not null default (CURDATE()), `d` year not null default (YEAR(CURDATE())), `e` time(6) not null, `f` datetime not null default CURRENT_TIMESTAMP on update CURRENT_TIMESTAMP, `g` datetime(6) null on update CURRENT_TIMESTAMP(6), `h` datetime(6) not null default '2026-01-01 00:00:00')
+modifiers|sqlite|0|create table "users" ("id" integer primary key autoincrement not null, "a" varchar not null, "b" varchar not null collate 'utf8mb4_bin', "c" varchar not null collate 'nocase', "d" varchar not null, "e" integer as (id * 2) stored, "f" integer as (id * 3), "g" integer null as (id * 3), "h" varchar not null, "i" varchar not null, "j" integer as (id + 1) stored)
+modifiers|postgres|0|create table "users" ("id" bigserial not null primary key, "a" varchar(255) not null, "b" varchar(255) collate "utf8mb4_bin" not null, "c" varchar(255) collate "nocase" not null, "d" varchar(255) not null, "e" integer not null generated always as (id * 2) stored, "f" integer not null generated always as (id * 3) virtual, "g" integer null generated always as (id * 3) virtual, "h" varchar(255) not null, "i" varchar(255) not null, "j" integer not null generated always as (id + 1) stored)
+modifiers|postgres|1|select setval(pg_get_serial_sequence('"users"', 'id'), 1000, false)
+modifiers|postgres|2|comment on column "users"."a" is 'it''s a comment'
+modifiers|mysql|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `a` varchar(255) not null comment 'it''s a comment', `b` varchar(255) character set utf8mb4 collate 'utf8mb4_bin' not null, `c` varchar(255) collate 'nocase' not null, `d` varchar(255) not null invisible, `e` int as (id * 2) stored, `f` int as (id * 3), `g` int as (id * 3) null, `h` varchar(255) not null first, `i` varchar(255) not null after `a`, `j` int as (id + 1) stored)
+modifiers|mysql|1|alter table `users` auto_increment = 1000
+modifiers|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `a` varchar(255) not null comment 'it''s a comment', `b` varchar(255) character set utf8mb4 collate 'utf8mb4_bin' not null, `c` varchar(255) collate 'nocase' not null, `d` varchar(255) not null invisible, `e` int as (id * 2) stored, `f` int as (id * 3), `g` int as (id * 3) null, `h` varchar(255) not null first, `i` varchar(255) not null after `a`, `j` int as (id + 1) stored)
+modifiers|mariadb|1|alter table `users` auto_increment = 1000
+table_options|sqlite|0|create temporary table "users" ("id" integer primary key autoincrement not null, "price" integer not null, constraint "prices_price_check" check (price >= 0))
+table_options|postgres|0|create temporary table "users" ("id" bigserial not null primary key, "price" integer not null, constraint "prices_price_check" check (price >= 0))
+table_options|postgres|1|comment on table "users" is 'it''s a table'
+table_options|mysql|0|create temporary table `users` (`id` bigint unsigned not null auto_increment primary key, `price` int not null, constraint `prices_price_check` check (price >= 0)) default character set utf8mb4 collate 'utf8mb4_unicode_ci' engine = InnoDB comment = 'it''s a table'
+table_options|mariadb|0|create temporary table `users` (`id` bigint unsigned not null auto_increment primary key, `price` int not null, constraint `prices_price_check` check (price >= 0)) default character set utf8mb4 collate 'utf8mb4_unicode_ci' engine = InnoDB comment = 'it''s a table'
+indexes|sqlite|0|create table "users" ("id" integer primary key autoincrement not null, "a" varchar not null, "b" varchar not null, "c" varchar not null, "d" varchar not null)
+indexes|sqlite|1|create unique index "users_c_d_unique" on "users" ("c", "d")
+indexes|sqlite|2|create index "lookup" on "users" ("d", "c")
+indexes|sqlite|3|create index "users_c_index" on "users" ("c")
+indexes|sqlite|4|create unique index "users_d_unique" on "users" ("d")
+indexes|sqlite|5|create index "users_a_index" on "users" ("a")
+indexes|sqlite|6|create unique index "users_a_b_unique" on "users" ("a", "b")
+indexes|sqlite|7|create unique index "users_a_unique" on "users" ("a")
+indexes|sqlite|8|create index "users_b_index" on "users" ("b")
+indexes|postgres|0|create table "users" ("id" bigserial not null primary key, "a" varchar(255) not null, "b" varchar(255) not null, "c" varchar(255) not null, "d" varchar(255) not null)
+indexes|postgres|1|alter table "users" add constraint "users_c_d_unique" unique ("c", "d")
+indexes|postgres|2|create index "lookup" on "users" ("d", "c")
+indexes|postgres|3|create index "users_c_index" on "users" using hash ("c")
+indexes|postgres|4|create unique index "users_d_unique" on "users" using btree ("d")
+indexes|postgres|5|alter table "users" add constraint "users_d_unique" unique using index "users_d_unique"
+indexes|postgres|6|create index "users_a_index" on "users" ("a")
+indexes|postgres|7|alter table "users" add constraint "users_a_b_unique" unique ("a", "b")
+indexes|postgres|8|alter table "users" add constraint "users_a_unique" unique ("a")
+indexes|postgres|9|create index "users_b_index" on "users" ("b")
+indexes|mysql|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `a` varchar(255) not null, `b` varchar(255) not null, `c` varchar(255) not null, `d` varchar(255) not null)
+indexes|mysql|1|alter table `users` add unique `users_c_d_unique` (`c`, `d`)
+indexes|mysql|2|alter table `users` add index `lookup` (`d`, `c`)
+indexes|mysql|3|alter table `users` add index `users_c_index` using hash (`c`)
+indexes|mysql|4|alter table `users` add unique `users_d_unique` using btree (`d`)
+indexes|mysql|5|alter table `users` add index `users_a_index` (`a`), lock=shared
+indexes|mysql|6|alter table `users` add unique `users_a_b_unique` (`a`, `b`), lock=none
+indexes|mysql|7|alter table `users` add unique `users_a_unique` (`a`)
+indexes|mysql|8|alter table `users` add index `users_b_index` (`b`)
+indexes|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `a` varchar(255) not null, `b` varchar(255) not null, `c` varchar(255) not null, `d` varchar(255) not null)
+indexes|mariadb|1|alter table `users` add unique `users_c_d_unique` (`c`, `d`)
+indexes|mariadb|2|alter table `users` add index `lookup` (`d`, `c`)
+indexes|mariadb|3|alter table `users` add index `users_c_index` using hash (`c`)
+indexes|mariadb|4|alter table `users` add unique `users_d_unique` using btree (`d`)
+indexes|mariadb|5|alter table `users` add index `users_a_index` (`a`), lock=shared
+indexes|mariadb|6|alter table `users` add unique `users_a_b_unique` (`a`, `b`), lock=none
+indexes|mariadb|7|alter table `users` add unique `users_a_unique` (`a`)
+indexes|mariadb|8|alter table `users` add index `users_b_index` (`b`)
+index_online|sqlite|0|create table "users" ("a" varchar not null)
+index_online|sqlite|1|create index "users_a_index" on "users" ("a")
+index_online|sqlite|2|create unique index "users_a_unique" on "users" ("a")
+index_online|postgres|0|create table "users" ("a" varchar(255) not null)
+index_online|postgres|1|create index concurrently "users_a_index" on "users" ("a")
+index_online|postgres|2|create unique index concurrently "users_a_unique" on "users" ("a")
+index_online|postgres|3|alter table "users" add constraint "users_a_unique" unique using index "users_a_unique"
+index_online|mysql|0|create table `users` (`a` varchar(255) not null)
+index_online|mysql|1|alter table `users` add index `users_a_index` (`a`)
+index_online|mysql|2|alter table `users` add unique `users_a_unique` (`a`)
+index_online|mariadb|0|create table `users` (`a` varchar(255) not null)
+index_online|mariadb|1|alter table `users` add index `users_a_index` (`a`)
+index_online|mariadb|2|alter table `users` add unique `users_a_unique` (`a`)
+primary_composite|sqlite|0|create table "users" ("user_id" integer not null, "role_id" integer not null, primary key ("user_id", "role_id"))
+primary_composite|postgres|0|create table "users" ("user_id" bigint not null, "role_id" bigint not null)
+primary_composite|postgres|1|alter table "users" add primary key ("user_id", "role_id")
+primary_composite|mysql|0|create table `users` (`user_id` bigint not null, `role_id` bigint not null, primary key (`user_id`, `role_id`))
+primary_composite|mariadb|0|create table `users` (`user_id` bigint not null, `role_id` bigint not null, primary key (`user_id`, `role_id`))
+primary_with_increments|sqlite|0|create table "users" ("n" integer primary key autoincrement not null, "code" varchar not null, primary key ("code", "n"))
+primary_with_increments|postgres|0|create table "users" ("n" serial not null, "code" varchar(255) not null)
+primary_with_increments|postgres|1|alter table "users" add primary key ("code", "n")
+primary_with_increments|mysql|0|create table `users` (`n` int not null auto_increment, `code` varchar(255) not null, primary key using btree (`code`, `n`))
+primary_with_increments|mariadb|0|create table `users` (`n` int not null auto_increment, `code` varchar(255) not null, primary key using btree (`code`, `n`))
+primary_column|sqlite|0|create table "users" ("id" varchar not null, "Name-With"."Dots" varchar not null, primary key ("id"))
+primary_column|sqlite|1|create index "users_name_with_dots_index" on "users" ("Name-With"."Dots")
+primary_column|postgres|0|create table "users" ("id" uuid not null, "Name-With"."Dots" varchar(255) not null)
+primary_column|postgres|1|alter table "users" add primary key ("id")
+primary_column|postgres|2|create index "users_name_with_dots_index" on "users" ("Name-With"."Dots")
+primary_column|mysql|0|create table `users` (`id` char(36) not null, `Name-With`.`Dots` varchar(255) not null, primary key (`id`))
+primary_column|mysql|1|alter table `users` add index `users_name_with_dots_index` (`Name-With`.`Dots`)
+primary_column|mariadb|0|create table `users` (`id` char(36) not null, `Name-With`.`Dots` varchar(255) not null, primary key (`id`))
+primary_column|mariadb|1|alter table `users` add index `users_name_with_dots_index` (`Name-With`.`Dots`)
+full_text|sqlite|ERR
+full_text|postgres|0|create table "users" ("title" text not null, "body" text not null)
+full_text|postgres|1|create index "users_title_body_fulltext" on "users" using gin ((to_tsvector('english', coalesce("title", '')) || to_tsvector('english', coalesce("body", ''))))
+full_text|postgres|2|create index "spanish_titles" on "users" using gin ((to_tsvector('spanish', coalesce("title", ''))))
+full_text|postgres|3|create index "users_body_fulltext" on "users" using gin ((to_tsvector('english', coalesce("body", ''))))
+full_text|mysql|0|create table `users` (`title` text not null, `body` text not null)
+full_text|mysql|1|alter table `users` add fulltext `users_title_body_fulltext` (`title`, `body`)
+full_text|mysql|2|alter table `users` add fulltext `spanish_titles` (`title`)
+full_text|mysql|3|alter table `users` add fulltext `users_body_fulltext` (`body`)
+full_text|mariadb|0|create table `users` (`title` text not null, `body` text not null)
+full_text|mariadb|1|alter table `users` add fulltext `users_title_body_fulltext` (`title`, `body`)
+full_text|mariadb|2|alter table `users` add fulltext `spanish_titles` (`title`)
+full_text|mariadb|3|alter table `users` add fulltext `users_body_fulltext` (`body`)
+full_text_bad_language|sqlite|ERR
+full_text_bad_language|postgres|ERR
+full_text_bad_language|mysql|0|create table `users` (`title` text not null)
+full_text_bad_language|mysql|1|alter table `users` add fulltext `users_title_fulltext` (`title`)
+full_text_bad_language|mariadb|0|create table `users` (`title` text not null)
+full_text_bad_language|mariadb|1|alter table `users` add fulltext `users_title_fulltext` (`title`)
+spatial|sqlite|ERR
+spatial|postgres|0|create table "users" ("a" geometry not null, "b" geometry not null)
+spatial|postgres|1|create index "users_b_spatialindex" on "users" using gist ("b")
+spatial|postgres|2|create index "users_a_spatialindex" on "users" using gist ("a")
+spatial|mysql|0|create table `users` (`a` geometry not null, `b` geometry not null)
+spatial|mysql|1|alter table `users` add spatial index `users_b_spatialindex` (`b`)
+spatial|mysql|2|alter table `users` add spatial index `users_a_spatialindex` (`a`)
+spatial|mariadb|0|create table `users` (`a` geometry not null, `b` geometry not null)
+spatial|mariadb|1|alter table `users` add spatial index `users_b_spatialindex` (`b`)
+spatial|mariadb|2|alter table `users` add spatial index `users_a_spatialindex` (`a`)
+index_without_columns|sqlite|ERR
+index_without_columns|postgres|ERR
+index_without_columns|mysql|ERR
+index_without_columns|mariadb|ERR
+foreign_keys|sqlite|0|create table "users" ("id" integer primary key autoincrement not null, "user_id" integer not null, "team_id" integer not null, "owner_id" integer null, "a_id" integer not null, "b_id" integer not null, "c_id" varchar not null, "x" varchar not null, "y" varchar not null, constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade, constraint "users_team_id_foreign" foreign key ("team_id") references "teams" ("id") on delete restrict on update cascade, constraint "users_owner_id_foreign" foreign key ("owner_id") references "users" ("uid") on delete set null on update set null, constraint "users_a_id_foreign" foreign key ("a_id") references "as" ("id") on delete no action on update no action, constraint "users_b_id_foreign" foreign key ("b_id") references "bs" ("id") on update restrict deferrable, constraint "custom_fk" foreign key ("c_id") references "cs" ("id"), constraint "users_x_y_foreign" foreign key ("x", "y") references "pairs" ("x", "y"))
+foreign_keys|postgres|0|create table "users" ("id" bigserial not null primary key, "user_id" bigint not null, "team_id" bigint not null, "owner_id" bigint null, "a_id" bigint not null, "b_id" bigint not null, "c_id" uuid not null, "x" varchar(255) not null, "y" varchar(255) not null)
+foreign_keys|postgres|1|alter table "users" add constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade
+foreign_keys|postgres|2|alter table "users" add constraint "users_team_id_foreign" foreign key ("team_id") references "teams" ("id") on delete restrict on update cascade
+foreign_keys|postgres|3|alter table "users" add constraint "users_owner_id_foreign" foreign key ("owner_id") references "users" ("uid") on delete set null on update set null
+foreign_keys|postgres|4|alter table "users" add constraint "users_a_id_foreign" foreign key ("a_id") references "as" ("id") on delete no action on update no action
+foreign_keys|postgres|5|alter table "users" add constraint "users_b_id_foreign" foreign key ("b_id") references "bs" ("id") on update restrict deferrable
+foreign_keys|postgres|6|alter table "users" add constraint "custom_fk" foreign key ("c_id") references "cs" ("id")
+foreign_keys|postgres|7|alter table "users" add constraint "users_x_y_foreign" foreign key ("x", "y") references "pairs" ("x", "y")
+foreign_keys|mysql|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `user_id` bigint unsigned not null, `team_id` bigint unsigned not null, `owner_id` bigint unsigned null, `a_id` bigint unsigned not null, `b_id` bigint unsigned not null, `c_id` char(36) not null, `x` varchar(255) not null, `y` varchar(255) not null)
+foreign_keys|mysql|1|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade
+foreign_keys|mysql|2|alter table `users` add constraint `users_team_id_foreign` foreign key (`team_id`) references `teams` (`id`) on delete restrict on update cascade
+foreign_keys|mysql|3|alter table `users` add constraint `users_owner_id_foreign` foreign key (`owner_id`) references `users` (`uid`) on delete set null on update set null
+foreign_keys|mysql|4|alter table `users` add constraint `users_a_id_foreign` foreign key (`a_id`) references `as` (`id`) on delete no action on update no action
+foreign_keys|mysql|5|alter table `users` add constraint `users_b_id_foreign` foreign key (`b_id`) references `bs` (`id`) on update restrict
+foreign_keys|mysql|6|alter table `users` add constraint `custom_fk` foreign key (`c_id`) references `cs` (`id`), lock=shared
+foreign_keys|mysql|7|alter table `users` add constraint `users_x_y_foreign` foreign key (`x`, `y`) references `pairs` (`x`, `y`)
+foreign_keys|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `user_id` bigint unsigned not null, `team_id` bigint unsigned not null, `owner_id` bigint unsigned null, `a_id` bigint unsigned not null, `b_id` bigint unsigned not null, `c_id` char(36) not null, `x` varchar(255) not null, `y` varchar(255) not null)
+foreign_keys|mariadb|1|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade
+foreign_keys|mariadb|2|alter table `users` add constraint `users_team_id_foreign` foreign key (`team_id`) references `teams` (`id`) on delete restrict on update cascade
+foreign_keys|mariadb|3|alter table `users` add constraint `users_owner_id_foreign` foreign key (`owner_id`) references `users` (`uid`) on delete set null on update set null
+foreign_keys|mariadb|4|alter table `users` add constraint `users_a_id_foreign` foreign key (`a_id`) references `as` (`id`) on delete no action on update no action
+foreign_keys|mariadb|5|alter table `users` add constraint `users_b_id_foreign` foreign key (`b_id`) references `bs` (`id`) on update restrict
+foreign_keys|mariadb|6|alter table `users` add constraint `custom_fk` foreign key (`c_id`) references `cs` (`id`), lock=shared
+foreign_keys|mariadb|7|alter table `users` add constraint `users_x_y_foreign` foreign key (`x`, `y`) references `pairs` (`x`, `y`)
+foreign_without_table|sqlite|ERR
+foreign_without_table|postgres|ERR
+foreign_without_table|mysql|ERR
+foreign_without_table|mariadb|ERR
+morphs|sqlite|0|create table "users" ("taggable_type" varchar not null, "taggable_id" integer not null, "ownable_type" varchar null, "ownable_id" integer null, "a_type" varchar not null, "a_id" varchar not null, "b_type" varchar null, "b_id" varchar null, "c_type" varchar not null, "c_id" varchar not null, "d_type" varchar null, "d_id" varchar null)
+morphs|sqlite|1|create index "users_taggable_type_taggable_id_index" on "users" ("taggable_type", "taggable_id")
+morphs|sqlite|2|create index "users_ownable_type_ownable_id_index" on "users" ("ownable_type", "ownable_id")
+morphs|sqlite|3|create index "users_a_type_a_id_index" on "users" ("a_type", "a_id")
+morphs|sqlite|4|create index "users_b_type_b_id_index" on "users" ("b_type", "b_id")
+morphs|sqlite|5|create index "users_c_type_c_id_index" on "users" ("c_type", "c_id")
+morphs|sqlite|6|create index "users_d_type_d_id_index" on "users" ("d_type", "d_id")
+morphs|postgres|0|create table "users" ("taggable_type" varchar(255) not null, "taggable_id" bigint not null, "ownable_type" varchar(255) null, "ownable_id" bigint null, "a_type" varchar(255) not null, "a_id" uuid not null, "b_type" varchar(255) null, "b_id" uuid null, "c_type" varchar(255) not null, "c_id" char(26) not null, "d_type" varchar(255) null, "d_id" char(26) null)
+morphs|postgres|1|create index "users_taggable_type_taggable_id_index" on "users" ("taggable_type", "taggable_id")
+morphs|postgres|2|create index "users_ownable_type_ownable_id_index" on "users" ("ownable_type", "ownable_id")
+morphs|postgres|3|create index "users_a_type_a_id_index" on "users" ("a_type", "a_id")
+morphs|postgres|4|create index "users_b_type_b_id_index" on "users" ("b_type", "b_id")
+morphs|postgres|5|create index "users_c_type_c_id_index" on "users" ("c_type", "c_id")
+morphs|postgres|6|create index "users_d_type_d_id_index" on "users" ("d_type", "d_id")
+morphs|mysql|0|create table `users` (`taggable_type` varchar(255) not null, `taggable_id` bigint unsigned not null, `ownable_type` varchar(255) null, `ownable_id` bigint unsigned null, `a_type` varchar(255) not null, `a_id` char(36) not null, `b_type` varchar(255) null, `b_id` char(36) null, `c_type` varchar(255) not null, `c_id` char(26) not null, `d_type` varchar(255) null, `d_id` char(26) null)
+morphs|mysql|1|alter table `users` add index `users_taggable_type_taggable_id_index` (`taggable_type`, `taggable_id`)
+morphs|mysql|2|alter table `users` add index `users_ownable_type_ownable_id_index` (`ownable_type`, `ownable_id`)
+morphs|mysql|3|alter table `users` add index `users_a_type_a_id_index` (`a_type`, `a_id`)
+morphs|mysql|4|alter table `users` add index `users_b_type_b_id_index` (`b_type`, `b_id`)
+morphs|mysql|5|alter table `users` add index `users_c_type_c_id_index` (`c_type`, `c_id`)
+morphs|mysql|6|alter table `users` add index `users_d_type_d_id_index` (`d_type`, `d_id`)
+morphs|mariadb|0|create table `users` (`taggable_type` varchar(255) not null, `taggable_id` bigint unsigned not null, `ownable_type` varchar(255) null, `ownable_id` bigint unsigned null, `a_type` varchar(255) not null, `a_id` char(36) not null, `b_type` varchar(255) null, `b_id` char(36) null, `c_type` varchar(255) not null, `c_id` char(26) not null, `d_type` varchar(255) null, `d_id` char(26) null)
+morphs|mariadb|1|alter table `users` add index `users_taggable_type_taggable_id_index` (`taggable_type`, `taggable_id`)
+morphs|mariadb|2|alter table `users` add index `users_ownable_type_ownable_id_index` (`ownable_type`, `ownable_id`)
+morphs|mariadb|3|alter table `users` add index `users_a_type_a_id_index` (`a_type`, `a_id`)
+morphs|mariadb|4|alter table `users` add index `users_b_type_b_id_index` (`b_type`, `b_id`)
+morphs|mariadb|5|alter table `users` add index `users_c_type_c_id_index` (`c_type`, `c_id`)
+morphs|mariadb|6|alter table `users` add index `users_d_type_d_id_index` (`d_type`, `d_id`)
+fixed_on_string|sqlite|ERR
+fixed_on_string|postgres|ERR
+fixed_on_string|mysql|ERR
+fixed_on_string|mariadb|ERR
+change_in_create|sqlite|ERR
+change_in_create|postgres|ERR
+change_in_create|mysql|ERR
+change_in_create|mariadb|ERR
+column_comment_and_table_comment|sqlite|0|create table "users" ("id" integer primary key autoincrement not null, "email" varchar not null)
+column_comment_and_table_comment|sqlite|1|create unique index "users_email_unique" on "users" ("email")
+column_comment_and_table_comment|postgres|0|create table "users" ("id" bigserial not null primary key, "email" varchar(255) not null)
+column_comment_and_table_comment|postgres|1|comment on column "users"."email" is 'Where invitations go'
+column_comment_and_table_comment|postgres|2|alter table "users" add constraint "users_email_unique" unique ("email")
+column_comment_and_table_comment|postgres|3|comment on table "users" is 'People'
+column_comment_and_table_comment|mysql|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `email` varchar(255) not null comment 'Where invitations go') comment = 'People'
+column_comment_and_table_comment|mysql|1|alter table `users` add unique `users_email_unique` (`email`)
+column_comment_and_table_comment|mariadb|0|create table `users` (`id` bigint unsigned not null auto_increment primary key, `email` varchar(255) not null comment 'Where invitations go') comment = 'People'
+column_comment_and_table_comment|mariadb|1|alter table `users` add unique `users_email_unique` (`email`)
+add_columns|sqlite|ERR
+add_columns|postgres|0|alter table "users" add column "votes" integer not null default '5'
+add_columns|postgres|1|alter table "users" add column "email" varchar(255) null
+add_columns|postgres|2|alter table "users" add column "slug" varchar(255) null
+add_columns|postgres|3|alter table "users" add column "subtitle" varchar(255) null
+add_columns|postgres|4|alter table "users" add column "both" varchar(255) null
+add_columns|postgres|5|alter table "users" add column "seen_at" timestamp(6) without time zone not null default CURRENT_TIMESTAMP
+add_columns|postgres|6|comment on column "users"."seen_at" is 'Last seen'
+add_columns|postgres|7|alter table "users" add column "n" bigserial not null primary key
+add_columns|postgres|8|select setval(pg_get_serial_sequence('"users"', 'n'), 50, false)
+add_columns|postgres|9|alter table "users" add column "user_id" bigint not null
+add_columns|postgres|10|alter table "users" add constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade
+add_columns|postgres|11|alter table "users" add column "summary" text null
+add_columns|postgres|12|alter table "users" add constraint "users_email_unique" unique ("email")
+add_columns|postgres|13|create index "users_summary_fulltext" on "users" using gin ((to_tsvector('english', coalesce("summary", ''))))
+add_columns|mysql|0|alter table `users` add `votes` int not null default '5'
+add_columns|mysql|1|alter table `users` add `email` varchar(255) null
+add_columns|mysql|2|alter table `users` add `slug` varchar(255) null, algorithm=instant
+add_columns|mysql|3|alter table `users` add `subtitle` varchar(255) null, lock=none
+add_columns|mysql|4|alter table `users` add `both` varchar(255) null, algorithm=instant, lock=exclusive
+add_columns|mysql|5|alter table `users` add `seen_at` datetime(6) not null default CURRENT_TIMESTAMP(6) comment 'Last seen'
+add_columns|mysql|6|alter table `users` add `n` bigint not null auto_increment primary key
+add_columns|mysql|7|alter table `users` auto_increment = 50
+add_columns|mysql|8|alter table `users` add `user_id` bigint unsigned not null
+add_columns|mysql|9|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade
+add_columns|mysql|10|alter table `users` add `summary` text null
+add_columns|mysql|11|alter table `users` add unique `users_email_unique` (`email`)
+add_columns|mysql|12|alter table `users` add fulltext `users_summary_fulltext` (`summary`)
+add_columns|mariadb|0|alter table `users` add `votes` int not null default '5'
+add_columns|mariadb|1|alter table `users` add `email` varchar(255) null
+add_columns|mariadb|2|alter table `users` add `slug` varchar(255) null, algorithm=instant
+add_columns|mariadb|3|alter table `users` add `subtitle` varchar(255) null, lock=none
+add_columns|mariadb|4|alter table `users` add `both` varchar(255) null, algorithm=instant, lock=exclusive
+add_columns|mariadb|5|alter table `users` add `seen_at` datetime(6) not null default CURRENT_TIMESTAMP(6) comment 'Last seen'
+add_columns|mariadb|6|alter table `users` add `n` bigint not null auto_increment primary key
+add_columns|mariadb|7|alter table `users` auto_increment = 50
+add_columns|mariadb|8|alter table `users` add `user_id` bigint unsigned not null
+add_columns|mariadb|9|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade
+add_columns|mariadb|10|alter table `users` add `summary` text null
+add_columns|mariadb|11|alter table `users` add unique `users_email_unique` (`email`)
+add_columns|mariadb|12|alter table `users` add fulltext `users_summary_fulltext` (`summary`)
+add_columns_plain|sqlite|0|alter table "users" add column "votes" integer not null default '5'
+add_columns_plain|sqlite|1|alter table "users" add column "email" varchar null
+add_columns_plain|sqlite|2|alter table "users" add column "nick" varchar null
+add_columns_plain|sqlite|3|alter table "users" add column "seen_at" datetime not null default CURRENT_TIMESTAMP
+add_columns_plain|sqlite|4|alter table "users" add column "total" integer as (votes * 2)
+add_columns_plain|sqlite|5|alter table "users" add column "plan" varchar check ("plan" in ('free', 'pro')) not null default 'free'
+add_columns_plain|sqlite|6|alter table "users" add column "user_id" integer not null
+add_columns_plain|sqlite|7|alter table "users" add constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade
+add_columns_plain|sqlite|8|create unique index "users_email_unique" on "users" ("email")
+add_columns_plain|sqlite|9|create index "users_nick_index" on "users" ("nick")
+add_columns_plain|postgres|0|alter table "users" add column "votes" integer not null default '5'
+add_columns_plain|postgres|1|alter table "users" add column "email" varchar(255) null
+add_columns_plain|postgres|2|alter table "users" add column "nick" varchar(255) null
+add_columns_plain|postgres|3|alter table "users" add column "seen_at" timestamp(6) without time zone not null default CURRENT_TIMESTAMP
+add_columns_plain|postgres|4|comment on column "users"."seen_at" is 'Last seen'
+add_columns_plain|postgres|5|alter table "users" add column "total" integer not null generated always as (votes * 2) virtual
+add_columns_plain|postgres|6|alter table "users" add column "plan" varchar(255) check ("plan" in ('free', 'pro')) not null default 'free'
+add_columns_plain|postgres|7|alter table "users" add column "user_id" bigint not null
+add_columns_plain|postgres|8|alter table "users" add constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id") on delete cascade
+add_columns_plain|postgres|9|alter table "users" add constraint "users_email_unique" unique ("email")
+add_columns_plain|postgres|10|create index "users_nick_index" on "users" ("nick")
+add_columns_plain|mysql|0|alter table `users` add `votes` int not null default '5'
+add_columns_plain|mysql|1|alter table `users` add `email` varchar(255) null
+add_columns_plain|mysql|2|alter table `users` add `nick` varchar(255) null
+add_columns_plain|mysql|3|alter table `users` add `seen_at` datetime(6) not null default CURRENT_TIMESTAMP(6) comment 'Last seen'
+add_columns_plain|mysql|4|alter table `users` add `total` int as (votes * 2)
+add_columns_plain|mysql|5|alter table `users` add `plan` enum('free', 'pro') not null default 'free'
+add_columns_plain|mysql|6|alter table `users` add `user_id` bigint unsigned not null
+add_columns_plain|mysql|7|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade
+add_columns_plain|mysql|8|alter table `users` add unique `users_email_unique` (`email`)
+add_columns_plain|mysql|9|alter table `users` add index `users_nick_index` (`nick`)
+add_columns_plain|mariadb|0|alter table `users` add `votes` int not null default '5'
+add_columns_plain|mariadb|1|alter table `users` add `email` varchar(255) null
+add_columns_plain|mariadb|2|alter table `users` add `nick` varchar(255) null
+add_columns_plain|mariadb|3|alter table `users` add `seen_at` datetime(6) not null default CURRENT_TIMESTAMP(6) comment 'Last seen'
+add_columns_plain|mariadb|4|alter table `users` add `total` int as (votes * 2)
+add_columns_plain|mariadb|5|alter table `users` add `plan` enum('free', 'pro') not null default 'free'
+add_columns_plain|mariadb|6|alter table `users` add `user_id` bigint unsigned not null
+add_columns_plain|mariadb|7|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`) on delete cascade
+add_columns_plain|mariadb|8|alter table `users` add unique `users_email_unique` (`email`)
+add_columns_plain|mariadb|9|alter table `users` add index `users_nick_index` (`nick`)
+add_after|sqlite|0|alter table "users" add column "slug" varchar null
+add_after|sqlite|1|alter table "users" add column "subtitle" varchar null
+add_after|sqlite|2|alter table "users" add column "last" varchar not null
+add_after|sqlite|3|alter table "users" add column "placed" varchar not null
+add_after|sqlite|4|alter table "users" add column "next" varchar not null
+add_after|sqlite|5|alter table "users" add column "free" varchar not null
+add_after|postgres|0|alter table "users" add column "slug" varchar(255) null
+add_after|postgres|1|alter table "users" add column "subtitle" varchar(255) null
+add_after|postgres|2|alter table "users" add column "last" varchar(255) not null
+add_after|postgres|3|alter table "users" add column "placed" varchar(255) not null
+add_after|postgres|4|alter table "users" add column "next" varchar(255) not null
+add_after|postgres|5|alter table "users" add column "free" varchar(255) not null
+add_after|mysql|0|alter table `users` add `slug` varchar(255) null after `id`
+add_after|mysql|1|alter table `users` add `subtitle` varchar(255) null after `slug`
+add_after|mysql|2|alter table `users` add `last` varchar(255) not null first
+add_after|mysql|3|alter table `users` add `placed` varchar(255) not null after `title`
+add_after|mysql|4|alter table `users` add `next` varchar(255) not null after `placed`
+add_after|mysql|5|alter table `users` add `free` varchar(255) not null
+add_after|mariadb|0|alter table `users` add `slug` varchar(255) null after `id`
+add_after|mariadb|1|alter table `users` add `subtitle` varchar(255) null after `slug`
+add_after|mariadb|2|alter table `users` add `last` varchar(255) not null first
+add_after|mariadb|3|alter table `users` add `placed` varchar(255) not null after `title`
+add_after|mariadb|4|alter table `users` add `next` varchar(255) not null after `placed`
+add_after|mariadb|5|alter table `users` add `free` varchar(255) not null
+add_indexes|sqlite|0|alter table "users" add primary key ("id")
+add_indexes|sqlite|1|create unique index "users_email_unique" on "users" ("email")
+add_indexes|sqlite|2|create index "users_title_index" on "users" ("title")
+add_indexes|sqlite|3|create index "users_a_b_index" on "users" ("a", "b")
+add_indexes|sqlite|4|create unique index "users_slug_unique" on "users" ("slug")
+add_indexes|sqlite|5|create unique index "users_code_unique" on "users" ("code")
+add_indexes|sqlite|6|alter table "users" add constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id")
+add_indexes|sqlite|7|alter table "users" add constraint "price_cap" check (price < 1000)
+add_indexes|postgres|0|alter table "users" add primary key ("id")
+add_indexes|postgres|1|alter table "users" add constraint "users_email_unique" unique ("email")
+add_indexes|postgres|2|create index "users_title_index" on "users" ("title")
+add_indexes|postgres|3|create index concurrently "users_a_b_index" on "users" using hash ("a", "b")
+add_indexes|postgres|4|create unique index concurrently "users_slug_unique" on "users" ("slug")
+add_indexes|postgres|5|alter table "users" add constraint "users_slug_unique" unique using index "users_slug_unique"
+add_indexes|postgres|6|create unique index "users_code_unique" on "users" using btree ("code")
+add_indexes|postgres|7|alter table "users" add constraint "users_code_unique" unique using index "users_code_unique"
+add_indexes|postgres|8|alter table "users" add constraint "users_user_id_foreign" foreign key ("user_id") references "users" ("id")
+add_indexes|postgres|9|alter table "users" add constraint "price_cap" check (price < 1000)
+add_indexes|postgres|10|comment on table "users" is 'it''s changed'
+add_indexes|mysql|0|alter table `users` add primary key (`id`)
+add_indexes|mysql|1|alter table `users` add unique `users_email_unique` (`email`)
+add_indexes|mysql|2|alter table `users` add index `users_title_index` (`title`), lock=shared
+add_indexes|mysql|3|alter table `users` add index `users_a_b_index` using hash (`a`, `b`)
+add_indexes|mysql|4|alter table `users` add unique `users_slug_unique` (`slug`)
+add_indexes|mysql|5|alter table `users` add unique `users_code_unique` using btree (`code`)
+add_indexes|mysql|6|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`), lock=none
+add_indexes|mysql|7|alter table `users` add constraint `price_cap` check (price < 1000)
+add_indexes|mysql|8|alter table `users` comment = 'it''s changed'
+add_indexes|mariadb|0|alter table `users` add primary key (`id`)
+add_indexes|mariadb|1|alter table `users` add unique `users_email_unique` (`email`)
+add_indexes|mariadb|2|alter table `users` add index `users_title_index` (`title`), lock=shared
+add_indexes|mariadb|3|alter table `users` add index `users_a_b_index` using hash (`a`, `b`)
+add_indexes|mariadb|4|alter table `users` add unique `users_slug_unique` (`slug`)
+add_indexes|mariadb|5|alter table `users` add unique `users_code_unique` using btree (`code`)
+add_indexes|mariadb|6|alter table `users` add constraint `users_user_id_foreign` foreign key (`user_id`) references `users` (`id`), lock=none
+add_indexes|mariadb|7|alter table `users` add constraint `price_cap` check (price < 1000)
+add_indexes|mariadb|8|alter table `users` comment = 'it''s changed'
+add_search_indexes|sqlite|ERR
+add_search_indexes|postgres|0|create index concurrently "users_title_body_fulltext" on "users" using gin ((to_tsvector('english', coalesce("title", '')) || to_tsvector('english', coalesce("body", ''))))
+add_search_indexes|postgres|1|create index concurrently "users_location_spatialindex" on "users" using gist ("location")
+add_search_indexes|mysql|0|alter table `users` add fulltext `users_title_body_fulltext` (`title`, `body`)
+add_search_indexes|mysql|1|alter table `users` add spatial index `users_location_spatialindex` (`location`)
+add_search_indexes|mariadb|0|alter table `users` add fulltext `users_title_body_fulltext` (`title`, `body`)
+add_search_indexes|mariadb|1|alter table `users` add spatial index `users_location_spatialindex` (`location`)
+add_vector_index|sqlite|ERR
+add_vector_index|postgres|0|create index concurrently "users_embedding_vectorindex" on "users" using hnsw ("embedding" vector_cosine_ops)
+add_vector_index|mysql|ERR
+add_vector_index|mariadb|0|alter table `users` add vector index `users_embedding_vectorindex` (`embedding`) distance=cosine
+change_columns|sqlite|0|alter table "users" alter column "name" type varchar, drop constraint if exists "users_name_check", alter column "name" drop not null, alter column "name" drop default
+change_columns|sqlite|1|comment on column "users"."name" is NULL
+change_columns|sqlite|2|alter table "users" alter column "plan" type varchar(255), drop constraint if exists "users_plan_check", add constraint "users_plan_check" check ("plan" in ('free', 'pro', 'team')), alter column "plan" set not null, alter column "plan" set default 'free'
+change_columns|sqlite|3|comment on column "users"."plan" is NULL
+change_columns|sqlite|4|alter table "users" alter column "plan2" type varchar, drop constraint if exists "users_plan2_check", alter column "plan2" set not null, alter column "plan2" set default 'free'
+change_columns|sqlite|5|comment on column "users"."plan2" is NULL
+change_columns|sqlite|6|alter table "users" alter column "age" type integer using age::integer, drop constraint if exists "users_age_check", alter column "age" set not null, alter column "age" drop default
+change_columns|sqlite|7|comment on column "users"."age" is NULL
+change_columns|sqlite|8|alter table "users" alter column "id" type integer, drop constraint if exists "users_id_check", alter column "id" set not null
+change_columns|sqlite|9|comment on column "users"."id" is NULL
+change_columns|sqlite|10|alter table "users" alter column "pk" type integer, drop constraint if exists "users_pk_check", alter column "pk" set not null
+change_columns|sqlite|11|comment on column "users"."pk" is NULL
+change_columns|sqlite|12|alter table "users" alter column "email" type varchar collate 'C', drop constraint if exists "users_email_check", alter column "email" set not null, alter column "email" drop default
+change_columns|sqlite|13|comment on column "users"."email" is 'it''s primary'
+change_columns|sqlite|14|alter table "users" alter column "at" type datetime, drop constraint if exists "users_at_check", alter column "at" set not null, alter column "at" set default CURRENT_TIMESTAMP
+change_columns|sqlite|15|comment on column "users"."at" is NULL
+change_columns|sqlite|16|alter table "users" alter column "body" type text, drop constraint if exists "users_body_check", alter column "body" drop not null, alter column "body" drop default
+change_columns|sqlite|17|comment on column "users"."body" is NULL
+change_columns|sqlite|18|alter table "users" alter column "placed" type varchar, drop constraint if exists "users_placed_check", alter column "placed" set not null, alter column "placed" drop default
+change_columns|sqlite|19|comment on column "users"."placed" is NULL
+change_columns|sqlite|20|alter table "users" alter column "active" type tinyint(1), drop constraint if exists "users_active_check", alter column "active" set not null, alter column "active" set default '1'
+change_columns|sqlite|21|comment on column "users"."active" is NULL
+change_columns|sqlite|22|alter table "users" alter column "price" type numeric, drop constraint if exists "users_price_check", alter column "price" set not null, alter column "price" drop default
+change_columns|sqlite|23|comment on column "users"."price" is NULL
+change_columns|sqlite|24|alter table "users" alter column "code" type varchar, drop constraint if exists "users_code_check", alter column "code" set not null, alter column "code" drop default
+change_columns|sqlite|25|comment on column "users"."code" is NULL
+change_columns|sqlite|26|alter table "users" add primary key ("pk")
+change_columns|sqlite|27|create unique index "users_code_unique" on "users" ("code")
+change_columns|postgres|0|alter table "users" alter column "name" type varchar(100), drop constraint if exists "users_name_check", alter column "name" drop not null, alter column "name" drop default
+change_columns|postgres|1|comment on column "users"."name" is NULL
+change_columns|postgres|2|alter table "users" alter column "plan" type varchar(255), drop constraint if exists "users_plan_check", add constraint "users_plan_check" check ("plan" in ('free', 'pro', 'team')), alter column "plan" set not null, alter column "plan" set default 'free'
+change_columns|postgres|3|comment on column "users"."plan" is NULL
+change_columns|postgres|4|alter table "users" alter column "plan2" type varchar(255), drop constraint if exists "users_plan2_check", alter column "plan2" set not null, alter column "plan2" set default 'free'
+change_columns|postgres|5|comment on column "users"."plan2" is NULL
+change_columns|postgres|6|alter table "users" alter column "age" type integer using age::integer, drop constraint if exists "users_age_check", alter column "age" set not null, alter column "age" drop default
+change_columns|postgres|7|comment on column "users"."age" is NULL
+change_columns|postgres|8|alter table "users" alter column "id" type bigint, drop constraint if exists "users_id_check", alter column "id" set not null
+change_columns|postgres|9|comment on column "users"."id" is NULL
+change_columns|postgres|10|alter table "users" alter column "pk" type bigint, drop constraint if exists "users_pk_check", alter column "pk" set not null
+change_columns|postgres|11|comment on column "users"."pk" is NULL
+change_columns|postgres|12|alter table "users" alter column "email" type varchar(255) collate "C", drop constraint if exists "users_email_check", alter column "email" set not null, alter column "email" drop default
+change_columns|postgres|13|comment on column "users"."email" is 'it''s primary'
+change_columns|postgres|14|alter table "users" alter column "at" type timestamp(3) without time zone, drop constraint if exists "users_at_check", alter column "at" set not null, alter column "at" set default CURRENT_TIMESTAMP
+change_columns|postgres|15|comment on column "users"."at" is NULL
+change_columns|postgres|16|alter table "users" alter column "body" type text, drop constraint if exists "users_body_check", alter column "body" drop not null, alter column "body" drop default
+change_columns|postgres|17|comment on column "users"."body" is NULL
+change_columns|postgres|18|alter table "users" alter column "placed" type varchar(255), drop constraint if exists "users_placed_check", alter column "placed" set not null, alter column "placed" drop default
+change_columns|postgres|19|comment on column "users"."placed" is NULL
+change_columns|postgres|20|alter table "users" alter column "active" type boolean, drop constraint if exists "users_active_check", alter column "active" set not null, alter column "active" set default '1'
+change_columns|postgres|21|comment on column "users"."active" is NULL
+change_columns|postgres|22|alter table "users" alter column "price" type decimal(12, 4), drop constraint if exists "users_price_check", alter column "price" set not null, alter column "price" drop default
+change_columns|postgres|23|comment on column "users"."price" is NULL
+change_columns|postgres|24|alter table "users" alter column "code" type varchar(255), drop constraint if exists "users_code_check", alter column "code" set not null, alter column "code" drop default
+change_columns|postgres|25|comment on column "users"."code" is NULL
+change_columns|postgres|26|alter table "users" add primary key ("pk")
+change_columns|postgres|27|alter table "users" add constraint "users_code_unique" unique ("code")
+change_columns|mysql|0|alter table `users` modify `name` varchar(100) null
+change_columns|mysql|1|alter table `users` modify `plan` enum('free', 'pro', 'team') not null default 'free'
+change_columns|mysql|2|alter table `users` modify `plan2` varchar(255) not null default 'free'
+change_columns|mysql|3|alter table `users` modify `age` int not null
+change_columns|mysql|4|alter table `users` modify `id` bigint unsigned not null auto_increment
+change_columns|mysql|5|alter table `users` modify `pk` bigint unsigned not null auto_increment
+change_columns|mysql|6|alter table `users` modify `email` varchar(255) collate 'C' not null comment 'it''s primary'
+change_columns|mysql|7|alter table `users` modify `at` datetime(3) not null default CURRENT_TIMESTAMP(3)
+change_columns|mysql|8|alter table `users` modify `body` text null, algorithm=instant, lock=shared
+change_columns|mysql|9|alter table `users` modify `placed` varchar(255) not null after `id`
+change_columns|mysql|10|alter table `users` modify `active` tinyint(1) not null default '1'
+change_columns|mysql|11|alter table `users` modify `price` decimal(12, 4) unsigned not null
+change_columns|mysql|12|alter table `users` modify `code` varchar(255) not null
+change_columns|mysql|13|alter table `users` add primary key (`pk`)
+change_columns|mysql|14|alter table `users` add unique `users_code_unique` (`code`)
+change_columns|mariadb|0|alter table `users` modify `name` varchar(100) null
+change_columns|mariadb|1|alter table `users` modify `plan` enum('free', 'pro', 'team') not null default 'free'
+change_columns|mariadb|2|alter table `users` modify `plan2` varchar(255) not null default 'free'
+change_columns|mariadb|3|alter table `users` modify `age` int not null
+change_columns|mariadb|4|alter table `users` modify `id` bigint unsigned not null auto_increment
+change_columns|mariadb|5|alter table `users` modify `pk` bigint unsigned not null auto_increment
+change_columns|mariadb|6|alter table `users` modify `email` varchar(255) collate 'C' not null comment 'it''s primary'
+change_columns|mariadb|7|alter table `users` modify `at` datetime(3) not null default CURRENT_TIMESTAMP(3)
+change_columns|mariadb|8|alter table `users` modify `body` text null, algorithm=instant, lock=shared
+change_columns|mariadb|9|alter table `users` modify `placed` varchar(255) not null after `id`
+change_columns|mariadb|10|alter table `users` modify `active` tinyint(1) not null default '1'
+change_columns|mariadb|11|alter table `users` modify `price` decimal(12, 4) unsigned not null
+change_columns|mariadb|12|alter table `users` modify `code` varchar(255) not null
+change_columns|mariadb|13|alter table `users` add primary key (`pk`)
+change_columns|mariadb|14|alter table `users` add unique `users_code_unique` (`code`)
+change_generated|sqlite|ERR
+change_generated|postgres|ERR
+change_generated|mysql|0|alter table `users` modify `double` int as (n * 2) stored
+change_generated|mariadb|0|alter table `users` modify `double` int as (n * 2) stored
+drops|sqlite|0|alter table "users" drop column "legacy"
+drops|sqlite|1|alter table "users" drop column "a", drop column "b"
+drops|sqlite|2|alter table "users" drop column "c"
+drops|sqlite|3|alter table "users" drop column "d"
+drops|sqlite|4|alter table "users" drop column "created_at", drop column "updated_at"
+drops|sqlite|5|alter table "users" drop column "deleted_at"
+drops|sqlite|6|alter table "users" drop column "remember_token"
+drops|sqlite|7|alter table "users" drop constraint "users_pkey"
+drops|sqlite|8|drop index "users_email_unique"
+drops|sqlite|9|drop index "users_name_index"
+drops|sqlite|10|drop index "users_bio_fulltext"
+drops|sqlite|11|drop index "users_location_spatialindex"
+drops|sqlite|12|drop index "users_embedding_vectorindex"
+drops|sqlite|13|alter table "users" drop constraint "users_age_check"
+drops|sqlite|14|drop index "users_taggable_type_taggable_id_index"
+drops|sqlite|15|alter table "users" drop column "taggable_type", drop column "taggable_id"
+drops|sqlite|16|alter table "users" drop constraint "users_team_id_foreign"
+drops|sqlite|17|alter table "users" drop constraint "users_team_id_foreign"
+drops|sqlite|18|alter table "users" drop column "team_id"
+drops|postgres|0|alter table "users" drop column "legacy"
+drops|postgres|1|alter table "users" drop column "a", drop column "b"
+drops|postgres|2|alter table "users" drop column "c"
+drops|postgres|3|alter table "users" drop column "d"
+drops|postgres|4|alter table "users" drop column "created_at", drop column "updated_at"
+drops|postgres|5|alter table "users" drop column "deleted_at"
+drops|postgres|6|alter table "users" drop column "remember_token"
+drops|postgres|7|alter table "users" drop constraint "users_pkey"
+drops|postgres|8|alter table "users" drop constraint "users_email_unique"
+drops|postgres|9|drop index "users_name_index"
+drops|postgres|10|drop index "users_bio_fulltext"
+drops|postgres|11|drop index "users_location_spatialindex"
+drops|postgres|12|drop index "users_embedding_vectorindex"
+drops|postgres|13|alter table "users" drop constraint "users_age_check"
+drops|postgres|14|drop index "users_taggable_type_taggable_id_index"
+drops|postgres|15|alter table "users" drop column "taggable_type", drop column "taggable_id"
+drops|postgres|16|alter table "users" drop constraint "users_team_id_foreign"
+drops|postgres|17|alter table "users" drop constraint "users_team_id_foreign"
+drops|postgres|18|alter table "users" drop column "team_id"
+drops|mysql|0|alter table `users` drop `legacy`
+drops|mysql|1|alter table `users` drop `a`, drop `b`, algorithm=instant
+drops|mysql|2|alter table `users` drop `c`, lock=shared
+drops|mysql|3|alter table `users` drop `d`, algorithm=instant, lock=exclusive
+drops|mysql|4|alter table `users` drop `created_at`, drop `updated_at`
+drops|mysql|5|alter table `users` drop `deleted_at`
+drops|mysql|6|alter table `users` drop `remember_token`
+drops|mysql|7|alter table `users` drop primary key
+drops|mysql|8|alter table `users` drop index `users_email_unique`
+drops|mysql|9|alter table `users` drop index `users_name_index`
+drops|mysql|10|alter table `users` drop index `users_bio_fulltext`
+drops|mysql|11|alter table `users` drop index `users_location_spatialindex`
+drops|mysql|12|alter table `users` drop index `users_embedding_vectorindex`
+drops|mysql|13|alter table `users` drop check `users_age_check`
+drops|mysql|14|alter table `users` drop index `users_taggable_type_taggable_id_index`
+drops|mysql|15|alter table `users` drop `taggable_type`, drop `taggable_id`
+drops|mysql|16|alter table `users` drop foreign key `users_team_id_foreign`
+drops|mysql|17|alter table `users` drop foreign key `users_team_id_foreign`
+drops|mysql|18|alter table `users` drop `team_id`
+drops|mariadb|0|alter table `users` drop `legacy`
+drops|mariadb|1|alter table `users` drop `a`, drop `b`, algorithm=instant
+drops|mariadb|2|alter table `users` drop `c`, lock=shared
+drops|mariadb|3|alter table `users` drop `d`, algorithm=instant, lock=exclusive
+drops|mariadb|4|alter table `users` drop `created_at`, drop `updated_at`
+drops|mariadb|5|alter table `users` drop `deleted_at`
+drops|mariadb|6|alter table `users` drop `remember_token`
+drops|mariadb|7|alter table `users` drop primary key
+drops|mariadb|8|alter table `users` drop index `users_email_unique`
+drops|mariadb|9|alter table `users` drop index `users_name_index`
+drops|mariadb|10|alter table `users` drop index `users_bio_fulltext`
+drops|mariadb|11|alter table `users` drop index `users_location_spatialindex`
+drops|mariadb|12|alter table `users` drop index `users_embedding_vectorindex`
+drops|mariadb|13|alter table `users` drop constraint `users_age_check`
+drops|mariadb|14|alter table `users` drop index `users_taggable_type_taggable_id_index`
+drops|mariadb|15|alter table `users` drop `taggable_type`, drop `taggable_id`
+drops|mariadb|16|alter table `users` drop foreign key `users_team_id_foreign`
+drops|mariadb|17|alter table `users` drop foreign key `users_team_id_foreign`
+drops|mariadb|18|alter table `users` drop `team_id`
+renames|sqlite|0|alter table "users" rename column "bio" to "about"
+renames|sqlite|1|alter index "users_name_index" rename to "users_lookup"
+renames|postgres|0|alter table "users" rename column "bio" to "about"
+renames|postgres|1|alter index "users_name_index" rename to "users_lookup"
+renames|mysql|0|alter table `users` rename column `bio` to `about`
+renames|mysql|1|alter table `users` rename index `users_name_index` to `users_lookup`
+renames|mariadb|0|alter table `users` rename column `bio` to `about`
+renames|mariadb|1|alter table `users` rename index `users_name_index` to `users_lookup`

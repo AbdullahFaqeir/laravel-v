@@ -41,6 +41,7 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 			url:             cfg.url
 			max_connections: cfg.max_connections
 			init:            cfg.init
+			time_precision:  cfg.time_precision
 		}
 	}
 	// A connection without a URL, as when its variable isn't set on this
@@ -50,6 +51,7 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 			url:             conn.url
 			max_connections: conn.max_connections
 			init:            conn.init
+			time_precision:  conn.time_precision
 		}
 	}
 	default := if cfg.default != '' { cfg.default } else { 'default' }

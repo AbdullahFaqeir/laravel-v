@@ -30,4 +30,19 @@ fn test_postgres_passes_the_suite() {
 	suite.run(ctx)!
 	schema.drop_all_tables(ctx)!
 	gosuite.run(ctx)!
+	schema.drop_all_tables(ctx)!
+	gosuite.run_inspection(ctx)!
+	for digits in [6, 3, 0] {
+		mut precise := db.open(
+			drivers:     [postgres.driver]
+			connections: {
+				'default': db.Connection{
+					url:            url
+					time_precision: digits
+				}
+			}
+		)!
+		gosuite.run_time_precision(db.with_database(bg, precise), digits)!
+		precise.close()
+	}
 }

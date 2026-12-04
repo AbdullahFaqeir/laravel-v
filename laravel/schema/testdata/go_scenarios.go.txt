@@ -1,0 +1,362 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type scenario struct {
+	name     string
+	creating bool
+	digits   int
+	define   func(t *Blueprint)
+}
+
+func c(name string, define func(t *Blueprint)) scenario { return scenario{name, true, 6, define} }
+func a(name string, define func(t *Blueprint)) scenario { return scenario{name, false, 6, define} }
+
+var scenarios = []scenario{
+	c("integers", func(t *Blueprint) {
+		t.ID()
+		t.Integer("a")
+		t.BigInteger("b")
+		t.MediumInteger("c")
+		t.SmallInteger("d")
+		t.TinyInteger("e")
+		t.Integer("f").Unsigned()
+		t.BigInteger("g").Unsigned().Nullable()
+	}),
+	c("increments", func(t *Blueprint) { t.Increments("id") }),
+	c("big_increments", func(t *Blueprint) { t.BigIncrements("id") }),
+	c("medium_increments", func(t *Blueprint) { t.MediumIncrements("id") }),
+	c("small_increments", func(t *Blueprint) { t.SmallIncrements("id") }),
+	c("tiny_increments", func(t *Blueprint) { t.TinyIncrements("id") }),
+	c("numbers", func(t *Blueprint) {
+		t.Float("a")
+		t.Float("b").Precision(24)
+		t.Double("c")
+		t.Decimal("d", 8, 2)
+		t.Float("e").Unsigned()
+		t.Double("f").Unsigned()
+		t.Decimal("g", 10, 4).Unsigned().Nullable()
+		t.Boolean("h")
+	}),
+	c("texts", func(t *Blueprint) {
+		t.Char("a")
+		t.Char("b").Length(3)
+		t.String("c")
+		t.String("d").Length(100)
+		t.TinyText("e")
+		t.Text("f")
+		t.MediumText("g")
+		t.LongText("h")
+		t.Enum("i", "draft", "it's live")
+		t.JSON("j")
+		t.JSONB("k")
+	}),
+	c("times", func(t *Blueprint) {
+		t.Date("a")
+		t.Time("b")
+		t.TimeTZ("c")
+		t.DateTime("d")
+		t.Timestamp("e")
+		t.Year("f")
+		t.Timestamp("g").Precision(0)
+		t.Time("h").Precision(3)
+		t.DateTime("i").Precision(2).Nullable()
+	}),
+	scenario{"times_whole_seconds", true, 0, func(t *Blueprint) {
+		t.Time("a")
+		t.TimeTZ("b")
+		t.DateTime("c")
+		t.Timestamp("d").UseCurrent().UseCurrentOnUpdate()
+		t.Timestamps()
+		t.SoftDeletes()
+	}},
+	scenario{"times_milliseconds", true, 3, func(t *Blueprint) {
+		t.Time("a")
+		t.Timestamp("d").UseCurrent().UseCurrentOnUpdate()
+	}},
+	c("others", func(t *Blueprint) {
+		t.Binary("a")
+		t.Binary("b").Length(16)
+		t.Binary("c").Length(16).Fixed()
+		t.UUID("d")
+		t.ULID("e")
+		t.IPAddress("f")
+		t.MACAddress("g")
+		t.Geometry("h")
+		t.Geography("i")
+		t.ForeignID("j")
+		t.ForeignUUID("k")
+		t.ForeignULID("l")
+		t.RememberToken()
+		t.Timestamps()
+		t.SoftDeletes()
+	}),
+	c("set", func(t *Blueprint) { t.Set("a", "x", "y") }),
+	c("set_empty", func(t *Blueprint) { t.Set("a") }),
+	c("enum_empty", func(t *Blueprint) { t.Enum("a") }),
+	c("vector", func(t *Blueprint) {
+		t.ID()
+		t.Vector("embedding", 3)
+		t.VectorIndex("embedding")
+	}),
+	c("vector_column_index", func(t *Blueprint) { t.Vector("embedding", 4).Index() }),
+	c("vector_no_dimensions", func(t *Blueprint) { t.Vector("embedding", 0) }),
+	c("defaults", func(t *Blueprint) {
+		t.String("a").Default("it's \\ here")
+		t.Integer("b").Default(180)
+		t.Boolean("c").Default(false)
+		t.Boolean("d").Default(true)
+		t.JSON("e").Default("[]")
+		t.Text("f").Default("none")
+		t.Double("g").Default(1.5)
+		t.Date("h").Default(Raw("(current_date)"))
+		t.Enum("i", "a", "b").Default("a")
+		t.Binary("j").Default("x")
+		t.TinyText("k").Default("t")
+		t.JSONB("l").Default("{}")
+		t.BigInteger("m").Default(int64(9000000000))
+		t.String("n").Nullable().Default(nil)
+		t.LongText("o").Default("long")
+		t.MediumText("p").Default("medium")
+	}),
+	c("default_placeholder", func(t *Blueprint) { t.Integer("a").Default(Raw("?", 1)) }),
+	c("default_wrong_type", func(t *Blueprint) { t.Integer("a").Default([]byte("x")) }),
+	c("current", func(t *Blueprint) {
+		t.Timestamp("a").UseCurrent()
+		t.DateTime("b").UseCurrent().UseCurrentOnUpdate()
+		t.Date("c").UseCurrent()
+		t.Year("d").UseCurrent()
+		t.Time("e").UseCurrent()
+		t.Timestamp("f").Precision(0).UseCurrent().UseCurrentOnUpdate()
+		t.Timestamp("g").Nullable().UseCurrentOnUpdate()
+		t.Timestamp("h").Default("2026-01-01 00:00:00").UseCurrent()
+	}),
+	c("modifiers", func(t *Blueprint) {
+		t.ID().StartingValue(1000)
+		t.String("a").Comment("it's a comment")
+		t.String("b").Charset("utf8mb4").Collation("utf8mb4_bin")
+		t.String("c").Collation("nocase")
+		t.String("d").Invisible()
+		t.Integer("e").StoredAs("id * 2")
+		t.Integer("f").VirtualAs("id * 3")
+		t.Integer("g").VirtualAs("id * 3").Nullable()
+		t.String("h").First()
+		t.String("i").After("a")
+		t.Integer("j").StoredAs("id + 1").Default(5)
+	}),
+	c("table_options", func(t *Blueprint) {
+		t.Temporary()
+		t.Engine("InnoDB")
+		t.Charset("utf8mb4")
+		t.Collation("utf8mb4_unicode_ci")
+		t.Comment("it's a table")
+		t.ID()
+		t.Integer("price")
+		t.Check("prices_price_check", "price >= 0")
+	}),
+	c("indexes", func(t *Blueprint) {
+		t.ID()
+		t.String("a").Unique()
+		t.String("b").Index()
+		t.String("c")
+		t.String("d")
+		t.Unique("c", "d")
+		t.Index("d", "c").Name("lookup")
+		t.Index("c").Algorithm("hash")
+		t.Unique("d").Algorithm("btree")
+		t.Index("a").Lock(LockShared)
+		t.Unique("a", "b").Lock(LockNone)
+	}),
+	c("index_online", func(t *Blueprint) {
+		t.String("a")
+		t.Index("a").Online()
+		t.Unique("a").Online()
+	}),
+	c("primary_composite", func(t *Blueprint) {
+		t.BigInteger("user_id")
+		t.BigInteger("role_id")
+		t.Primary("user_id", "role_id")
+	}),
+	c("primary_with_increments", func(t *Blueprint) {
+		t.Integer("n").AutoIncrement()
+		t.String("code")
+		t.Primary("code", "n").Algorithm("btree")
+	}),
+	c("primary_column", func(t *Blueprint) {
+		t.UUID("id").Primary()
+		t.String("Name-With.Dots").Index()
+	}),
+	c("full_text", func(t *Blueprint) {
+		t.Text("title")
+		t.Text("body").FullText()
+		t.FullText("title", "body")
+		t.FullText("title").Language("spanish").Name("spanish_titles")
+	}),
+	c("full_text_bad_language", func(t *Blueprint) {
+		t.Text("title")
+		t.FullText("title").Language("bad-name")
+	}),
+	c("spatial", func(t *Blueprint) {
+		t.Geometry("a").SpatialIndex()
+		t.Geometry("b")
+		t.SpatialIndex("b")
+	}),
+	c("index_without_columns", func(t *Blueprint) { t.ID(); t.Index() }),
+	c("foreign_keys", func(t *Blueprint) {
+		t.ID()
+		t.ForeignID("user_id").Constrained().CascadeOnDelete()
+		t.ForeignID("team_id").References("teams").RestrictOnDelete().CascadeOnUpdate()
+		t.ForeignID("owner_id").Nullable().References("users", "uid").NullOnDelete().NullOnUpdate()
+		t.ForeignID("a_id").References("as").NoActionOnDelete().NoActionOnUpdate()
+		t.ForeignID("b_id").References("bs").RestrictOnUpdate().Deferrable()
+		t.ForeignUUID("c_id").Constrained().Name("custom_fk").Lock(LockShared)
+		t.String("x")
+		t.String("y")
+		t.Foreign("x", "y").References("pairs", "x", "y")
+	}),
+	c("foreign_without_table", func(t *Blueprint) { t.ID(); t.Foreign("user_id") }),
+	c("morphs", func(t *Blueprint) {
+		t.Morphs("taggable")
+		t.NullableMorphs("ownable")
+		t.UUIDMorphs("a")
+		t.NullableUUIDMorphs("b")
+		t.ULIDMorphs("c")
+		t.NullableULIDMorphs("d")
+	}),
+	c("fixed_on_string", func(t *Blueprint) { t.String("token").Fixed() }),
+	c("change_in_create", func(t *Blueprint) { t.String("token").Change() }),
+	c("column_comment_and_table_comment", func(t *Blueprint) {
+		t.Comment("People")
+		t.ID()
+		t.String("email").Comment("Where invitations go").Unique()
+	}),
+
+	a("add_columns", func(t *Blueprint) {
+		t.Integer("votes").Default(5)
+		t.String("email").Nullable().Unique()
+		t.String("slug").Nullable().Instant()
+		t.String("subtitle").Nullable().Lock(LockNone)
+		t.String("both").Nullable().Instant().Lock(LockExclusive)
+		t.Timestamp("seen_at").UseCurrent().Comment("Last seen")
+		t.BigInteger("n").AutoIncrement().StartingValue(50)
+		t.ForeignID("user_id").Constrained().CascadeOnDelete()
+		t.Text("summary").Nullable().FullText()
+	}),
+	a("add_columns_plain", func(t *Blueprint) {
+		t.Integer("votes").Default(5)
+		t.String("email").Nullable().Unique()
+		t.String("nick").Nullable().Index()
+		t.Timestamp("seen_at").UseCurrent().Comment("Last seen")
+		t.Integer("total").VirtualAs("votes * 2")
+		t.Enum("plan", "free", "pro").Default("free")
+		t.ForeignID("user_id").Constrained().CascadeOnDelete()
+	}),
+	a("add_after", func(t *Blueprint) {
+		t.After("id", func(t *Blueprint) {
+			t.String("slug").Nullable()
+			t.String("subtitle").Nullable()
+			t.String("last").First()
+			t.String("placed").After("title")
+			t.String("next")
+		})
+		t.String("free")
+	}),
+	a("add_indexes", func(t *Blueprint) {
+		t.Primary("id")
+		t.Unique("email")
+		t.Index("title").Lock(LockShared)
+		t.Index("a", "b").Algorithm("hash").Online()
+		t.Unique("slug").Online()
+		t.Unique("code").Algorithm("btree")
+		t.Foreign("user_id").References("users").Lock(LockNone)
+		t.Check("price_cap", "price < 1000")
+		t.Comment("it's changed")
+	}),
+	a("add_search_indexes", func(t *Blueprint) {
+		t.FullText("title", "body").Online()
+		t.SpatialIndex("location").Online()
+	}),
+	a("add_vector_index", func(t *Blueprint) { t.VectorIndex("embedding").Online() }),
+	a("change_columns", func(t *Blueprint) {
+		t.String("name").Length(100).Nullable().Change()
+		t.Enum("plan", "free", "pro", "team").Default("free").Change()
+		t.String("plan2").Default("free").Change()
+		t.Integer("age").Using("age::integer").Change()
+		t.BigInteger("id").Unsigned().AutoIncrement().Change()
+		t.BigInteger("pk").Unsigned().AutoIncrement().Primary().Change()
+		t.String("email").Comment("it's primary").Collation("C").Change()
+		t.Timestamp("at").Precision(3).UseCurrent().Change()
+		t.Text("body").Nullable().Instant().Lock(LockShared).Change()
+		t.String("placed").After("id").Change()
+		t.Boolean("active").Default(true).Change()
+		t.Decimal("price", 12, 4).Unsigned().Change()
+		t.String("code").Unique().Change()
+	}),
+	a("change_generated", func(t *Blueprint) { t.Integer("double").StoredAs("n * 2").Change() }),
+	a("drops", func(t *Blueprint) {
+		t.DropColumn("legacy")
+		t.DropColumn("a", "b").Instant()
+		t.DropColumn("c").Lock(LockShared)
+		t.DropColumn("d").Instant().Lock(LockExclusive)
+		t.DropTimestamps()
+		t.DropSoftDeletes()
+		t.DropRememberToken()
+		t.DropPrimary()
+		t.DropUnique("users_email_unique")
+		t.DropIndex("users_name_index")
+		t.DropFullText("users_bio_fulltext")
+		t.DropSpatialIndex("users_location_spatialindex")
+		t.DropVectorIndex("users_embedding_vectorindex")
+		t.DropCheck("users_age_check")
+		t.DropMorphs("taggable")
+		t.DropForeign("users_team_id_foreign")
+		t.DropConstrainedForeignID("team_id")
+	}),
+	a("renames", func(t *Blueprint) {
+		t.RenameColumn("bio", "about")
+		t.RenameIndex("users_name_index", "users_lookup")
+	}),
+}
+
+var dialects = []Dialect{SQLite, Postgres, MySQL, MariaDB}
+
+func main() {
+	for _, s := range scenarios {
+		for _, d := range dialects {
+			label := s.name + "|" + d.String() + "|"
+			b := &Blueprint{table: "users", dialect: d, creating: s.creating, timePrecision: s.digits}
+			s.define(b)
+			if err := b.finish(); err != nil {
+				fmt.Println(label + "ERR")
+				fmt.Fprintln(os.Stderr, label+err.Error())
+				continue
+			}
+			var statements []string
+			var err error
+			if s.creating {
+				statements, err = b.createSQL()
+			} else {
+				for _, command := range b.commands {
+					var more []string
+					more, err = b.alterSQL(command)
+					if err != nil {
+						break
+					}
+					statements = append(statements, more...)
+				}
+			}
+			if err != nil {
+				fmt.Println(label + "ERR")
+				fmt.Fprintln(os.Stderr, label+err.Error())
+				continue
+			}
+			for i, statement := range statements {
+				fmt.Println(label + strconv.Itoa(i) + "|" + statement)
+			}
+		}
+	}
+}

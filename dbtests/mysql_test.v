@@ -31,6 +31,21 @@ fn run_on(variable string) ! {
 	suite.run(ctx)!
 	schema.drop_all_tables(ctx)!
 	gosuite.run(ctx)!
+	schema.drop_all_tables(ctx)!
+	gosuite.run_inspection(ctx)!
+	for digits in [6, 3, 0] {
+		mut precise := db.open(
+			drivers:     [mysql.driver]
+			connections: {
+				'default': db.Connection{
+					url:            url
+					time_precision: digits
+				}
+			}
+		)!
+		gosuite.run_time_precision(db.with_database(bg, precise), digits)!
+		precise.close()
+	}
 }
 
 fn test_mysql_passes_the_suite() {

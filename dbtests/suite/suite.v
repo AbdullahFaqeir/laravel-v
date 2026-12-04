@@ -119,10 +119,10 @@ pub fn run(ctx context.Context) ! {
 	statuses := migrator.status(ctx)!
 	check(statuses.map(it.name) == ['2026_01_01_000000_create_users', '2026_01_02_000000_create_posts']
 		&& statuses.map(it.batch) == [1, 1], 'both migrations are recorded, in name order')!
-	mut found := schema.tables(ctx)!
+	mut found := schema.table_names(ctx)!
 	found.sort()
 	check(found == ['migrations', 'posts', 'refunds', 'users'], 'tables exist: ${found}')!
-	check(schema.columns(ctx, 'users')! == ['id', 'name', 'email', 'nickname', 'created_at', 'updated_at'],
+	check(schema.column_names(ctx, 'users')! == ['id', 'name', 'email', 'nickname', 'created_at', 'updated_at'],
 		'users columns')!
 	check(schema.has_column(ctx, 'posts', 'votes')! && !schema.has_column(ctx, 'posts', 'nope')!,
 		'has_column')!
@@ -368,8 +368,8 @@ pub fn run(ctx context.Context) ! {
 		table.rename_column('nickname', 'handle')
 		table.string('bio').nullable().index()
 	})!
-	check(schema.columns(ctx, 'users')! == ['id', 'name', 'email', 'handle', 'created_at', 'updated_at',
-		'votes', 'bio'], 'alter adds and renames columns: ${schema.columns(ctx, 'users')!}')!
+	check(schema.column_names(ctx, 'users')! == ['id', 'name', 'email', 'handle', 'created_at', 'updated_at',
+		'votes', 'bio'], 'alter adds and renames columns: ${schema.column_names(ctx, 'users')!}')!
 	schema.alter(ctx, 'users', fn (mut table schema.Blueprint) {
 		table.drop_index('users_bio_index')
 		table.drop_column('bio')
@@ -380,5 +380,5 @@ pub fn run(ctx context.Context) ! {
 	schema.drop(ctx, 'repayments')!
 	schema.drop_if_exists(ctx, 'repayments')!
 	schema.drop_all_tables(ctx)!
-	check(schema.tables(ctx)! == [], 'drop_all_tables leaves nothing')!
+	check(schema.table_names(ctx)! == [], 'drop_all_tables leaves nothing')!
 }

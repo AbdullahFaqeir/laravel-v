@@ -192,7 +192,9 @@ pub fn (v Value) f64_or(fallback f64) f64 {
 pub const time_format = 'YYYY-MM-DD HH:mm:ss'
 
 // format_time writes a time as `2026-12-04 17:30:00.123456` in UTC,
-// leaving out a zero fraction.
+// without a zone and without the zeros that end a fraction, as SQLite's
+// CURRENT_TIMESTAMP and hand-written SQL write one: SQLite compares times
+// as text.
 pub fn format_time(t time.Time) string {
 	utc := t.local_to_utc()
 	base := utc.format_ss()
@@ -200,7 +202,7 @@ pub fn format_time(t time.Time) string {
 	if micro == 0 {
 		return base
 	}
-	return '${base}.${micro:06}'
+	return '${base}.${micro:06}'.trim_right('0')
 }
 
 // parse_time reads the formats databases return: `2026-12-04 17:30:00`,

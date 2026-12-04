@@ -118,6 +118,29 @@ pub fn dialect_of(ctx context.Context) !Dialect {
 	return d.dialect(connection_name(ctx, d))
 }
 
+// time_precision returns how many digits of a second the context's
+// connection keeps in a time.
+pub fn time_precision(ctx context.Context) !int {
+	d := from(ctx)!
+	return d.time_precision(connection_name(ctx, d))
+}
+
+// truncate cuts a time to a number of digits of a second, as a
+// connection stores it.
+pub fn truncate(t time.Time, digits int) time.Time {
+	mut unit := 1_000_000_000
+	for _ in 0 .. digits {
+		unit /= 10
+	}
+	if digits >= 9 || t.nanosecond % unit == 0 {
+		return t
+	}
+	return time.Time{
+		...t
+		nanosecond: t.nanosecond - t.nanosecond % unit
+	}
+}
+
 // expand writes the expressions among a statement's values into it: a
 // raw expression's SQL takes the place of its `?`, with the values of its
 // own, and a list fills its `?` with one placeholder per item. Question
@@ -230,19 +253,25 @@ pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
 
 // settle gives the values that are read when a statement runs: the
 // application's time, for a query that compares with now or today.
-fn settle(bound []Value, now fn () time.Time) ![]Value {
-	if !bound.any(it is Clock || it is Excluded) {
+fn settle(bound []Value, digits int, now fn () time.Time) ![]Value {
+	if !bound.any(it is Clock || it is Excluded || it is time.Time) {
 		return bound
 	}
-	at := now().local_to_utc()
 	mut out := []Value{cap: bound.len}
 	for value in bound {
 		match value {
 			Clock {
+				at := truncate(now().local_to_utc(), digits)
 				out << if value.today { Value(at.ymmdd()) } else { Value(at) }
 			}
 			Excluded {
 				return error("db: db.excluded('${value.column}') names an upsert's incoming column, so it's only for upsert_set")
+			}
+			time.Time {
+				// The connection stores a time as it is written, cut to
+				// its precision: a database that rounded it could move a
+				// time written now into the future.
+				out << Value(truncate(value, digits))
 			}
 			else {
 				out << value
@@ -253,9 +282,9 @@ fn settle(bound []Value, now fn () time.Time) ![]Value {
 }
 
 // ready prepares a statement and its values for a connection.
-fn ready(ctx context.Context, dialect Dialect, stmt string, args []Value) !(string, []Value) {
-	final, bound := prepare(dialect, stmt, args)!
-	return final, settle(bound, fn [ctx] () time.Time {
+fn ready(ctx context.Context, s &Session, stmt string, args []Value) !(string, []Value) {
+	final, bound := prepare(s.dialect, stmt, args)!
+	return final, settle(bound, s.pool.digits, fn [ctx] () time.Time {
 		return date.now(ctx)
 	})!
 }
@@ -269,7 +298,7 @@ fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
 	defer {
 		s.close()
 	}
-	final, bound := ready(ctx, s.dialect, stmt, args)!
+	final, bound := ready(ctx, s, stmt, args)!
 	return s.query(final, bound)
 }
 
@@ -278,7 +307,7 @@ fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
 	defer {
 		s.close()
 	}
-	final, bound := ready(ctx, s.dialect, stmt, args)!
+	final, bound := ready(ctx, s, stmt, args)!
 	return s.exec(final, bound)
 }
 
