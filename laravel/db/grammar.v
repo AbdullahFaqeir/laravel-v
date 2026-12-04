@@ -594,7 +594,7 @@ fn (q &Query) insert_sql(dialect Dialect, verb string, rows []map[string]Value) 
 	if columns.len == 0 {
 		return error('db: an insert needs at least one column')
 	}
-	mut tuples := []string{cap: rows.len}
+	mut groups := []string{cap: rows.len}
 	mut args := []Value{}
 	for i, row in rows {
 		if row.len != columns.len {
@@ -609,9 +609,9 @@ fn (q &Query) insert_sql(dialect Dialect, verb string, rows []map[string]Value) 
 			marks << value.sql
 			args << value.args
 		}
-		tuples << '(' + marks.join(', ') + ')'
+		groups << '(' + marks.join(', ') + ')'
 	}
-	return '${verb} ${q.into(dialect)} (${quote_all(dialect, columns)}) values ${tuples.join(', ')}', args
+	return '${verb} ${q.into(dialect)} (${quote_all(dialect, columns)}) values ${groups.join(', ')}', args
 }
 
 // unqualified drops the table from a column an update sets.
