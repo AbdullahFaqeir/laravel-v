@@ -6,6 +6,7 @@ import os
 import laravel.config
 import laravel.console
 import laravel.container
+import laravel.date
 import laravel.db
 import laravel.foundation
 import laravel.middleware
@@ -162,6 +163,7 @@ pub fn new(opts Options) !&Application {
 
 	// The framework's own services come first, so a provider or the
 	// application can replace one.
+	registrar.services.instance[date.Clock](date.new_clock())
 	settings := database_settings(app.config.database, opts.drivers, root)
 	mut database_problems := db.check(settings)
 	if app.config.database.default != '' && settings.default !in settings.connections {

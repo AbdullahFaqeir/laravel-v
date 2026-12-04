@@ -1,6 +1,6 @@
 // Module date reads the application's clock. Code that asks the
-// application for the time, instead of the computer, can be tested: a test
-// stops the clock, or moves it.
+// application for the time, in place of the computer, can be tested: a
+// test stops the clock, or moves it.
 module date
 
 import context
@@ -18,12 +18,17 @@ mut:
 	at      time.Time
 }
 
-// now returns the clock's time, in UTC.
+// new_clock returns a clock that follows the computer's.
+pub fn new_clock() &Clock {
+	return &Clock{}
+}
+
+// now returns the clock's time, in the local time zone as time.now does.
 pub fn (mut c Clock) now() time.Time {
 	c.mu.rlock()
 	stopped, at := c.stopped, c.at
 	c.mu.runlock()
-	return if stopped { at } else { time.utc() }
+	return if stopped { at } else { time.now() }
 }
 
 // stop_at stops the clock at a time, which now returns until the clock
@@ -31,7 +36,7 @@ pub fn (mut c Clock) now() time.Time {
 pub fn (mut c Clock) stop_at(t time.Time) {
 	c.mu.lock()
 	c.stopped = true
-	c.at = t.local_to_utc()
+	c.at = t.local()
 	c.mu.unlock()
 }
 
@@ -48,14 +53,11 @@ pub fn clock(ctx context.Context) ?&Clock {
 	return services.built[Clock]()
 }
 
-// now returns the current time in UTC, from the application's clock. A
+// now returns the current time from the application's clock, in the
+// local time zone as time.now does. Read the time through it, and a test
+// can stop the clock or move it: see the test client's travel_to. A
 // context that isn't an application's reads the computer's clock.
 pub fn now(ctx context.Context) time.Time {
-	mut c := clock(ctx) or { return time.utc() }
+	mut c := clock(ctx) or { return time.now() }
 	return c.now()
-}
-
-// today returns today's date in UTC, as text: 2026-12-04.
-pub fn today(ctx context.Context) string {
-	return now(ctx).ymmdd()
 }

@@ -5,6 +5,7 @@ import os
 import laravel.db
 import laravel.db.mysql
 import laravel.schema
+import gosuite
 import suite
 
 // Set LARAVEL_TEST_MYSQL_URL or LARAVEL_TEST_MARIADB_URL to an empty
@@ -28,6 +29,8 @@ fn run_on(variable string) ! {
 	ctx := db.with_database(bg, database)
 	schema.drop_all_tables(ctx)!
 	suite.run(ctx)!
+	schema.drop_all_tables(ctx)!
+	gosuite.run(ctx)!
 }
 
 fn test_mysql_passes_the_suite() {
