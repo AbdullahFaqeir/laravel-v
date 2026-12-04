@@ -1,0 +1,55 @@
+# Phase 0 spikes: can V carry a Go-style Laravel?
+
+Each spike tests one part of the planned API against a real V compiler:
+V 0.5.2, commit 3c1ca71, built 4 Dec 2026. Run them all with `./run.sh`.
+All spikes build with `-W` (warnings are errors).
+
+| Spike | What it proves | Result |
+| --- | --- | --- |
+| `s1_context_test.v` | The app and a typed `Services` struct ride in `context.Context`; `services_of[T](ctx)`; apps stay isolated | Pass |
+| `s1b_checked_any_test.v` | A generic helper can do a checked downcast from `context.Any`, so the wrong type gives `none` with no `unsafe` | Pass |
+| `s2_validate_test.v` | `r.validate[T]()` binds form input into a struct and checks pipe rules from typed attributes; reports every error with 422 | Pass |
+| `s2b/` | Typed attribute schemas (`@[attribute]`) across modules: `@[model.Table(name: ...)]`, `@[model.HasMany]`, `@[validation.Validate(rules: ...)]` | Pass |
+| `s3/db_test.v` | Own SQLite driver over the C API, typed values (NULL, '', blobs, floats stay distinct), query builder, parameter binding, 404 error type | Pass |
+| `s3/model_test.v` | `model.query[T]()`, `find`, `create` with timestamps, option fields as NULL, custom tables and columns, has-many eager loading in one extra query | Pass |
+| `s4/web_test.v` | Router with params, 404 and 405, groups, named routes, startup checks, middleware, `web.fail`, panic recovery to 500, real server under concurrent load and idle connections | Pass |
+
+## Findings that change the plan
+
+1. **Serve through `fasthttp`, not `net.http`.** On a 2-CPU machine, two idle TCP
+   connections made a `net.http` server unreachable until its 30-second header
+   timeout: it holds one worker thread per open connection, and has one worker per
+   CPU by default. Through `fasthttp` (epoll), a request was answered in 7 ms with
+   20 idle connections open, and 200 requests from 32 parallel clients (50 of them
+   panicking) all got the right status in 0.6 s.
+2. **Write our own database drivers over the C client libraries.** V's
+   `db.sqlite` returns every value as a string (NULL reads as '') and binds every
+   argument as text. Its typed statement API is private. Our driver in
+   `s3/lv/db/sqlite` is about 200 lines.
+3. **Use typed attribute schemas, and build with `-W`.** Plain string attributes
+   are deprecated. Schemas are checked by the compiler: an unknown field or a
+   missing argument is an error. A misspelled attribute *name* is only a warning,
+   which `-W` turns into an error. Schema fields cannot have defaults, so optional
+   settings are their own attributes (`@[model.HasMany; model.ForeignKey(name: 'x')]`).
+4. **Panic recovery works** (`recover()` in a deferred block), so one bad request
+   cannot take the server down. A recovering function returns its zero value, so
+   the kernel writes the response through a `mut` parameter.
+
+## V compiler problems found, with workarounds
+
+| Problem | Workaround |
+| --- | --- |
+| Variadic `...string` on a generic struct's method fails at the call site | `with_('comments')` takes one relation; chain calls for more |
+| Inside `$for field in T.fields`, `item.id` is rejected ("no field named id") | Read keys into an array before the reflection loop |
+| Inside `$for`, a local inferred from a generic call gets the wrong C type (`string` instead of `[]Comment`) | Pass results straight to generic helper functions |
+| `sql` is a keyword (the built-in ORM), `it` is magic in loops, `with` is a keyword | Name things `stmt_sql`, `item`, `with_` |
+| `json` module removed | Use `json2` |
+| `net.http.Server.stop()` waits up to `accept_timeout` (30 s) | Irrelevant once we serve through `fasthttp`, which has `shutdown(timeout:)` |
+
+These should be reported upstream to vlang/v with minimal reproductions.
+
+## Not covered yet
+
+- PostgreSQL and MySQL: their C client headers are not installed in this sandbox.
+- Typed columns generated from models (we use string column names, as in Go).
+- Templates, sessions, queues and the rest: Phase 1 and later.
