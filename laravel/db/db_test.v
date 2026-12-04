@@ -161,9 +161,11 @@ fn test_transactions_commit_roll_back_and_nest() {
 	db.transaction(ctx, fn [mut ran] (tx context.Context) ! {
 		assert db.in_transaction(tx)
 		db.exec(tx, 'update accounts set balance = 1 where id = 1')!
-		db.after_commit(tx, fn [mut ran] () {
+		db.after_commit(tx, fn [mut ran] (ctx context.Context) ! {
+			// the work runs outside the transaction, which has ended
+			assert !db.in_transaction(ctx)
 			ran.lines << 'committed'
-		})
+		})!
 		transfer(tx, 1, 2, 500) or { ran.lines << 'inner failed' }
 		db.exec(tx, 'update accounts set balance = balance + 1 where id = 2')!
 		ran.lines << 'body done'
@@ -175,12 +177,133 @@ fn test_transactions_commit_roll_back_and_nest() {
 	// after_commit never runs for a rollback
 	mut skipped := &Log{}
 	db.transaction(ctx, fn [mut skipped] (tx context.Context) ! {
-		db.after_commit(tx, fn [mut skipped] () {
+		db.after_commit(tx, fn [mut skipped] (_ context.Context) ! {
 			skipped.lines << 'ran'
-		})
+		})!
 		return error('nope')
 	}) or { assert err.msg() == 'nope' }
 	assert skipped.lines == []
+}
+
+fn test_work_held_in_a_savepoint_that_rolls_back_is_discarded() {
+	_, ctx := open_memory()
+	mut log := &Log{}
+	db.transaction(ctx, fn [mut log] (tx context.Context) ! {
+		db.transaction(tx, fn [mut log] (inner context.Context) ! {
+			db.after_commit(inner, fn [mut log] (_ context.Context) ! {
+				log.lines << 'from the savepoint that rolled back'
+			})!
+			return error('undo the savepoint')
+		}) or { log.lines << 'inner failed' }
+		db.transaction(tx, fn [mut log] (inner context.Context) ! {
+			db.after_commit(inner, fn [mut log] (_ context.Context) ! {
+				log.lines << 'from the savepoint that was kept'
+			})!
+		})!
+		// held until the outermost transaction commits, not the savepoint
+		log.lines << 'savepoints done'
+	})!
+	assert log.lines == ['inner failed', 'savepoints done', 'from the savepoint that was kept']
+
+	// outside a transaction, the work runs at once and its error comes back
+	db.after_commit(ctx, fn (_ context.Context) ! {
+		return error('ran at once')
+	}) or { assert err.msg() == 'ran at once' }
+
+	// when held work fails, the data is committed, and the work after it doesn't run
+	mut after := &Log{}
+	db.transaction(ctx, fn [mut after] (tx context.Context) ! {
+		db.exec(tx, 'insert into accounts (balance) values (7)')!
+		db.after_commit(tx, fn (_ context.Context) ! {
+			return error('the receipt could not be sent')
+		})!
+		db.after_commit(tx, fn [mut after] (_ context.Context) ! {
+			after.lines << 'second'
+		})!
+	})!
+	assert after.lines == []
+	assert db.select[i64](ctx, 'select count(*) from accounts where balance = 7')! == [i64(1)]
+}
+
+fn test_transaction_value_and_managing_a_transaction_yourself() {
+	_, ctx := open_memory()
+	id := db.transaction_value[i64](ctx, fn (tx context.Context) !i64 {
+		return db.exec(tx, 'insert into accounts (balance) values (5)')!.last_insert_id
+	})!
+	assert id == 1
+	db.transaction_value[i64](ctx, fn (tx context.Context) !i64 {
+		db.exec(tx, 'insert into accounts (balance) values (6)')!
+		return error('no value')
+	}) or { assert err.msg() == 'no value' }
+	assert db.select[i64](ctx, 'select count(*) from accounts')! == [i64(1)]
+
+	mut tx := db.begin(ctx)!
+	db.exec(tx.context(), 'insert into accounts (balance) values (10)')!
+	mut savepoint := db.begin(tx.context())!
+	db.exec(savepoint.context(), 'insert into accounts (balance) values (20)')!
+	savepoint.rollback()!
+	// a query on a savepoint that has ended fails, rather than run outside it
+	db.exec(savepoint.context(), 'insert into accounts (balance) values (30)') or {
+		assert err.msg().contains('the transaction has ended')
+	}
+	tx.commit()!
+	// rolling back a committed transaction does nothing
+	tx.rollback()!
+	assert db.select[i64](ctx, 'select balance from accounts order by id')! == [i64(5), 10]
+	tx.commit() or { assert err.msg().contains('the transaction has ended') }
+}
+
+fn test_a_savepoint_keeps_what_its_context_carries() {
+	_, ctx := open_memory()
+	db.transaction(ctx, fn (tx context.Context) ! {
+		tagged := context.with_value(tx, 'tenant', context.Any('acme'))
+		db.transaction(tagged, fn (inner context.Context) ! {
+			tenant := inner.value('tenant') or { context.Any('') }
+			assert tenant is string && (tenant as string) == 'acme'
+			assert db.in_transaction(inner)
+		})!
+	})!
+}
+
+@[heap]
+struct Attempts {
+mut:
+	count int
+}
+
+fn test_transaction_with_attempts_retries_lock_failures_only() {
+	_, ctx := open_memory()
+	mut attempts := &Attempts{}
+	db.transaction_with_attempts(ctx, 3, fn [mut attempts] (tx context.Context) ! {
+		attempts.count++
+		db.exec(tx, 'insert into accounts (balance) values (1)')!
+		if attempts.count < 3 {
+			return db.QueryError{
+				message: 'deadlock detected'
+				failure: .deadlock
+			}
+		}
+	})!
+	assert attempts.count == 3
+	// the two failed attempts rolled back
+	assert db.select[i64](ctx, 'select count(*) from accounts')! == [i64(1)]
+
+	mut once := &Attempts{}
+	db.transaction_with_attempts(ctx, 3, fn [mut once] (tx context.Context) ! {
+		once.count++
+		return error('not a lock failure')
+	}) or { assert err.msg() == 'not a lock failure' }
+	assert once.count == 1
+
+	mut exhausted := &Attempts{}
+	db.transaction_with_attempts(ctx, 2, fn [mut exhausted] (tx context.Context) ! {
+		exhausted.count++
+		return db.QueryError{
+			message: 'lock wait timeout'
+			failure: .lock_timeout
+		}
+	}) or { assert db.failure_of(err) == .lock_timeout }
+	assert exhausted.count == 2
 }
 
 fn test_a_query_outside_the_only_connection_times_out_instead_of_hanging() {

@@ -10,6 +10,13 @@ pub struct Connection {
 pub mut:
 	url             string
 	max_connections int = 10
+	// init holds statements to run on each new connection, such as a
+	// PostgreSQL search_path or a SQLite pragma.
+	init []string
+	// idle_timeout closes a connection that has sat unused this long, so
+	// the pool doesn't hand out one that a server or a firewall has
+	// dropped. Zero means five minutes.
+	idle_timeout time.Duration
 }
 
 // Settings describe an application's databases.
@@ -23,15 +30,28 @@ pub mut:
 	acquire_timeout time.Duration = 30 * time.second
 }
 
+// Idle is a connection waiting in the pool, and since when.
+struct Idle {
+	since time.Time
+mut:
+	conn Conn
+}
+
 struct Pool {
 	name    string
 	driver  Driver
 	options Options
 	dialect Dialect
 	timeout time.Duration
+	// single is a database that lives in its one connection, such as
+	// SQLite in memory, which is never closed for sitting idle.
+	single       bool
+	size         int
+	init         []string
+	idle_timeout time.Duration
 mut:
 	mu   &sync.Mutex = sync.new_mutex()
-	idle []Conn
+	idle []Idle
 	// slots holds one token per connection in use; a full channel makes
 	// the next query wait its turn.
 	slots chan bool
@@ -44,6 +64,8 @@ pub struct Database {
 	default string
 mut:
 	pools map[string]&Pool
+	// unset names the connections that have no URL.
+	unset []string
 }
 
 fn scheme_of(url string) string {
@@ -91,6 +113,7 @@ pub fn open(settings Settings) !&Database {
 	}
 	for name, conn in settings.connections {
 		if conn.url == '' {
+			d.unset << name
 			continue
 		}
 		scheme := scheme_of(conn.url)
@@ -101,16 +124,21 @@ pub fn open(settings Settings) !&Database {
 			base_path: settings.base_path
 		}
 		mut size := if conn.max_connections > 0 { conn.max_connections } else { 10 }
-		if driver.single != unsafe { nil } && driver.single(options) {
+		single := driver.single != unsafe { nil } && driver.single(options)
+		if single {
 			size = 1
 		}
 		d.pools[name] = &Pool{
-			name:    name
-			driver:  driver
-			options: options
-			dialect: driver.dialect(scheme)
-			timeout: settings.acquire_timeout
-			slots:   chan bool{cap: size}
+			name:         name
+			driver:       driver
+			options:      options
+			dialect:      driver.dialect(scheme)
+			timeout:      settings.acquire_timeout
+			single:       single
+			size:         size
+			init:         conn.init
+			idle_timeout: if conn.idle_timeout > 0 { conn.idle_timeout } else { 5 * time.minute }
+			slots:        chan bool{cap: size}
 		}
 	}
 	return d
@@ -120,20 +148,23 @@ pub fn open(settings Settings) !&Database {
 pub fn (mut d Database) close() {
 	for _, mut pool in d.pools {
 		pool.mu.lock()
-		for mut conn in pool.idle {
-			conn.close()
+		for mut entry in pool.idle {
+			entry.conn.close()
 		}
-		pool.idle = []Conn{}
+		pool.idle = []Idle{}
 		pool.mu.unlock()
 	}
 }
 
 fn (d &Database) pool(name string) !&Pool {
 	return d.pools[name] or {
+		if name in d.unset {
+			return error('db: the connection `${name}` has no URL; set the variable that its URL is read from')
+		}
 		if name == d.default {
 			return error('db: no database is configured; set DATABASE_URL in your .env file')
 		}
-		return error('db: no connection is named "${name}"')
+		return error('db: database connection `${name}` isn\'t defined; add it to cfg.database.connections')
 	}
 }
 
@@ -143,6 +174,8 @@ pub fn (d &Database) dialect(name string) !Dialect {
 	return pool.dialect
 }
 
+// acquire borrows a connection: an idle one that is still usable, or a new
+// one. It waits when every connection is in use.
 fn (mut p Pool) acquire() !Conn {
 	select {
 		p.slots <- true {}
@@ -153,28 +186,78 @@ fn (mut p Pool) acquire() !Conn {
 			}
 		}
 	}
-	p.mu.lock()
-	if p.idle.len > 0 {
-		conn := p.idle.pop()
+	for {
+		p.mu.lock()
+		if p.idle.len == 0 {
+			p.mu.unlock()
+			break
+		}
+		mut entry := p.idle.pop()
 		p.mu.unlock()
-		return conn
+		// A connection that sat too long, or that the server closed,
+		// isn't handed out again.
+		if !p.single && (time.since(entry.since) > p.idle_timeout || !entry.conn.alive()) {
+			entry.conn.close()
+			continue
+		}
+		return entry.conn
 	}
-	p.mu.unlock()
-	conn := p.driver.open(p.options) or {
+	mut conn := p.driver.open(p.options) or {
 		_ := <-p.slots
 		return QueryError{
 			message: err.msg()
 			failure: if err is DriverError { err.failure } else { Failure.connection_failure }
+			code:    if err is DriverError { err.code } else { '' }
+		}
+	}
+	for stmt in p.init {
+		conn.exec(stmt, []Value{}) or {
+			conn.close()
+			_ := <-p.slots
+			return wrap(err, stmt)
 		}
 	}
 	return conn
 }
 
+// release gives a connection back for the next query.
 fn (mut p Pool) release(conn Conn) {
 	p.mu.lock()
-	p.idle << conn
+	p.idle << Idle{
+		since: time.now()
+		conn:  conn
+	}
 	p.mu.unlock()
 	_ := <-p.slots
+}
+
+// discard closes a connection that broke, so the next query opens a new
+// one. A database that lives in its connection is kept.
+fn (mut p Pool) discard(mut conn Conn) {
+	if p.single {
+		p.release(conn)
+		return
+	}
+	conn.close()
+	_ := <-p.slots
+}
+
+// prune closes the idle connections that have sat too long.
+fn (mut p Pool) prune() {
+	if p.single {
+		return
+	}
+	p.mu.lock()
+	mut kept := []Idle{cap: p.idle.len}
+	for mut entry in p.idle {
+		if time.since(entry.since) > p.idle_timeout {
+			entry.conn.close()
+		} else {
+			kept << entry
+		}
+	}
+	p.idle = kept
+	p.mu.unlock()
 }
 
 const database_key = 'laravel.db'

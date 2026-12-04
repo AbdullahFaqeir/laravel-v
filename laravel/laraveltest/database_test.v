@@ -44,6 +44,69 @@ fn seed_subscribers(ctx context.Context) ! {
 	db.table('subscribers').insert_many(ctx, rows)!
 }
 
+// Two seeders that both need the subscribers there first.
+fn seed_notes(ctx context.Context) ! {
+	laravel.call_seeder(ctx, 'subscribers')!
+	db.table('subscribers').where_eq('id', 1).update(ctx, {
+		'notes': 'first'
+	})!
+}
+
+fn seed_plans(ctx context.Context) ! {
+	laravel.call_seeder(ctx, 'subscribers')!
+	db.table('subscribers').where_eq('id', 2).update(ctx, {
+		'plan': 'team'
+	})!
+}
+
+fn test_seeders_call_other_seeders_which_run_once() {
+	opts := laravel.Options{
+		...db_options()
+		seeders: [
+			laravel.Seeder{
+				name: 'notes'
+				run:  seed_notes
+			},
+			laravel.Seeder{
+				name: 'plans'
+				run:  seed_plans
+			},
+			laravel.Seeder{
+				name: 'subscribers'
+				run:  seed_subscribers
+			},
+		]
+	}
+	// Run twice in one run, the subscribers seeder would break the unique
+	// index on email.
+	c := new(opts, refresh_database: true)
+	c.seed()
+	c.assert_database_count('subscribers', 40).assert_database_has('subscribers', {
+		'id':    1
+		'notes': 'first'
+	}).assert_database_has('subscribers', {
+		'id':   2
+		'plan': 'team'
+	})
+	// db:seed prints each seeder once, in the order it finished
+	d := new(opts, refresh_database: true)
+	result := d.command('db:seed').assert_successful()
+	assert result.stderr.count('subscribers  ') == 1
+	assert result.stderr.index('subscribers  ') or { -1 } < result.stderr.index('notes  ') or { -1 }
+	// naming one seeder runs it and what it calls
+	e := new(opts, refresh_database: true)
+	e.seed('plans')
+	e.assert_database_count('subscribers', 40).assert_database_missing('subscribers', {
+		'notes': 'first'
+	})
+	// call_seeder is for seeders
+	laravel.call_seeder(e.context(), 'plans') or {
+		assert err.msg().contains("needs a seeding run's context")
+		return
+	}
+	assert false
+}
+
 fn failing_seeder(ctx context.Context) ! {
 	db.table('subscribers').insert(ctx, {
 		'email': 'half@example.com'
@@ -119,8 +182,9 @@ fn db_options() laravel.Options {
 fn test_each_test_gets_its_own_migrated_database() {
 	a := new(db_options(), refresh_database: true)
 	b := new(db_options(), refresh_database: true)
-	a.seed('')
+	a.seed()
 	a.assert_database_count('subscribers', 40)
+	b.assert_database_empty('subscribers')
 	b.assert_database_count('subscribers', 0)
 	a.assert_database_has('subscribers', {
 		'email': 'user04@example.com'
@@ -161,7 +225,7 @@ fn test_handlers_query_through_the_request() {
 
 fn test_pagination_reads_the_page_from_the_request() {
 	c := new(db_options(), refresh_database: true)
-	c.seed('')
+	c.seed()
 	second := c.get('/api/subscribers?page=2&sort=new')
 	second.assert_ok()
 	body := second.body()
@@ -177,17 +241,26 @@ fn test_migrate_commands() {
 	c := new(db_options(), env: {
 		'DATABASE_URL': 'sqlite::memory:'
 	})
+	// the status is the command's result, on standard output, and reading
+	// it creates nothing in the database
 	c.command('migrate:status').assert_successful().assert_output_contains('2026_01_01_000000_create_subscribers_table').assert_output_contains('pending')
-	c.command('migrate').assert_successful().assert_output_contains('Ran 2 migrations.')
-	c.command('migrate').assert_successful().assert_output_contains('Nothing to migrate.')
-	c.command('migrate:status').assert_successful().assert_output_contains('ran')
-	c.command('db:seed').assert_successful().assert_output_contains('subscribers').assert_output_contains('Database seeded.')
+	assert schema.tables(c.context())! == []
+	// what a command did is a message, on standard error
+	c.command('migrate').assert_successful().assert_error_output_contains('Migrating `2026_01_01_000000_create_subscribers_table`...').assert_error_output_contains('2 migrations ran.').assert_output_missing('ran')
+	c.command('migrate').assert_successful().assert_error_output_contains('No pending migrations found.')
+	c.command('migrate:status').assert_successful().assert_output_contains('ran').assert_output_missing('pending')
+	c.command('db:seed').assert_successful().assert_error_output_contains('subscribers  ').assert_error_output_contains('Database seeded.')
 	c.assert_database_count('subscribers', 40)
-	c.command('db:seed', 'nope').assert_failed()
-	c.command('migrate:fresh', '--seed').assert_successful().assert_output_contains('Dropped all tables.')
+	c.command('db:seed nope').assert_failed().assert_error_output_contains("seeder `nope` isn't defined; the seeders are `subscribers`")
+	// a seeder's name is checked before anything is dropped
+	c.command('migrate:fresh --seeder=nope').assert_failed()
 	c.assert_database_count('subscribers', 40)
+	c.command('migrate:fresh --seed').assert_successful().assert_error_output_contains('Dropping all tables...').assert_error_output_contains('2 migrations ran.').assert_error_output_contains('Database seeded.')
+	c.assert_database_count('subscribers', 40)
+	c.command('migrate --database=reporting').assert_failed().assert_error_output_contains("database connection `reporting` isn't defined; add it to cfg.database.connections")
 	c.command('db:wipe').assert_successful()
 	assert schema.tables(c.context())! == []
+	c.command('migrate:status').assert_successful().assert_output_contains('pending')
 }
 
 fn test_a_failed_seeder_rolls_back_the_whole_run() {
@@ -205,9 +278,14 @@ fn test_a_failed_seeder_rolls_back_the_whole_run() {
 		]
 	}
 	c := new(opts, refresh_database: true)
-	result := c.command('db:seed').assert_failed()
-	assert result.errors.contains('seeders: failing failed: seeder gave up')
+	c.command('db:seed').assert_failed().assert_error_output_contains('subscribers  ').assert_error_output_contains('failing failed').assert_error_output_contains('seeder gave up').assert_error_output_missing('Database seeded.')
 	c.assert_database_count('subscribers', 0)
+	// in your own code, the error names the seeder
+	c.app.seed(c.context()) or {
+		assert err.msg() == 'seeding `failing`: seeder gave up'
+		return
+	}
+	assert false
 }
 
 fn test_production_needs_force() {
@@ -215,11 +293,13 @@ fn test_production_needs_force() {
 		'DATABASE_URL': 'sqlite::memory:'
 		'APP_ENV':      'production'
 	})
-	refused := c.command('migrate').assert_failed()
-	assert refused.errors.contains('Pass --force')
+	c.command('migrate').assert_failed().assert_error_output_contains('The application is in production.').assert_error_output_contains('Command cancelled.')
 	assert !schema.has_table(c.context(), 'subscribers')!
-	c.command('migrate', '--force').assert_successful()
+	c.command('db:seed').assert_failed().assert_error_output_contains('Command cancelled.')
+	c.command('migrate --force').assert_successful()
 	assert schema.has_table(c.context(), 'subscribers')!
+	// reading the status changes nothing, so it doesn't ask
+	c.command('migrate:status').assert_successful()
 }
 
 fn startup_error(opts laravel.Options) string {
@@ -258,11 +338,15 @@ fn test_make_migration_writes_and_registers_files() {
 		...db_options()
 		root: root
 	})
-	c.command('make:migration', 'create_posts_table').assert_successful().assert_output_contains('created')
-	c.command('make:migration', 'add_slug_to_posts_table').assert_successful()
-	c.command('make:migration', 'backfill-slugs').assert_successful()
-	c.command('make:migration', '1bad').assert_failed()
-	c.command('make:migration', 'create_posts_table').assert_failed()
+	c.command('make:migration create_posts_table').assert_successful().assert_error_output_contains('Migration created at `database/migrations/').assert_error_output_contains('_create_posts_table.v`.')
+	c.command('make:migration add_slug_to_posts_table').assert_successful()
+	c.command('make:migration backfill-slugs').assert_successful()
+	c.command('make:migration 1bad').assert_failed().assert_error_output_contains('migration name `1bad` needs to start with a letter')
+	c.command('make:migration match').assert_failed()
+	c.command('make:migration posts_test').assert_failed().assert_error_output_contains("can't end in `_test`")
+	c.command('make:migration create_posts_table').assert_failed().assert_error_output_contains('a migration named `create_posts_table` already exists in `database/migrations/')
+	c.command('make:migration add_x --create=a --table=b').assert_failed().assert_error_output_contains("argument `--create` can't be used with `--table`")
+	c.command('make:migration').assert_failed()
 	dir := os.join_path(root, 'database', 'migrations')
 	mut files := os.ls(dir)!
 	files.sort()

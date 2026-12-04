@@ -820,11 +820,11 @@ pub fn (q Query) update_or_insert(ctx context.Context, attributes Values, values
 		}
 		return
 	}
-	mut row := attributes.clone()
+	mut merged := attributes.clone()
 	for column, value in values {
-		row[column] = value
+		merged[column] = value
 	}
-	q.insert(ctx, row)!
+	q.insert(ctx, merged)!
 }
 
 // delete removes the rows that match and returns how many.

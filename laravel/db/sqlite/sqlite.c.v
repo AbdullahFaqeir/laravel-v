@@ -131,6 +131,12 @@ fn open(options db.Options) !db.Conn {
 	return conn
 }
 
+// alive is always true: a SQLite connection is a file handle, which no
+// server can close.
+pub fn (c &Conn) alive() bool {
+	return c.handle != unsafe { nil }
+}
+
 pub fn (mut c Conn) close() {
 	if c.handle != unsafe { nil } {
 		C.sqlite3_close(c.handle)
@@ -147,7 +153,7 @@ fn (c &Conn) failure() db.DriverError {
 	code := C.sqlite3_extended_errcode(c.handle)
 	kind := match code {
 		2067, 1555, 2579 { db.Failure.unique_violation } // unique, primary key, rowid
-		787, 1811 { db.Failure.foreign_key_violation } // foreign key, trigger
+		787 { db.Failure.foreign_key_violation }
 		275 { db.Failure.check_violation }
 		1299 { db.Failure.not_null_violation }
 		3091, 20 { db.Failure.invalid_value } // datatype, mismatch

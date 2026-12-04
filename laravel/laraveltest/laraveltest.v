@@ -14,16 +14,30 @@ import laravel.web
 pub struct Setup {
 pub:
 	env map[string]string // overrides on top of .env.testing / .env
-	// refresh_database gives the test a database of its own, built by your
-	// migrations: a new SQLite database in memory. Tests never touch the
-	// database DATABASE_URL names in .env, unless env sets one here.
+	// refresh_database gives the test a database built by your migrations,
+	// and runs the test in a transaction that is never committed, so what
+	// it writes is gone when it ends. Tests never use the database that
+	// DATABASE_URL names, since they would change your development data:
+	// on SQLite each client gets a new database in memory, and on
+	// PostgreSQL, MySQL and MariaDB each test program borrows a numbered
+	// copy beside yours, such as laravel_test_1, which it creates when it
+	// must and rebuilds when the tests change. A DATABASE_URL in env here
+	// is used as it is, after running its pending migrations.
 	refresh_database bool
+	// keep_clients leaves the clients made before this one open. On a
+	// server database, a new client otherwise ends the earlier ones of the
+	// test program, whose open transactions would hold locks the new test
+	// waits for. Set it for a test that uses two clients at once.
+	keep_clients bool
 }
 
 @[heap]
 pub struct Client {
 pub mut:
 	app &laravel.Application = unsafe { nil }
+mut:
+	tx     &db.Transaction = unsafe { nil }
+	closed bool
 }
 
 // new builds the application from opts for a test. A startup problem fails
@@ -33,20 +47,66 @@ pub fn new(opts laravel.Options, setup Setup) &Client {
 	for k, v in setup.env {
 		env[k] = v
 	}
-	if setup.refresh_database && 'DATABASE_URL' !in env {
-		env['DATABASE_URL'] = 'sqlite::memory:'
+	mut on_server := false
+	if setup.refresh_database {
+		// A database the test names itself is used as it is.
+		named := 'DATABASE_URL' in setup.env
+		configured := if named { setup.env['DATABASE_URL'] } else { configured_database_url(opts, env) }
+		scheme := configured.all_before(':').to_lower()
+		if configured == '' || scheme == 'sqlite' {
+			if !named {
+				env['DATABASE_URL'] = 'sqlite::memory:'
+			}
+		} else {
+			on_server = true
+			if !setup.keep_clients {
+				end_earlier_clients()
+			}
+			if named {
+				migrate_once(configured, opts, env) or {
+					panic('laraveltest: preparing the test database: ${err.msg()}')
+				}
+			} else {
+				env['DATABASE_URL'] = claim_copy(configured, opts, env) or {
+					panic('laraveltest: preparing the test database: ${err.msg()}')
+				}
+			}
+		}
 	}
-	app := laravel.new(laravel.Options{
+	mut app := laravel.new(laravel.Options{
 		...opts
 		env:     env
 		testing: true
 	}) or { panic(err.msg()) }
-	if setup.refresh_database {
-		app.migrate(app.context()) or { panic(err.msg()) }
-	}
-	return &Client{
+	mut client := &Client{
 		app: app
 	}
+	if setup.refresh_database {
+		if !on_server {
+			app.migrate(app.context()) or { panic('laraveltest: migrating the test database: ${err.msg()}') }
+		}
+		client.tx = in_transaction(mut app) or {
+			panic('laraveltest: beginning the test\'s transaction: ${err.msg()}')
+		}
+		if on_server {
+			remember_client(client)
+		}
+	}
+	return client
+}
+
+// close ends the client: it rolls back the test's transaction and closes
+// the application's database connections. The test program ends every
+// client when it exits, so call it only to end one sooner.
+pub fn (mut c Client) close() {
+	if c.closed {
+		return
+	}
+	c.closed = true
+	if c.tx != unsafe { nil } {
+		c.tx.rollback() or {}
+	}
+	c.app.close()
 }
 
 pub fn (c &Client) context() context.Context {
@@ -143,9 +203,10 @@ fn query_escape(s string) string {
 	return out.bytestr()
 }
 
-// seed runs the application's seeders, or only the one you name.
-pub fn (c &Client) seed(only string) &Client {
-	c.app.seed(c.context(), only) or { panic(err.msg()) }
+// seed runs the seeders you name, or every seeder when you name none, as
+// db:seed does.
+pub fn (c &Client) seed(names ...string) &Client {
+	c.app.seed(c.context(), ...names) or { panic(err.msg()) }
 	return c
 }
 
@@ -190,8 +251,59 @@ pub fn (c &Client) assert_database_count(table string, count i64) &Client {
 	return c
 }
 
-// command runs a console command and captures its output.
-pub fn (c &Client) command(words ...string) CommandResult {
+// assert_database_empty checks that a table has no rows.
+pub fn (c &Client) assert_database_empty(table string) &Client {
+	return c.assert_database_count(table, 0)
+}
+
+// split_line splits a command line into words, as a shell does: quotes
+// keep the spaces inside them.
+fn split_line(line string) ![]string {
+	mut words := []string{}
+	mut word := []u8{}
+	mut quoted := u8(0)
+	mut started := false
+	for ch in line.bytes() {
+		if quoted != 0 {
+			if ch == quoted {
+				quoted = 0
+			} else {
+				word << ch
+			}
+		} else if ch == `'` || ch == `"` {
+			quoted = ch
+			started = true
+		} else if ch == ` ` || ch == `\t` {
+			if started || word.len > 0 {
+				words << word.bytestr()
+				word = []u8{}
+				started = false
+			}
+		} else {
+			word << ch
+		}
+	}
+	if quoted != 0 {
+		return error('the command line `${line}` has a quote that never closes')
+	}
+	if started || word.len > 0 {
+		words << word.bytestr()
+	}
+	return words
+}
+
+// command runs a console command, written as you would type it, and
+// captures what it prints:
+//
+//	client.command('migrate:status --database=reporting').assert_successful()
+pub fn (c &Client) command(line string) CommandResult {
+	words := split_line(line) or { panic(err.msg()) }
+	return c.command_args(words)
+}
+
+// command_args runs a console command from its words: the name, then its
+// arguments and options.
+pub fn (c &Client) command_args(words []string) CommandResult {
 	mut app := c.app
 	name := if words.len > 0 { words[0] } else { 'list' }
 	mut con := console.parse(if words.len > 1 { words[1..] } else { []string{} })
@@ -199,35 +311,73 @@ pub fn (c &Client) command(words ...string) CommandResult {
 	code := app.run_command(name, mut con)
 	return CommandResult{
 		code:   code
-		output: con.output()
-		errors: con.error_output()
+		stdout: con.output()
+		stderr: con.error_output()
 	}
 }
 
+// CommandResult is what a command printed and how it ended.
 pub struct CommandResult {
 pub:
-	code   int
-	output string
-	errors string
+	code int
+	// stdout holds the command's results: its lines and tables.
+	stdout string
+	// stderr holds the command's messages: what it did, and what failed.
+	stderr string
 }
 
 pub fn (r CommandResult) assert_successful() CommandResult {
-	if r.code != 0 {
-		panic('expected the command to succeed, it exited with ${r.code}: ${r.errors}')
-	}
-	return r
+	return r.assert_exit_code(0)
 }
 
 pub fn (r CommandResult) assert_failed() CommandResult {
 	if r.code == 0 {
-		panic('expected the command to fail, it succeeded')
+		panic('expected the command to fail, it succeeded\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}')
 	}
 	return r
 }
 
+pub fn (r CommandResult) assert_exit_code(code int) CommandResult {
+	if r.code != code {
+		panic('expected the command to exit with ${code}, it exited with ${r.code}\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}')
+	}
+	return r
+}
+
+// assert_output_contains checks the command's results on standard output.
 pub fn (r CommandResult) assert_output_contains(s string) CommandResult {
-	if !r.output.contains(s) {
-		panic('expected the command output to contain "${s}", got:\n${r.output}')
+	if !r.stdout.contains(s) {
+		panic('expected the command\'s output to contain "${s}", got:\n${r.stdout}')
+	}
+	return r
+}
+
+pub fn (r CommandResult) assert_output_missing(s string) CommandResult {
+	if r.stdout.contains(s) {
+		panic('expected the command\'s output not to contain "${s}", got:\n${r.stdout}')
+	}
+	return r
+}
+
+// assert_error_output_contains checks the command's messages on standard
+// error, such as "2 migrations ran." or what failed.
+pub fn (r CommandResult) assert_error_output_contains(s string) CommandResult {
+	if !r.stderr.contains(s) {
+		panic('expected the command\'s error output to contain "${s}", got:\n${r.stderr}')
+	}
+	return r
+}
+
+pub fn (r CommandResult) assert_error_output_missing(s string) CommandResult {
+	if r.stderr.contains(s) {
+		panic('expected the command\'s error output not to contain "${s}", got:\n${r.stderr}')
+	}
+	return r
+}
+
+pub fn (r CommandResult) assert_no_output() CommandResult {
+	if r.stdout != '' || r.stderr != '' {
+		panic('expected the command to print nothing\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}')
 	}
 	return r
 }

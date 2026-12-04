@@ -25,6 +25,9 @@ mut:
 	// script runs several statements separated by semicolons, without
 	// binding values.
 	script(stmt string) !
+	// alive reports whether an idle connection can still be used: false
+	// when the server has closed it.
+	alive() bool
 	close()
 }
 

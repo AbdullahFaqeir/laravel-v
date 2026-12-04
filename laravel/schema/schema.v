@@ -50,7 +50,7 @@ pub fn drop_if_exists(ctx context.Context, table string) ! {
 pub fn tables(ctx context.Context) ![]string {
 	return match db.dialect_of(ctx)! {
 		.sqlite {
-			db.select[string](ctx, "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name")!
+			db.select[string](ctx, "select name from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' order by name")!
 		}
 		.postgres {
 			db.select[string](ctx, "select table_name from information_schema.tables where table_schema = current_schema() and table_type = 'BASE TABLE' order by table_name")!
@@ -63,7 +63,7 @@ pub fn tables(ctx context.Context) ![]string {
 
 // has_table reports whether a table exists.
 pub fn has_table(ctx context.Context, table string) !bool {
-	return table in tables(ctx)!
+	return db.has_table(ctx, table)
 }
 
 // columns lists a table's columns, in order.
@@ -94,29 +94,17 @@ pub fn has_column(ctx context.Context, table string, column string) !bool {
 	return column in columns(ctx, table)!
 }
 
-// drop_all_tables deletes every table in the database, for migrate:fresh.
+// drop_all_tables drops every table and view in the database, whatever
+// refers to what.
 pub fn drop_all_tables(ctx context.Context) ! {
-	d := db.dialect_of(ctx)!
-	names := tables(ctx)!
-	match d {
-		.sqlite {
-			db.exec(ctx, 'pragma foreign_keys = off')!
-			for name in names {
-				db.exec(ctx, 'drop table if exists ${db.quote(d, name)}')!
-			}
-			db.exec(ctx, 'pragma foreign_keys = on')!
-		}
-		.postgres {
-			for name in names {
-				db.exec(ctx, 'drop table if exists ${db.quote(d, name)} cascade')!
-			}
-		}
-		.mysql, .mariadb {
-			db.exec(ctx, 'set foreign_key_checks = 0')!
-			for name in names {
-				db.exec(ctx, 'drop table if exists ${db.quote(d, name)}')!
-			}
-			db.exec(ctx, 'set foreign_key_checks = 1')!
-		}
-	}
+	db.drop_all_tables(ctx)!
+}
+
+// without_foreign_key_constraints runs work in a transaction that doesn't
+// check foreign keys while it runs, for loading rows in any order or
+// changing tables that refer to each other. PostgreSQL checks them at the
+// commit and SQLite before it, so the transaction fails if it leaves a row
+// that refers to a missing one; MySQL and MariaDB don't check them again.
+pub fn without_foreign_key_constraints(ctx context.Context, work fn (ctx context.Context) !) ! {
+	db.without_foreign_keys(ctx, work)!
 }
