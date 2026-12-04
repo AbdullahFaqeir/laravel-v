@@ -151,7 +151,8 @@ Measured against the Go port's database layer, method by method:
 PHP Laravel and the Rust port have a service container; the Go port has a
 typed `Services` struct instead. This port has both, each as its port has
 it. The container follows the Rust port's source: the same lifetimes, the
-same rules, the same start-up order, and its error messages.
+same rules and the same start-up order, with its error messages put in V's
+names.
 
 Register services while the application starts, in `bootstrap/app.v`:
 
