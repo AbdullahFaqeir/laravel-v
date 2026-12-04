@@ -7,12 +7,17 @@ import context
 import json2
 import laravel
 import laravel.console
+import laravel.db
 import laravel.web
 
 @[params]
 pub struct Setup {
 pub:
 	env map[string]string // overrides on top of .env.testing / .env
+	// refresh_database gives the test a database of its own, built by your
+	// migrations: a new SQLite database in memory. Tests never touch the
+	// database DATABASE_URL names in .env, unless env sets one here.
+	refresh_database bool
 }
 
 @[heap]
@@ -28,11 +33,17 @@ pub fn new(opts laravel.Options, setup Setup) &Client {
 	for k, v in setup.env {
 		env[k] = v
 	}
+	if setup.refresh_database && 'DATABASE_URL' !in env {
+		env['DATABASE_URL'] = 'sqlite::memory:'
+	}
 	app := laravel.new(laravel.Options{
 		...opts
 		env:     env
 		testing: true
 	}) or { panic(err.msg()) }
+	if setup.refresh_database {
+		app.migrate(app.context()) or { panic(err.msg()) }
+	}
 	return &Client{
 		app: app
 	}
@@ -130,6 +141,53 @@ fn query_escape(s string) string {
 		}
 	}
 	return out.bytestr()
+}
+
+// seed runs the application's seeders, or only the one you name.
+pub fn (c &Client) seed(only string) &Client {
+	c.app.seed(c.context(), only) or { panic(err.msg()) }
+	return c
+}
+
+fn matching(table string, values db.Values) db.Query {
+	mut q := db.table(table)
+	for column, value in values {
+		q = q.where_eq(column, value)
+	}
+	return q
+}
+
+fn describe(values db.Values) string {
+	mut keys := values.keys()
+	keys.sort()
+	return keys.map('${it}=${(values[it] or { db.null }).string_or('NULL')}').join(', ')
+}
+
+// assert_database_has checks that a table has a row with these values.
+pub fn (c &Client) assert_database_has(table string, values db.Values) &Client {
+	found := matching(table, values).exists(c.context()) or { panic(err.msg()) }
+	if !found {
+		panic('expected the ${table} table to have a row with ${describe(values)}')
+	}
+	return c
+}
+
+// assert_database_missing checks that a table has no row with these values.
+pub fn (c &Client) assert_database_missing(table string, values db.Values) &Client {
+	found := matching(table, values).exists(c.context()) or { panic(err.msg()) }
+	if found {
+		panic('expected the ${table} table to have no row with ${describe(values)}')
+	}
+	return c
+}
+
+// assert_database_count checks how many rows a table has.
+pub fn (c &Client) assert_database_count(table string, count i64) &Client {
+	found := db.table(table).count(c.context()) or { panic(err.msg()) }
+	if found != count {
+		panic('expected the ${table} table to have ${count} rows, it has ${found}')
+	}
+	return c
 }
 
 // command runs a console command and captures its output.
