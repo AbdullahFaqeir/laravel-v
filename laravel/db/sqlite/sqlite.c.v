@@ -208,10 +208,10 @@ fn (c &Conn) prepare(stmt string, args []db.Value) !&C.sqlite3_stmt {
 				text := db.format_time(arg)
 				C.sqlite3_bind_text(prepared, idx, &char(text.str), text.len, sqlite_transient)
 			}
-			db.List, db.Raw {
+			else {
 				C.sqlite3_finalize(prepared)
 				return db.DriverError{
-					message: 'sqlite: a list or raw expression reached the driver unexpanded'
+					message: 'sqlite: a list, an expression or a subquery reached the driver as a value: the query builder and db.prepare write those into the statement'
 				}
 			}
 		}

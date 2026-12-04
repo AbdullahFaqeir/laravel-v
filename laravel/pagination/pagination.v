@@ -17,6 +17,14 @@ pub:
 	query  map[string]string // the request's other query parameters, kept in every link
 }
 
+// offset returns how many rows come before the page, for a query written
+// by hand: `... limit ? offset ?`, page.size, page.offset().
+pub fn (p Page) offset() i64 {
+	number := if p.number < 1 { 1 } else { p.number }
+	size := if p.size < 1 { 1 } else { p.size }
+	return i64(number - 1) * i64(size)
+}
+
 // url returns the URL of a page number.
 pub fn (p Page) url(number int) string {
 	mut pairs := []string{}

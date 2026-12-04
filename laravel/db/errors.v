@@ -41,11 +41,10 @@ pub struct MultipleRowsError {
 	Error
 pub:
 	table string
-	count int
 }
 
 pub fn (e MultipleRowsError) msg() string {
-	return 'db: ${e.count} rows were found in `${e.table}` where one was expected.'
+	return 'db: more than one row in ${e.table} matched a query that expected one'
 }
 
 // is_not_found reports whether an error is a missing row.

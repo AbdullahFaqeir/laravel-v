@@ -3,6 +3,7 @@
 // application's database through it, joining any transaction it is in.
 module db
 
+import json2
 import time
 
 // Null is SQL NULL.
@@ -14,15 +15,85 @@ pub:
 	items []Value
 }
 
-// Raw is a piece of SQL used as a value in an update: see raw.
+// Raw is a piece of SQL used where a value goes: see raw.
 pub struct Raw {
 pub:
 	expr string
 	args []Value
 }
 
+// Clock is bound as the current time, or today's date, read from the
+// application's clock when the query runs: see where_past and where_today.
+pub struct Clock {
+pub:
+	today bool
+}
+
+// Excluded names an upsert's incoming column: see excluded.
+pub struct Excluded {
+pub:
+	column string
+}
+
+// Vector is an embedding: a list of numbers that a vector column stores.
+pub struct Vector {
+pub:
+	components []f32
+}
+
+// vector wraps an embedding to store it in a vector column, or to search
+// by it: {'embedding': db.vector(embedding)}.
+pub fn vector(components []f32) Value {
+	return Value(Vector{
+		components: components.clone()
+	})
+}
+
+// text writes the vector as PostgreSQL and MariaDB read one: [0.12,-0.53].
+pub fn (v Vector) text() string {
+	return '[' + v.components.map(it.str()).join(',') + ']'
+}
+
+// Json is a JSON document, as text: see json.
+pub struct Json {
+pub:
+	text string
+}
+
+// json wraps a value as a JSON document, to store in a JSON column or to
+// compare one with: {'options': db.json({'theme': 'dark'})}, or
+// q.where_json_contains('options->languages', db.json(['en', 'de'])).
+pub fn json[T](value T) Value {
+	return Value(Json{
+		text: json2.encode(value)
+	})
+}
+
+// json_text wraps text that is already JSON as a document.
+pub fn json_text(text string) Value {
+	return Value(Json{
+		text: text
+	})
+}
+
 // Value is anything a query can bind or read. NULL, '' and 0 stay distinct.
-pub type Value = List | Null | Raw | []u8 | bool | f64 | i64 | int | string | time.Time | u64
+// A Query is a subquery, used where a value goes.
+pub type Value = Clock
+	| Excluded
+	| Json
+	| List
+	| Null
+	| Query
+	| Raw
+	| Vector
+	| []u8
+	| bool
+	| f64
+	| i64
+	| int
+	| string
+	| time.Time
+	| u64
 
 // Values maps column names to values, for inserts and updates:
 // db.table('users').insert(r, {'name': 'Taylor', 'votes': 0}).
@@ -58,12 +129,22 @@ pub fn in_list[T](items []T) Value {
 	})
 }
 
-// raw writes SQL in place of a bound value in an update, with values of
-// its own: {'votes': db.raw('votes + ?', 1)}. Never put user input in expr.
+// raw writes SQL where a value goes, with values of its own: in a
+// condition, an insert or an update, as in {'votes': db.raw('votes + ?', 1)}
+// or where_gt('votes', db.raw('downvotes * ?', 2)). Never put user input
+// in expr.
 pub fn raw(expr string, args ...Value) Value {
 	return Value(Raw{
 		expr: expr
 		args: args.clone()
+	})
+}
+
+// excluded names the value that an upsert tried to insert, for
+// upsert_set: {'views': db.raw('page_views.views + ?', db.excluded('views'))}.
+pub fn excluded(column string) Value {
+	return Value(Excluded{
+		column: column
 	})
 }
 
@@ -73,6 +154,8 @@ pub fn normalize(v Value) Value {
 	return match v {
 		int { Value(i64(v)) }
 		u64 { if v <= u64(max_i64) { Value(i64(v)) } else { Value(v.str()) } }
+		Vector { Value(v.text()) }
+		Json { Value(v.text) }
 		else { v }
 	}
 }

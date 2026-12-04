@@ -2,6 +2,8 @@ module db
 
 import context
 import strings
+import time
+import laravel.date
 
 // Session is where a statement runs: the transaction the context is in, or
 // a connection borrowed from the pool for one statement.
@@ -116,11 +118,11 @@ pub fn dialect_of(ctx context.Context) !Dialect {
 	return d.dialect(connection_name(ctx, d))
 }
 
-// prepare makes a statement ready for a dialect: each `?` becomes `$1`,
-// `$2`... on PostgreSQL, a list fills its `?` with one placeholder per
-// item, and `??` is a literal question mark. Question marks inside quotes
-// are left alone. It returns the statement and the values to bind.
-pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
+// expand writes the expressions among a statement's values into it: a
+// raw expression's SQL takes the place of its `?`, with the values of its
+// own, and a list fills its `?` with one placeholder per item. Question
+// marks inside quotes are left alone, and `??` stays a literal one.
+fn expand(stmt string, args []Value) !(string, []Value) {
 	if !stmt.contains('?') {
 		if args.len > 0 {
 			return error('db: ${args.len} values were bound, but the query has no ? placeholders')
@@ -143,7 +145,7 @@ pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
 			quoted = c
 			out.write_u8(c)
 		} else if c == `?` && i + 1 < stmt.len && stmt[i + 1] == `?` {
-			out.write_u8(`?`)
+			out.write_string('??')
 			i++
 		} else if c == `?` {
 			if next >= args.len {
@@ -151,23 +153,31 @@ pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
 			}
 			arg := args[next]
 			next++
-			if arg is Raw {
-				return error('db: a raw expression can only be a value in an update')
-			}
-			if arg is List {
-				if arg.items.len == 0 {
-					return error("db: an empty list can't fill a placeholder, because `in ()` isn't valid SQL")
+			match arg {
+				Raw {
+					inner, inner_args := expand(arg.expr, arg.args)!
+					out.write_string(inner)
+					bound << inner_args
 				}
-				for n, item in arg.items {
-					if n > 0 {
-						out.write_string(', ')
+				List {
+					if arg.items.len == 0 {
+						return error("db: an empty list can't fill a placeholder, because `in ()` isn't valid SQL: check for one before you run the query")
 					}
-					bound << normalize(item)
-					out.write_string(placeholder(dialect, bound.len))
+					for n, item in arg.items {
+						if n > 0 {
+							out.write_string(', ')
+						}
+						bound << item
+						out.write_u8(`?`)
+					}
 				}
-			} else {
-				bound << normalize(arg)
-				out.write_string(placeholder(dialect, bound.len))
+				Query {
+					return error("db: a subquery can't fill a ? of a statement written by hand: write its SQL with to_sql, or build the statement with db.table")
+				}
+				else {
+					bound << arg
+					out.write_u8(`?`)
+				}
 			}
 		} else {
 			out.write_u8(c)
@@ -180,6 +190,76 @@ pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
 	return out.str(), bound
 }
 
+// prepare makes a statement ready for a dialect: each `?` becomes `$1`,
+// `$2`... on PostgreSQL, a list fills its `?` with one placeholder per
+// item, a raw expression takes the place of its `?`, and `??` is a
+// literal question mark. Question marks inside quotes are left alone. It
+// returns the statement and the values to bind.
+pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
+	flat, values := expand(stmt, args)!
+	if !flat.contains('?') {
+		return flat, values
+	}
+	mut out := strings.new_builder(flat.len + 16)
+	mut bound := []Value{cap: values.len}
+	mut quoted := u8(0)
+	mut i := 0
+	for i < flat.len {
+		c := flat[i]
+		if quoted != 0 {
+			if c == quoted {
+				quoted = 0
+			}
+			out.write_u8(c)
+		} else if c == `'` || c == `"` || c == `\`` {
+			quoted = c
+			out.write_u8(c)
+		} else if c == `?` && i + 1 < flat.len && flat[i + 1] == `?` {
+			out.write_u8(`?`)
+			i++
+		} else if c == `?` {
+			bound << normalize(values[bound.len])
+			out.write_string(placeholder(dialect, bound.len))
+		} else {
+			out.write_u8(c)
+		}
+		i++
+	}
+	return out.str(), bound
+}
+
+// settle gives the values that are read when a statement runs: the
+// application's time, for a query that compares with now or today.
+fn settle(bound []Value, now fn () time.Time) ![]Value {
+	if !bound.any(it is Clock || it is Excluded) {
+		return bound
+	}
+	at := now().local_to_utc()
+	mut out := []Value{cap: bound.len}
+	for value in bound {
+		match value {
+			Clock {
+				out << if value.today { Value(at.ymmdd()) } else { Value(at) }
+			}
+			Excluded {
+				return error("db: db.excluded('${value.column}') names an upsert's incoming column, so it's only for upsert_set")
+			}
+			else {
+				out << value
+			}
+		}
+	}
+	return out
+}
+
+// ready prepares a statement and its values for a connection.
+fn ready(ctx context.Context, dialect Dialect, stmt string, args []Value) !(string, []Value) {
+	final, bound := prepare(dialect, stmt, args)!
+	return final, settle(bound, fn [ctx] () time.Time {
+		return date.now(ctx)
+	})!
+}
+
 fn placeholder(dialect Dialect, n int) string {
 	return if dialect == .postgres { '$${n}' } else { '?' }
 }
@@ -189,7 +269,7 @@ fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
 	defer {
 		s.close()
 	}
-	final, bound := prepare(s.dialect, stmt, args)!
+	final, bound := ready(ctx, s.dialect, stmt, args)!
 	return s.query(final, bound)
 }
 
@@ -198,7 +278,7 @@ fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
 	defer {
 		s.close()
 	}
-	final, bound := prepare(s.dialect, stmt, args)!
+	final, bound := ready(ctx, s.dialect, stmt, args)!
 	return s.exec(final, bound)
 }
 

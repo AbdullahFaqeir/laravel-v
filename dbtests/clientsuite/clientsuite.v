@@ -132,7 +132,7 @@ pub fn run(url string, driver db.Driver) ! {
 		'email': 'one@example.com'
 	}).assert_status(422)
 	first.assert_database_count('accounts', 1)
-	first_id := db.table('accounts').max(first.context(), 'id')!.i64_or(0)
+	first_id := db.table('accounts').max[i64](first.context(), 'id')!
 
 	// --- the next test starts clean, and doesn't wait for the first's locks
 	second := laraveltest.new(opts, refresh_database: true)
@@ -140,7 +140,7 @@ pub fn run(url string, driver db.Driver) ! {
 	second.post('/accounts', {
 		'email': 'one@example.com'
 	}).assert_status(201)
-	second_id := db.table('accounts').max(second.context(), 'id')!.i64_or(0)
+	second_id := db.table('accounts').max[i64](second.context(), 'id')!
 	check(second_id > first_id, 'IDs keep counting from one test to the next: ${first_id} then ${second_id}')!
 	// the first client ended when the second was made
 	db.table('accounts').count(first.context()) or {

@@ -268,9 +268,9 @@ fn (c &Conn) run(stmt string, args []db.Value) !&C.PGresult {
 			time.Time {
 				texts << db.format_time(arg)
 			}
-			db.List, db.Raw {
+			else {
 				return db.DriverError{
-					message: 'postgres: a list or raw expression reached the driver unexpanded'
+					message: 'postgres: a list, an expression or a subquery reached the driver as a value: the query builder and db.prepare write those into the statement'
 				}
 			}
 		}
