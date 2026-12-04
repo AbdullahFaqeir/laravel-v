@@ -115,6 +115,7 @@ pub fn run(ctx context.Context) ! {
 	cases << builder_cases()
 	cases << schema_cases()
 	cases << query_schema_cases()
+	cases << json_column_cases()
 	for c in cases {
 		reset(ctx)!
 		c.run(ctx) or { return error('${c.name} (${db.dialect_of(ctx)!}): ${err.msg()}') }

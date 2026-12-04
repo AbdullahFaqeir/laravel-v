@@ -1,6 +1,7 @@
 module db
 
 import time
+import x.json2
 import laravel.meta
 
 // Row is one row of a result: its columns' names and values, in order.
@@ -44,6 +45,78 @@ pub struct Skip {}
 pub struct Embed {
 pub:
 	prefix string
+}
+
+// JsonColumn marks a field that a JSON column fills, whatever the field's
+// type: a list, a map or a struct of your own. A column that may be NULL
+// takes an optional field.
+//
+//	struct Account {
+//		id          i64
+//		steps       []string     @[laravel.db.JsonColumn]
+//		preferences ?Preferences @[laravel.db.JsonColumn]
+//	}
+//
+// To write one, wrap the value: `'steps': db.json(steps)`. A name reads
+// another column: `@[laravel.db.JsonColumn(name: 'prefs')]`.
+@[attribute]
+pub struct JsonColumn {
+pub:
+	name string
+}
+
+// decode_json reads a JSON column's text into a field: a list, a map or
+// a struct, or an optional one.
+fn decode_json[F](mut dest F, v Value, column string, field string) ! {
+	mut text := ''
+	if v is string {
+		text = v
+	} else if v is []u8 {
+		text = v.bytestr()
+	} else if v !is Null {
+		return error('db: a JSON column holds text, but ${column} holds a ${v.type_name()}')
+	}
+	$if F is $option {
+		if v is Null {
+			dest = none
+			return
+		}
+		dest = decode_json_as(dest, text, column, field)!
+	} $else {
+		if v is Null {
+			return error("db: the column ${column} is NULL, which ${field} can't hold: declare the field as an optional, such as ?[]string")
+		}
+		$if F is $array {
+			dest = json2.decode[F](text) or { return not_json(column, field, err) }
+		} $else $if F is $map {
+			dest = json2.decode[F](text) or { return not_json(column, field, err) }
+		} $else $if F is time.Time {
+			return error('db: ${field} is a time, which @[laravel.db.JsonColumn] can\'t fill: it is for a list, a map or a struct')
+		} $else $if F is $struct {
+			dest = json2.decode[F](text) or { return not_json(column, field, err) }
+		} $else {
+			return error('db: ${field} is a ${typeof(dest).name}, which @[laravel.db.JsonColumn] can\'t fill: it is for a list, a map or a struct')
+		}
+	}
+}
+
+// decode_json_as decodes text as the type an optional field holds.
+fn decode_json_as[B](_ ?B, text string, column string, field string) !B {
+	$if B is $array {
+		return json2.decode[B](text) or { return not_json(column, field, err) }
+	} $else $if B is $map {
+		return json2.decode[B](text) or { return not_json(column, field, err) }
+	} $else $if B is time.Time {
+		return error('db: ${field} is a time, which @[laravel.db.JsonColumn] can\'t fill: it is for a list, a map or a struct')
+	} $else $if B is $struct {
+		return json2.decode[B](text) or { return not_json(column, field, err) }
+	} $else {
+		return error('db: ${field} is a ${B.name}, which @[laravel.db.JsonColumn] can\'t fill: it is for a list, a map or a struct')
+	}
+}
+
+fn not_json(column string, field string, err IError) IError {
+	return error("db: the column ${column} isn't the JSON of ${field}: ${err.msg()}")
 }
 
 fn mismatch(column string, v Value, want string) IError {
@@ -275,7 +348,14 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing
 		column := meta.value(field.attrs, 'Column', 'name') or { field.name }
 		skip := meta.has(field.attrs, 'Skip')
 		embed := meta.has(field.attrs, 'Embed')
-		if !skip {
+		if !skip && meta.has(field.attrs, 'JsonColumn') {
+			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
+			if v := row.get(name) {
+				decode_json(mut m.$(field.name), v, name, '${owner}.${field.name}')!
+			} else if strict {
+				missing << '${name} for ${owner}.${field.name}'
+			}
+		} else if !skip {
 			$if field.is_embed {
 				m.$(field.name) = fill_as(m.$(field.name), row, prefix, owner, strict, mut
 					missing)!
