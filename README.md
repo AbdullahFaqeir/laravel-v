@@ -66,8 +66,10 @@ LARAVEL_TEST_MYSQL_URL=mysql://root@127.0.0.1:3306/laravel \
 LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel ./test.sh
 ```
 
-The same checks pass on SQLite 3.45, PostgreSQL 16, MySQL 8.0 and MariaDB
-10.11, with both MySQL's and MariaDB's client library.
+The database suites compile all three drivers, so they need all three
+client libraries. The same checks pass on SQLite 3.45, PostgreSQL 16, MySQL
+8.0 and MariaDB 10.11, with the MySQL driver built on either MySQL's or
+MariaDB's client library.
 
 ## Phase 1: the core kernel
 
