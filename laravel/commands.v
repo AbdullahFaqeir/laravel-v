@@ -4,10 +4,10 @@ import context
 import os
 import time
 import fasthttp
+import net
 import sync.stdatomic
 import net.http
 import laravel.console
-import laravel.foundation
 import laravel.web
 
 // call runs the command named by words[0] (serve when empty) and returns
@@ -78,8 +78,10 @@ fn (mut a Application) run_builtin(name string, _ context.Context, mut c console
 		}
 		'route:list' {
 			mut rows := [][]string{}
-			for r in a.router.routes {
-				rows << [r.method, r.uri, r.name, r.group]
+			for route in a.table.routes {
+				info := route.info()
+				methods := if route.methods.len == 0 { 'ANY' } else { info.methods.join('|') }
+				rows << [methods, info.uri, info.name, route.group_name()]
 			}
 			c.table(['Method', 'URI', 'Name', 'Group'], rows)
 			c.line('\n  Showing [${rows.len}] routes')
@@ -90,14 +92,19 @@ fn (mut a Application) run_builtin(name string, _ context.Context, mut c console
 				['Application Name', cfg.app.name],
 				['Laravel Version', version],
 				['V Version', 'V ${@VCURRENTHASH}'],
-				['Environment', cfg.app.env.str()],
+				['Environment', cfg.app.env],
 				['Debug Mode', if cfg.app.debug { 'ENABLED' } else { 'OFF' }],
 				['URL', cfg.app.url],
 			])
 		}
 		'serve' {
 			host := c.option('host', a.app.config.server.host)
-			port := c.option('port', a.app.config.server.port.str()).int()
+			port_text := c.option('port', a.app.config.server.port.str())
+			port := port_text.int()
+			if port.str() != port_text || port < 1 || port > 65535 {
+				c.error('The port "${port_text}" isn\'t a port between 1 and 65535.')
+				return 1
+			}
 			a.serve(host, port) or {
 				c.error(err.msg())
 				return 1
@@ -113,6 +120,7 @@ fn (mut a Application) run_builtin(name string, _ context.Context, mut c console
 // event loop: net.http keeps a thread per open connection, so a few idle
 // connections could stall it.
 pub fn (mut a Application) serve(host string, port int) ! {
+	ensure_free(host, port)!
 	mut s := a.server(host, port)!
 	h := s.handle()
 	timeout := a.app.config.server.shutdown_timeout
@@ -136,14 +144,29 @@ pub fn (mut a Application) serve(host string, port int) ! {
 	s.run()!
 }
 
+// ensure_free fails when another process already listens on the address.
+// fasthttp binds with SO_REUSEPORT, so without this check a second server
+// on the same port would start and quietly take a share of the first one's
+// requests. A plain listener can't share a port, so it finds out.
+fn ensure_free(host string, port int) ! {
+	v6 := host.contains(':')
+	addr := if v6 { '[${host}]:${port}' } else { '${host}:${port}' }
+	mut probe := net.listen_tcp(if v6 { net.AddrFamily.ip6 } else { net.AddrFamily.ip },
+		addr) or { return error('Failed to listen on ${addr}: the address is already in use or unavailable.') }
+	probe.close() or {}
+}
+
 // server builds the HTTP server without starting it.
 pub fn (a &Application) server(host string, port int) !&fasthttp.Server {
 	return fasthttp.new_server(fasthttp.ServerConfig{
-		family:    if host.contains(':') { .ip6 } else { .ip }
-		host:      host
-		port:      port
-		handler:   handle_fasthttp
-		user_data: voidptr(a)
+		family:                if host.contains(':') { .ip6 } else { .ip }
+		host:                  host
+		port:                  port
+		handler:               handle_fasthttp
+		user_data:             voidptr(a)
+		// Bodies are read into memory before routing, so the server caps
+		// them at the largest limit any route allows.
+		max_request_body_size: a.table.largest_body()
 	})
 }
 
@@ -155,6 +178,9 @@ fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 	a := unsafe { &Application(req.user_data) }
 	mut r := web.new_request(slice_text(req.buffer, req.method), slice_text(req.buffer, req.path))
 	r.body = slice_text(req.buffer, req.body)
+	if peer := net.peer_addr_from_socket_handle(req.client_conn_fd) {
+		r.ip = peer.str().all_before_last(':').trim('[]')
+	}
 	for line in slice_text(req.buffer, req.header_fields).split('\r\n') {
 		if i := line.index(':') {
 			name := line[..i].trim_space()
@@ -163,7 +189,7 @@ fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 			}
 		}
 	}
-	res := a.handle(mut r)
+	res := a.handle_safely(mut r)
 	is_head := r.method == 'HEAD'
 	mut head := 'HTTP/1.1 ${res.status} ${http.status_from_int(res.status).str()}\r\n'
 	for key in res.header.keys() {
@@ -180,7 +206,22 @@ fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 	}
 }
 
-// for tests and commands that need the app value directly
-pub fn (a &Application) foundation() &foundation.App {
-	return a.app
+// handle_safely is handle behind one last recover, so that a panic in the
+// kernel itself answers with a bare 500 and the worker thread lives on.
+fn (a &Application) handle_safely(mut r web.Request) web.Response {
+	mut res := web.Response{
+		status: 500
+		body:   'Server Error'
+	}
+	a.handle_into(mut r, mut res)
+	return res
+}
+
+fn (a &Application) handle_into(mut r web.Request, mut res web.Response) {
+	defer {
+		if msg := recover() {
+			eprintln('kernel panic: ${msg}')
+		}
+	}
+	res = a.handle(mut r)
 }

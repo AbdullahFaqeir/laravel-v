@@ -13,6 +13,7 @@ import strconv
 pub struct Env {
 mut:
 	vars     map[string]string
+	file     map[string]string // what the .env file set, before the process environment
 	problems []string
 	reported map[string]bool
 }
@@ -53,6 +54,7 @@ fn read_env_files(dir string, files []string) &Env {
 		for k, v in vars {
 			env.vars[k] = v
 		}
+		env.file = vars.clone()
 		break
 	}
 	for k, v in os.environ() {
@@ -153,58 +155,167 @@ pub fn (e &Env) problems() []string {
 	return e.problems.clone()
 }
 
-// vars returns a copy of all variables, for exporting to the process.
-pub fn (e &Env) vars() map[string]string {
-	return e.vars.clone()
+// dotenv returns the variables the .env file set, so the application can
+// copy them into the process environment for libraries that read it.
+pub fn (e &Env) dotenv() map[string]string {
+	return e.file.clone()
 }
 
-// parse_dotenv reads KEY=VALUE lines with comments, `export`, quotes and
-// escapes in double quotes, like the .env files Laravel applications use.
+// parse_dotenv reads a .env file: KEY=VALUE lines, comments, an optional
+// `export`, and quoted values. Double-quoted values understand \n, \r, \"
+// and \\, and may span lines. Unquoted and double-quoted values expand
+// ${NAME} and $NAME from earlier lines or the process environment; write
+// \$ for a dollar sign. Single-quoted values are taken as they are.
 pub fn parse_dotenv(content string) !map[string]string {
 	mut out := map[string]string{}
-	for i, raw_line in content.split_into_lines() {
-		mut line := raw_line.trim_space()
-		if line == '' || line.starts_with('#') {
+	src := content.replace('\r\n', '\n')
+	mut i := 0
+	mut line := 1
+	for i < src.len {
+		ch := src[i]
+		if ch == `\n` {
+			line++
+			i++
 			continue
 		}
-		if line.starts_with('export ') {
-			line = line[7..].trim_space()
+		if ch == ` ` || ch == `\t` {
+			i++
+			continue
 		}
-		eq := line.index('=') or { return error('line ${i + 1}: expected KEY=VALUE') }
-		key := line[..eq].trim_space()
+		if ch == `#` {
+			for i < src.len && src[i] != `\n` {
+				i++
+			}
+			continue
+		}
+		mut j := i
+		for j < src.len && src[j] != `=` && src[j] != `\n` {
+			j++
+		}
+		if j >= src.len || src[j] == `\n` {
+			return error('line ${line}: expected KEY=VALUE')
+		}
+		mut key := src[i..j].trim_space()
+		if key.starts_with('export ') {
+			key = key[7..].trim_space()
+		}
 		if key == '' || !key.bytes().all(it.is_letter() || it.is_digit() || it == `_` || it == `.`) {
-			return error('line ${i + 1}: invalid variable name "${key}"')
+			return error('line ${line}: invalid variable name "${key}"')
 		}
-		mut value := line[eq + 1..].trim_space()
-		if value.starts_with('"') {
-			end := closing_quote(value, `"`) or {
-				return error('line ${i + 1}: unterminated double quote')
+		i = j + 1
+		for i < src.len && (src[i] == ` ` || src[i] == `\t`) {
+			i++
+		}
+		mut value := ''
+		if i < src.len && (src[i] == `"` || src[i] == `\'`) {
+			quote := src[i]
+			started := line
+			mut buf := []u8{}
+			mut k := i + 1
+			mut closed := false
+			for k < src.len {
+				c := src[k]
+				if quote == `"` && c == `\\` && k + 1 < src.len {
+					next := src[k + 1]
+					match next {
+						`n` {
+							buf << `\n`
+						}
+						`r` {
+							buf << `\r`
+						}
+						`$` {
+							// stays escaped until variables are expanded
+							buf << `\\`
+							buf << `$`
+						}
+						else {
+							buf << next
+						}
+					}
+					k += 2
+					continue
+				}
+				if c == quote {
+					closed = true
+					break
+				}
+				if c == `\n` {
+					line++
+				}
+				buf << c
+				k++
 			}
-			value = value[1..end].replace('\\n', '\n').replace('\\"', '"').replace('\\\\', '\\')
-		} else if value.starts_with("'") {
-			end := closing_quote(value, `'`) or {
-				return error('line ${i + 1}: unterminated single quote')
+			if !closed {
+				kind := if quote == `"` { 'double' } else { 'single' }
+				return error('line ${started}: unterminated ${kind} quote')
 			}
-			value = value[1..end]
-		} else if idx := value.index(' #') {
-			value = value[..idx].trim_space()
+			value = if quote == `"` { expand_vars(buf.bytestr(), out) } else { buf.bytestr() }
+			i = k + 1
+			for i < src.len && src[i] != `\n` {
+				i++
+			}
+		} else {
+			mut k := i
+			for k < src.len && src[k] != `\n` {
+				k++
+			}
+			mut raw := src[i..k]
+			if idx := raw.index(' #') {
+				raw = raw[..idx]
+			}
+			value = expand_vars(raw.trim_space(), out)
+			i = k
 		}
 		out[key] = value
 	}
 	return out
 }
 
-fn closing_quote(value string, q u8) ?int {
-	mut i := 1
+fn is_var_name(s string) bool {
+	return s != '' && !s[0].is_digit() && s.bytes().all(it.is_letter() || it.is_digit() || it == `_`)
+}
+
+// expand_vars replaces ${NAME} and $NAME with the variable's value from
+// vars, or else from the process environment.
+fn expand_vars(value string, vars map[string]string) string {
+	if !value.contains('$') {
+		return value
+	}
+	mut out := []u8{cap: value.len}
+	mut i := 0
 	for i < value.len {
-		if value[i] == `\\` && q == `"` {
+		c := value[i]
+		if c == `\\` && i + 1 < value.len && value[i + 1] == `$` {
+			out << `$`
 			i += 2
 			continue
 		}
-		if value[i] == q {
-			return i
+		if c == `$` && i + 1 < value.len {
+			mut name := ''
+			mut next := i
+			if value[i + 1] == `{` {
+				close := value.index_after_('}', i + 2)
+				if close > 0 {
+					name = value[i + 2..close]
+					next = close + 1
+				}
+			} else {
+				mut k := i + 1
+				for k < value.len && (value[k].is_letter() || value[k].is_digit() || value[k] == `_`) {
+					k++
+				}
+				name = value[i + 1..k]
+				next = k
+			}
+			if is_var_name(name) {
+				out << (vars[name] or { os.getenv(name) }).bytes()
+				i = next
+				continue
+			}
 		}
+		out << c
 		i++
 	}
-	return none
+	return out.bytestr()
 }

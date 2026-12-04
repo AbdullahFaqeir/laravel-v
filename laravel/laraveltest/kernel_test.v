@@ -2,11 +2,13 @@
 module laraveltest
 
 import context
+import os
 import laravel
 import laravel.config
 import laravel.console
 import laravel.foundation
 import laravel.routing
+import laravel.urls
 import laravel.web
 
 struct Billing {
@@ -25,6 +27,10 @@ fn new_services(env &config.Env, _ &foundation.App) Services {
 			key: env.string('STRIPE_KEY', '')
 		}
 	}
+}
+
+fn services_from(ctx context.Context) &Services {
+	return laravel.services_of[Services](ctx) or { panic('no services') }
 }
 
 struct Hello {}
@@ -57,15 +63,23 @@ fn (s Stamp) handle(mut r web.Request, next web.Next) web.Response {
 fn web_routes(mut route routing.Router, _ &config.Config) {
 	route.get('/', fn (mut r web.Request) web.Response {
 		return web.text('home')
-	}).named('home')
+	}).name('home')
 	route.get('/posts/{post}', fn (mut r web.Request) web.Response {
-		id := r.param_int('post') or { return web.fail(err) }
+		id := r.path_int('post') or { return web.fail(err) }
 		return web.json({
 			'id': id
 		})
-	}).named('posts.show')
+	}).name('posts.show')
 	route.put('/posts/{post}', fn (mut r web.Request) web.Response {
-		return web.text('updated ${r.param('post')} to ${r.input('title')}')
+		return web.text('updated ${r.path_value('post')} to ${r.input('title')}')
+	})
+	route.post('/posts', fn (mut r web.Request) web.Response {
+		return web.redirect_route('posts.show', {
+			'post': r.input('id')
+		})
+	})
+	route.get('/lost', fn (mut r web.Request) web.Response {
+		return web.redirect_route('no.such.route', {})
 	})
 	route.get('/boom', fn (mut r web.Request) web.Response {
 		items := [1]
@@ -78,9 +92,22 @@ fn web_routes(mut route routing.Router, _ &config.Config) {
 		return web.abort_with(403, 'Not your <post>')
 	})
 	route.get('/billing', fn (mut r web.Request) web.Response {
-		mut s := laravel.services_of[Services](r.ctx) or { return web.abort(500) }
+		// the request itself is the context
+		mut s := services_from(r)
 		s.calls++
 		return web.text('${s.billing.key}:${s.calls}')
+	})
+	route.post('/small', fn (mut r web.Request) web.Response {
+		return web.text('ok ${r.body.len}')
+	}).limits(web.Limits{ body: 16 })
+	route.post('/raw', fn (mut r web.Request) web.Response {
+		return web.text('ok ${r.body.len}')
+	}).limits(web.Limits{ body: web.no_limit })
+	route.get('/link', fn (mut r web.Request) web.Response {
+		link := urls.route(r, 'posts.show', {
+			'post': '42'
+		}) or { return web.fail(err) }
+		return web.text(link)
 	})
 }
 
@@ -88,6 +115,11 @@ fn api_routes(mut route routing.Router, _ &config.Config) {
 	route.get('/version', fn (mut r web.Request) web.Response {
 		return web.json({
 			'laravel': laravel.version
+		})
+	})
+	route.post('/echo', fn (mut r web.Request) web.Response {
+		return web.json({
+			'name': r.input('name')
 		})
 	})
 }
@@ -100,7 +132,7 @@ fn options() laravel.Options {
 			api:    api_routes
 			health: '/up'
 		}
-		middleware: fn (mut m laravel.Middleware, cfg &config.Config) {
+		middleware: fn (mut m laravel.Middleware, _ &config.Config) {
 			m.web << web.Middleware(Stamp{'web'})
 			m.api << web.Middleware(Stamp{'api'})
 		}
@@ -109,6 +141,7 @@ fn options() laravel.Options {
 		env:        {
 			'APP_ENV':  'testing'
 			'APP_NAME': 'Demo'
+			'APP_URL':  'https://demo.test'
 		}
 	}
 }
@@ -125,9 +158,24 @@ fn test_routes_groups_and_json() {
 	c.get('/posts/7/').assert_ok()
 	head := c.request('HEAD', '/posts/7').assert_ok()
 	assert head.body() == ''
-	assert c.app.url('posts.show', {
+	c.post_json('/api/echo', {
+		'name': 'Taylor'
+	}).assert_ok().assert_json({
+		'name': 'Taylor'
+	})
+}
+
+fn test_urls_and_route_redirects() {
+	c := new(options())
+	assert urls.route(c.context(), 'posts.show', {
 		'post': '7'
-	})! == '/posts/7'
+	})! == 'https://demo.test/posts/7'
+	c.get('/link').assert_ok().assert_see('https://demo.test/posts/42')
+	c.post('/posts', {
+		'id': '9'
+	}).assert_redirect('https://demo.test/posts/9')
+	// a redirect to a route that doesn't exist is a server error
+	c.get('/lost').assert_status(500)
 }
 
 fn test_health_route_runs_before_middleware() {
@@ -136,14 +184,60 @@ fn test_health_route_runs_before_middleware() {
 	assert res.header('X-Stamp') == ''
 }
 
+fn test_request_ids() {
+	c := new(options())
+	generated := c.get('/').header('X-Request-Id')
+	assert generated.len == 32
+	assert c.get('/').header('X-Request-Id') != generated
+	kept := c.request('GET', '/', headers: {
+		'X-Request-Id': 'lb-12345'
+	})
+	assert kept.header('X-Request-Id') == 'lb-12345'
+	// an ID that could forge a log line is replaced
+	forged := c.request('GET', '/', headers: {
+		'X-Request-Id': 'a b'
+	})
+	assert forged.header('X-Request-Id') != 'a b'
+}
+
 fn test_not_found_method_not_allowed_and_bad_params() {
 	c := new(options())
 	c.get('/missing').assert_not_found().assert_see('Not Found')
 	c.get_json('/missing').assert_not_found().assert_json({
 		'message': 'Not Found'
 	})
-	c.request('DELETE', '/posts/1').assert_status(405).assert_header('Allow', 'GET, PUT, HEAD')
+	c.request('DELETE', '/posts/1').assert_status(405).assert_header('Allow', 'GET, HEAD, PUT')
 	c.get('/posts/hello').assert_not_found()
+	c.get('/posts/%zz').assert_status(400)
+}
+
+fn test_api_routes_answer_errors_as_json_without_an_accept_header() {
+	c := new(options())
+	c.request('DELETE', '/api/version').assert_status(405).assert_json({
+		'message': 'Method Not Allowed'
+	})
+	c.request('POST', '/api/echo',
+		headers: {
+			'Content-Type': 'application/json'
+		}
+		body:    '{"name":'
+	).assert_status(400).assert_json({
+		'message': 'The request body is not valid JSON.'
+	})
+}
+
+fn test_request_limits() {
+	c := new(options())
+	big := 'x'.repeat(3 << 20)
+	// the default body limit is 2 MiB
+	c.request('POST', '/api/echo', body: big).assert_status(413).assert_json({
+		'message': 'Content Too Large'
+	})
+	c.request('POST', '/small', body: 'x'.repeat(16)).assert_ok().assert_see('ok 16')
+	c.request('POST', '/small', body: 'x'.repeat(17)).assert_status(413)
+	c.request('POST', '/raw', body: big).assert_ok()
+	// a route without a limit lifts the server's cap
+	assert c.app.table.largest_body() == 0
 }
 
 fn test_method_spoofing() {
@@ -152,6 +246,14 @@ fn test_method_spoofing() {
 		'_method': 'PUT'
 		'title':   'New title'
 	}).assert_ok().assert_see('updated 3 to New title')
+	c.request('POST', '/posts/3?_method=put').assert_ok().assert_see('updated 3')
+	c.request('POST', '/posts/3', headers: {
+		'X-HTTP-Method-Override': 'PUT'
+	}).assert_ok()
+	c.put('/posts/3', {
+		'title': 'Direct'
+	}).assert_ok().assert_see('updated 3 to Direct')
+	c.delete('/posts/3').assert_status(405)
 }
 
 fn test_errors_hide_details_unless_debug() {
@@ -189,7 +291,7 @@ fn test_startup_problems_are_reported_together() {
 	opts := laravel.Options{
 		...options()
 		routes: laravel.Routes{
-			web: fn (mut route routing.Router, cfg &config.Config) {
+			web: fn (mut route routing.Router, _ &config.Config) {
 				route.get('/a/{x}', fn (mut r web.Request) web.Response {
 					return web.text('')
 				})
@@ -207,7 +309,7 @@ fn test_startup_problems_are_reported_together() {
 		msg := err.msg()
 		assert msg.contains('APP_DEBUG is set to "maybe"')
 		assert msg.contains('SERVER_PORT is set to "abc"')
-		assert msg.contains('GET /a/{y} conflicts with GET /a/{x}')
+		assert msg.contains('GET /a/{x} and GET /a/{y} answer the same requests')
 		return
 	}
 	assert false, 'expected startup to fail'
@@ -219,5 +321,53 @@ fn test_commands() {
 	c.command('hello', 'nobody').assert_failed()
 	c.command('nope').assert_failed()
 	c.command('list').assert_successful().assert_output_contains('route:list')
-	c.command('route:list').assert_successful().assert_output_contains('/api/version')
+	c.command('route:list').assert_successful().assert_output_contains('/api/version').assert_output_contains('posts.show')
+	c.command('serve', '--port=99999').assert_failed()
+}
+
+fn test_public_files_and_root_discovery() {
+	root := os.join_path(os.temp_dir(), 'lv_app_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'public', 'docs'))!
+	os.mkdir_all(os.join_path(root, 'deep', 'er'))!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "Module {\n\tname: 'x'\n}\n")!
+	os.write_file(os.join_path(root, '.env'), 'APP_NAME="From Dotenv"\nLV_EXPORT_NEW=from_file\nLV_EXPORT_KEPT=from_file\n')!
+	os.setenv('LV_EXPORT_KEPT', 'from_process', true)
+	os.write_file(os.join_path(root, 'public', 'robots.txt'), 'User-agent: *\n')!
+	os.write_file(os.join_path(root, 'public', 'docs', 'index.html'), '<h1>Docs</h1>')!
+	os.write_file(os.join_path(root, 'secret.txt'), 'top secret')!
+
+	c := new(laravel.Options{
+		...options()
+		root: root
+		env:  {
+			'APP_ENV': 'testing'
+		}
+	})
+	assert c.app.config().app.name == 'From Dotenv'
+	c.app.export_dotenv()
+	assert os.getenv('LV_EXPORT_NEW') == 'from_file'
+	assert os.getenv('LV_EXPORT_KEPT') == 'from_process'
+	os.unsetenv('LV_EXPORT_NEW')
+	os.unsetenv('LV_EXPORT_KEPT')
+	c.get('/robots.txt').assert_ok().assert_see('User-agent').assert_header('Content-Type',
+		'text/plain; charset=utf-8')
+	// a directory answers with its index.html, behind a trailing slash
+	c.get('/docs').assert_redirect('/docs/')
+	c.get('/docs/').assert_ok().assert_see('<h1>Docs</h1>')
+	// nothing outside public/ is ever served
+	c.get('/../secret.txt').assert_not_found()
+	c.get('/%2e%2e/secret.txt').assert_not_found()
+	c.get('/docs/../../secret.txt').assert_not_found()
+	// routes still win over files, and POST never reads a file
+	c.request('POST', '/robots.txt').assert_not_found()
+
+	// the root is found from a subdirectory by walking up to v.mod
+	before := os.getwd()
+	os.chdir(os.join_path(root, 'deep', 'er'))!
+	found := laravel.find_root()
+	os.chdir(before)!
+	assert os.real_path(found) == os.real_path(root)
 }

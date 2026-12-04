@@ -5,54 +5,190 @@ module web
 import context
 import net.http
 import net.urllib
+import time
 import json2
 
+// Route describes the route that matched a request.
+pub struct Route {
+pub:
+	name       string
+	uri        string
+	methods    []string
+	middleware []string // the route's middleware, outermost first
+	json       bool     // the route always answers errors as JSON
+}
+
+// no_limit removes a limit, for a route that reads a large body itself.
+pub const no_limit = -1
+
+// Limits bound what one request may send. Going over one is a 413.
+pub struct Limits {
+pub mut:
+	body    int // bytes of a JSON, form or other body; 2 MiB by default
+	uploads int // bytes of a multipart body, with its files; 16 MiB by default
+	fields  int // fields in a JSON or form body; 1000 by default
+}
+
+pub const default_limits = Limits{
+	body:    2 << 20
+	uploads: 16 << 20
+	fields:  1000
+}
+
+// merged returns l with each limit that changes set from changes; a field
+// left at zero keeps the limit it had.
+pub fn (l Limits) merged(changes Limits) Limits {
+	return Limits{
+		body:    if changes.body != 0 { changes.body } else { l.body }
+		uploads: if changes.uploads != 0 { changes.uploads } else { l.uploads }
+		fields:  if changes.fields != 0 { changes.fields } else { l.fields }
+	}
+}
+
+// Request is one HTTP request. It is also a context.Context, so you may
+// pass it wherever a function takes a context: `services.from(r)`.
 @[heap]
 pub struct Request {
 pub mut:
-	ctx    context.Context = context.background()
-	id     string
-	method string
-	path   string
-	query  urllib.Values
-	header http.Header
-	body   string
-	ip     string
-	params map[string]string
-	route  string // the matched route's name, if any
+	ctx      context.Context = context.background()
+	id       string
+	method   string
+	path     string // the decoded path, such as /café
+	raw_path string // the path as the client sent it, such as /caf%C3%A9
+	query    urllib.Values
+	header   http.Header
+	body     string
+	ip       string
 mut:
-	form_cache ?map[string]string
+	params     map[string]string
+	route_info Route
+	max        Limits = default_limits
+	parsed     bool
+	form_data  map[string]string
 }
 
 // new_request builds a request for a method and a target such as `/a?b=1`.
 pub fn new_request(method string, target string) Request {
-	path := target.all_before('?')
+	raw := target.all_before('?').all_before('#')
 	query := if target.contains('?') {
-		urllib.parse_query(target.all_after('?')) or { urllib.new_values() }
+		urllib.parse_query(target.all_after('?').all_before('#')) or { urllib.new_values() }
 	} else {
 		urllib.new_values()
 	}
 	return Request{
-		method: method.to_upper()
-		path:   path
-		query:  query
+		method:   method.to_upper()
+		raw_path: raw
+		path:     urllib.path_unescape(raw) or { raw }
+		query:    query
 	}
 }
 
-pub fn (r &Request) param(name string) string {
+// The four methods below make a request a context.Context.
+
+pub fn (r &Request) deadline() ?time.Time {
+	return r.ctx.deadline()
+}
+
+pub fn (r &Request) value(key context.Key) ?context.Any {
+	return r.ctx.value(key)
+}
+
+pub fn (mut r Request) done() chan int {
+	return r.ctx.done()
+}
+
+pub fn (mut r Request) err() IError {
+	return r.ctx.err()
+}
+
+// with_value attaches a value to the request, for the handler and the
+// middleware after this one to read with value.
+pub fn (mut r Request) with_value(key string, value context.Any) {
+	r.ctx = context.with_value(r.ctx, key, value)
+}
+
+// path_value returns a route parameter, or '' when the route has none by
+// that name or the request left an optional one out.
+pub fn (r &Request) path_value(name string) string {
 	return r.params[name] or { '' }
 }
 
-// param_int reads a numeric route parameter; anything else is a 404, as a
-// route like /posts/hello names no post.
-pub fn (r &Request) param_int(name string) !i64 {
-	s := r.params[name] or { return error('route has no parameter "${name}"') }
-	if s == '' || s.len > 18 || !s.bytes().all(it.is_digit()) {
+// path_int reads a route parameter as a whole number. Anything else fails
+// with a 404, as a path like /users/taylor names no user.
+pub fn (r &Request) path_int(name string) !i64 {
+	s := r.params[name] or { '' }
+	digits := if s.starts_with('-') { s[1..] } else { s }
+	if digits == '' || digits.len > 18 || !digits.bytes().all(it.is_digit()) {
 		return HttpError{
 			status: 404
 		}
 	}
 	return s.i64()
+}
+
+pub fn (mut r Request) set_path_value(name string, value string) {
+	r.params[name] = value
+}
+
+pub fn (mut r Request) set_path_values(values map[string]string) {
+	r.params = values.clone()
+}
+
+// route returns the route that matched the request.
+pub fn (r &Request) route() Route {
+	return r.route_info
+}
+
+pub fn (mut r Request) set_route(route Route) {
+	r.route_info = route
+}
+
+// limits returns the request's limits: the defaults, or its route's.
+pub fn (r &Request) limits() Limits {
+	return r.max
+}
+
+pub fn (mut r Request) set_limits(limits Limits) {
+	r.max = limits
+}
+
+// route_is reports whether the matched route's name fits a pattern, where
+// `*` stands for any text: r.route_is('admin.*').
+pub fn (r &Request) route_is(patterns ...string) bool {
+	return r.route_info.name != '' && matches_any(patterns, r.route_info.name)
+}
+
+// path_is reports whether the request's path fits a pattern, where `*`
+// stands for any text, slashes included: r.path_is('admin/*').
+pub fn (r &Request) path_is(patterns ...string) bool {
+	return matches_any(patterns, r.path.trim('/'))
+}
+
+fn matches_any(patterns []string, text string) bool {
+	for p in patterns {
+		if wildcard_match(p.trim('/'), text) {
+			return true
+		}
+	}
+	return false
+}
+
+// wildcard_match reports whether text fits pattern, where each * stands for
+// any text. Each piece between stars matches where it first appears.
+fn wildcard_match(pattern string, text string) bool {
+	if !pattern.contains('*') {
+		return pattern == text
+	}
+	pieces := pattern.split('*')
+	if !text.starts_with(pieces[0]) {
+		return false
+	}
+	mut rest := text[pieces[0].len..]
+	for i := 1; i < pieces.len - 1; i++ {
+		at := rest.index(pieces[i]) or { return false }
+		rest = rest[at + pieces[i].len..]
+	}
+	return rest.ends_with(pieces[pieces.len - 1])
 }
 
 pub fn (r &Request) header_value(name string) string {
@@ -63,23 +199,80 @@ pub fn (r &Request) query_value(name string) string {
 	return r.query.get(name) or { '' }
 }
 
+fn media_type(value string) string {
+	return value.all_before(';').trim_space().to_lower()
+}
+
+fn is_json_type(content_type string) bool {
+	mt := media_type(content_type)
+	return mt == 'application/json' || mt.ends_with('+json')
+}
+
+// content_type returns the body's media type in lower case, without its
+// parameters: `application/json`.
+pub fn (r &Request) content_type() string {
+	return media_type(r.header_value('Content-Type'))
+}
+
+// is_json reports whether the request's body is JSON.
 pub fn (r &Request) is_json() bool {
-	ct := r.header_value('Content-Type').to_lower()
-	return ct.contains('/json') || ct.contains('+json')
+	return is_json_type(r.header_value('Content-Type'))
 }
 
-// expects_json is true for AJAX requests and clients that ask for JSON.
-pub fn (r &Request) expects_json() bool {
-	if r.header_value('X-Requested-With') == 'XMLHttpRequest' {
-		return true
+pub fn (r &Request) is_ajax() bool {
+	return r.header_value('X-Requested-With') == 'XMLHttpRequest'
+}
+
+struct Preference {
+	media   string
+	quality int
+}
+
+// accepted returns the media types in the Accept header, most preferred first.
+pub fn (r &Request) accepted() []string {
+	mut prefs := []Preference{}
+	for value in r.header.custom_values('Accept') {
+		for entry in value.split(',') {
+			media := media_type(entry)
+			if media == '' {
+				continue
+			}
+			mut quality := 1000
+			for param in entry.split(';')[1..] {
+				p := param.trim_space().to_lower()
+				if p.starts_with('q=') {
+					quality = int(p[2..].f64() * 1000)
+				}
+			}
+			if quality > 0 {
+				prefs << Preference{media, quality}
+			}
+		}
 	}
-	return r.wants_json()
+	// a stable sort keeps the header's order among equal qualities
+	for i := 1; i < prefs.len; i++ {
+		for j := i; j > 0 && prefs[j].quality > prefs[j - 1].quality; j-- {
+			prefs[j], prefs[j - 1] = prefs[j - 1], prefs[j]
+		}
+	}
+	return prefs.map(it.media)
 }
 
+// wants_json reports whether JSON is the client's most preferred type.
 pub fn (r &Request) wants_json() bool {
-	accept := r.header_value('Accept').to_lower()
-	first := accept.split(',')[0].trim_space()
-	return first.contains('/json') || first.contains('+json')
+	accepted := r.accepted()
+	return accepted.len > 0 && is_json_type(accepted[0])
+}
+
+fn (r &Request) accepts_anything() bool {
+	accepted := r.accepted()
+	return accepted.len == 0 || accepted[0] == '*/*' || accepted[0] == '*'
+}
+
+// expects_json reports whether errors should be JSON: the route forces
+// JSON, the client prefers it, or an AJAX request accepts anything.
+pub fn (r &Request) expects_json() bool {
+	return r.route_info.json || r.wants_json() || (r.is_ajax() && r.accepts_anything())
 }
 
 pub fn (r &Request) bearer_token() string {
@@ -90,30 +283,41 @@ pub fn (r &Request) bearer_token() string {
 	return ''
 }
 
-// input reads a value from the query string or the body (form or JSON).
-pub fn (mut r Request) input(name string) string {
-	form := r.form()
-	if v := form[name] {
-		return v
+// parse_input reads the body once: a JSON object or a URL-encoded form. The
+// router calls it before a route's handler, so a malformed body fails with
+// a 400 before your code runs.
+pub fn (mut r Request) parse_input() ! {
+	if r.parsed {
+		return
 	}
-	return r.query_value(name)
-}
-
-// form parses the body once: urlencoded forms, or a flat JSON object.
-pub fn (mut r Request) form() map[string]string {
-	if cached := r.form_cache {
-		return cached
+	content_type := media_type(r.header_value('Content-Type'))
+	limit := if content_type == 'multipart/form-data' { r.max.uploads } else { r.max.body }
+	if limit >= 0 && r.body.len > limit {
+		return HttpError{
+			status: 413
+		}
 	}
 	mut out := map[string]string{}
 	if r.body != '' {
 		if r.is_json() {
-			if obj := json2.decode[map[string]json2.Any](r.body) {
-				for k, v in obj {
+			decoded := json2.decode[json2.Any](r.body) or {
+				return HttpError{
+					status:  400
+					message: 'The request body is not valid JSON.'
+				}
+			}
+			if decoded is map[string]json2.Any {
+				for k, v in decoded {
 					out[k] = v.str()
 				}
 			}
-		} else {
-			values := urllib.parse_query(r.body) or { urllib.new_values() }
+		} else if content_type == 'application/x-www-form-urlencoded' {
+			values := urllib.parse_query(r.body) or {
+				return HttpError{
+					status:  400
+					message: 'The request body is not a valid form.'
+				}
+			}
 			for k, vs in values.to_map() {
 				if vs.len > 0 {
 					out[k] = vs[0]
@@ -121,15 +325,26 @@ pub fn (mut r Request) form() map[string]string {
 			}
 		}
 	}
-	r.form_cache = out
-	return out
+	if r.max.fields >= 0 && out.len > r.max.fields {
+		return HttpError{
+			status: 413
+		}
+	}
+	r.form_data = out.move()
+	r.parsed = true
 }
 
-// with_value attaches a request-scoped value, readable through r.ctx.
-pub fn (mut r Request) with_value(key string, value context.Any) {
-	r.ctx = context.with_value(r.ctx, key, value)
+// form returns the body's fields. A body that can't be parsed has none.
+pub fn (mut r Request) form() map[string]string {
+	r.parse_input() or {}
+	return r.form_data
 }
 
-pub fn (r &Request) value(key string) ?context.Any {
-	return r.ctx.value(key)
+// input reads a field from the body, then from the query string.
+pub fn (mut r Request) input(name string) string {
+	form := r.form()
+	if v := form[name] {
+		return v
+	}
+	return r.query_value(name)
 }

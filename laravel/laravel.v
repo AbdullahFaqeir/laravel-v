@@ -6,6 +6,7 @@ import os
 import laravel.config
 import laravel.console
 import laravel.foundation
+import laravel.middleware
 import laravel.routing
 import laravel.web
 
@@ -16,13 +17,14 @@ pub type RouteFile = fn (mut route routing.Router, cfg &config.Config)
 
 pub struct Routes {
 pub:
-	web    RouteFile = unsafe { nil }
-	api    RouteFile = unsafe { nil }
-	health string // a GET path answered with 200 before any middleware, such as /up
+	web        RouteFile = unsafe { nil }
+	api        RouteFile = unsafe { nil }
+	api_prefix string    = '/api'
+	health     string // a GET path answered with 200 before any middleware, such as /up
 }
 
-// Middleware lists the middleware the kernel runs: global on every request,
-// web and api on the routes in routes/web.v and routes/api.v.
+// Middleware lists the middleware the kernel runs: global on every request
+// before routing, web and api on the routes in routes/web.v and routes/api.v.
 pub struct Middleware {
 pub mut:
 	global []web.Middleware
@@ -45,9 +47,9 @@ pub fn build_services[T](f fn (env &config.Env, app &foundation.App) T) Services
 // Options describes an application; nothing runs until it is built.
 pub struct Options {
 pub:
-	root       string // the application's directory; defaults to the working directory
+	root       string            // the application's directory; found from the working directory when empty
 	env        map[string]string // variables that override the environment (tests)
-	testing    bool // read .env.testing before .env
+	testing    bool              // read .env.testing before .env
 	configure  fn (mut cfg config.Config, mut env config.Env) = unsafe { nil }
 	routes     Routes
 	middleware fn (mut m Middleware, cfg &config.Config) = unsafe { nil }
@@ -56,7 +58,7 @@ pub:
 }
 
 // services_of reads your application's services from a request or context:
-// `services.from(r.ctx)` calls it with your Services type.
+// `services.from(r)` calls it with your Services type.
 pub fn services_of[T](ctx context.Context) ?&T {
 	return foundation.services_of[T](ctx)
 }
@@ -65,11 +67,14 @@ pub fn services_of[T](ctx context.Context) ?&T {
 @[heap]
 pub struct Application {
 pub mut:
-	app        &foundation.App = unsafe { nil }
-	router     &routing.Router = unsafe { nil }
-	middleware Middleware
-	health     string
-	commands   []console.Command
+	app      &foundation.App = unsafe { nil }
+	table    &routing.Table  = unsafe { nil }
+	health   string
+	commands []console.Command
+mut:
+	handler web.Handler     = unsafe { nil } // global middleware around the router
+	base    context.Context = context.background() // carries the app; shared by every request
+	dotenv  map[string]string
 }
 
 // StartupError lists every problem found while building the application.
@@ -83,10 +88,29 @@ pub fn (e StartupError) msg() string {
 	return 'The application could not start:\n' + e.problems.map('  - ${it}').join('\n')
 }
 
+// find_root walks up from the working directory to the directory that
+// holds v.mod, so commands and tests work from any subdirectory. Without
+// a v.mod, it is the working directory.
+pub fn find_root() string {
+	start := os.getwd()
+	mut dir := start
+	for {
+		if os.is_file(os.join_path(dir, 'v.mod')) {
+			return dir
+		}
+		parent := os.dir(dir)
+		if parent == dir || parent == '' || parent == '.' {
+			return start
+		}
+		dir = parent
+	}
+	return start
+}
+
 // new builds the application and checks it. Problems such as invalid
 // environment variables or conflicting routes are all reported together.
 pub fn new(opts Options) !&Application {
-	root := if opts.root != '' { os.real_path(opts.root) } else { os.getwd() }
+	root := if opts.root != '' { os.real_path(opts.root) } else { find_root() }
 	mut env := if opts.testing { config.read_testing_env(root) } else { config.read_env(root) }
 	env.with(opts.env)
 	mut cfg := config.from_env(mut env)
@@ -100,7 +124,7 @@ pub fn new(opts Options) !&Application {
 	}
 
 	mut m := Middleware{
-		global: [web.Middleware(MethodSpoofing{})]
+		global: [web.Middleware(middleware.SpoofMethods{})]
 	}
 	if opts.middleware != unsafe { nil } {
 		opts.middleware(mut m, &app.config)
@@ -108,22 +132,22 @@ pub fn new(opts Options) !&Application {
 
 	mut router := routing.new_router()
 	if opts.routes.web != unsafe { nil } {
-		f := opts.routes.web
-		c := &app.config
-		router.in_group('web', '', m.web, fn [f, c] (mut rt routing.Router) {
-			f(mut rt, c)
-		})
+		mut group := router.middleware(...m.web).labelled('web')
+		opts.routes.web(mut group, &app.config)
 	}
 	if opts.routes.api != unsafe { nil } {
-		f := opts.routes.api
-		c := &app.config
-		router.in_group('api', '/api', m.api, fn [f, c] (mut rt routing.Router) {
-			f(mut rt, c)
-		})
+		prefix := '/' + opts.routes.api_prefix.trim('/')
+		mut group := router.prefix(prefix).middleware(...m.api).json().labelled('api')
+		opts.routes.api(mut group, &app.config)
+	}
+	mut table := router.table()
+	public := os.join_path(root, 'public')
+	if os.is_dir(public) {
+		table.serve_public(public)
 	}
 
 	mut problems := env.problems()
-	problems << router.check()
+	problems << table.compile()
 	mut names := map[string]bool{}
 	for c in builtin_commands() {
 		names[c.name()] = true
@@ -140,23 +164,30 @@ pub fn new(opts Options) !&Application {
 		}
 	}
 
+	app.routes = fn [table] (name string) ?string {
+		return table.lookup(name)
+	}
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
+	mut bg := context.background()
 	return &Application{
-		app:        app
-		router:     router
-		middleware: m
-		health:     opts.routes.health
-		commands:   opts.commands
+		base:     foundation.with_app(bg, app)
+		app:      app
+		table:    table
+		health:   opts.routes.health
+		commands: opts.commands
+		handler:  web.through(fn [table] (mut r web.Request) web.Response {
+			return table.dispatch(mut r)
+		}, m.global)
+		dotenv:   env.dotenv()
 	}
 }
 
 // context returns a context carrying the application, for code outside a
 // request such as commands and tests.
 pub fn (a &Application) context() context.Context {
-	mut bg := context.background()
-	return foundation.with_app(bg, a.app)
+	return a.base
 }
 
 // config is the application's configuration.
@@ -164,9 +195,21 @@ pub fn (a &Application) config() &config.Config {
 	return &a.app.config
 }
 
-// url builds the path of a named route.
-pub fn (a &Application) url(name string, params map[string]string) !string {
-	return a.router.url(name, params)
+// routes lists the registered routes, for route:list.
+pub fn (a &Application) routes() []&routing.Route {
+	return a.table.routes
+}
+
+// export_dotenv copies the variables from the .env file into the process's
+// environment, so a library that reads the environment itself sees them
+// too. A variable the process already has keeps its value.
+pub fn (a &Application) export_dotenv() {
+	for name, value in a.dotenv {
+		if _ := os.getenv_opt(name) {
+			continue
+		}
+		os.setenv(name, value, false)
+	}
 }
 
 // run builds the application and runs the command named on the command
@@ -177,7 +220,7 @@ pub fn run(opts Options) {
 		eprintln(err.msg())
 		exit(1)
 	}
-	words := os.args[1..]
-	code := a.call(words)
+	a.export_dotenv()
+	code := a.call(os.args[1..])
 	exit(code)
 }
