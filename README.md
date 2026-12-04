@@ -68,13 +68,18 @@ LARAVEL_TEST_MYSQL_URL=mysql://root@127.0.0.1:3306/laravel \
 LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel ./test.sh
 ```
 
-`dbtests/suite` holds this port's own checks. `dbtests/gosuite` holds the
-Go port's query, builder, pagination, schema and JSON column tests written
-again in V: 77 of them, each building what the Go test builds and expecting
-what it expects. `dbtests/replicas_test.v` holds its replica and listener
-tests, which use MySQL as the writer and MariaDB as its replica.
-`laravel/pagination` carries the Go port's twelve pagination tests the
-same way.
+`dbtests/suite` holds this port's own checks. The rest of `dbtests/` is
+the Go port's database tests, written again in V, each building what the
+Go test builds and expecting what it expects: `dbtests/gosuite` (queries,
+the builder, pagination, the schema builder, JSON columns, transactions,
+times and raw statements), and its replica, listener, migration, schema
+dump and connection tests in the files beside it. Of the Go port's 138
+database tests, 116 run here. The other 22 test Go's own `database/sql`
+methods (prepared statements, `QueryContext`, several result sets),
+context cancellation, tracing, encrypted columns, decimals, vectors and
+values that a write leaves out, which this port doesn't have yet.
+`laravel/pagination` carries the Go
+port's twelve pagination tests the same way.
 
 Two parts are checked against the Go port's code itself, not only its
 tests:
@@ -137,8 +142,8 @@ MariaDB's client library.
   that succeeds, with its SQL, how long it took, and the connection's
   name.
 - **Raw queries**: `db.select[T]`, `db.select_one[T]`, `db.exec`,
-  `db.unprepared`, with `?` placeholders on every database and lists that
-  expand.
+  `db.unprepared`, with `?` placeholders on every database, lists that
+  expand (`db.in_list`), and rows of values (`db.tuples`).
 - **Query builder**: `db.table('posts').where_gt('votes', 100).order_by('id').get[Post](r)!`
   with every clause of the Go port's builder: conditions, subqueries
   (`where_in_sub`, `where_exists`, `where_sub`, `select_sub`, `table_sub`),
@@ -158,6 +163,8 @@ MariaDB's client library.
 - **Transactions**: `db.transaction`, savepoints for nested ones,
   `transaction_value`, `transaction_with_attempts` for deadlocks,
   `db.after_commit`, `db.outside`, and `db.begin` to manage one yourself.
+  A connection's `statement_savepoints` keeps a PostgreSQL transaction
+  usable after a statement fails.
 - **Schema builder**: `schema.create`, `alter`, `rename` and `drop`, with
   every column type, modifier, index and foreign key option of the Go
   port: generated columns, comments, checks, full-text, spatial and vector
@@ -213,9 +220,6 @@ Measured against the Go port's database layer, method by method:
   for the logging, tracing and encryption packages), dumps embedded in the
   binary (they are read from `database/schema` on disk), and seeding a
   test database once (`seed_once`).
-- **Go tests not ported yet**: the transaction, raw query and decimal
-  tests in `db_test.go`, `migrate_test.go`, `tracing_test.go`,
-  `encrypted_test.go` and `vector_test.go`.
 - **Not tested**: TLS to a database server, and PostgreSQL through
   PgBouncer.
 
