@@ -39,6 +39,12 @@ pub mut:
 	// listener is called after every query that completes without an
 	// error, with what ran and how long it took.
 	listener Listener = unsafe { nil }
+	// statement_savepoints sets a savepoint before each statement of a
+	// PostgreSQL transaction, so a statement that fails leaves the
+	// transaction usable, as it is on MySQL and SQLite, at the cost of
+	// one more round trip for each statement. A statement in a nested
+	// transaction isn't guarded: a failed one ends that savepoint.
+	statement_savepoints bool
 }
 
 // ExecutedQuery describes a query that completed without an error.
@@ -101,6 +107,9 @@ struct Pool {
 	readers  []&Pool
 	sticky   bool
 	listener Listener = unsafe { nil }
+	// guard_statements sets a savepoint before each statement of a
+	// transaction.
+	guard_statements bool
 mut:
 	mu   &sync.Mutex = sync.new_mutex()
 	idle []Idle
@@ -189,8 +198,9 @@ pub fn open(settings Settings) !&Database {
 		mut pool := new_pool(name, writer_url, driver, conn, settings)
 		d.pools[name] = &Pool{
 			...pool
-			readers: readers
-			sticky:  conn.sticky == .after_writes
+			readers:          readers
+			sticky:           conn.sticky == .after_writes
+			guard_statements: conn.statement_savepoints && pool.dialect == .postgres
 		}
 	}
 	return d

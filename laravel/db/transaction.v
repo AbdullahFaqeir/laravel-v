@@ -241,6 +241,7 @@ fn begin_on(ctx context.Context, name string, mut pool Pool, mut conn Conn, rest
 		conn:    conn
 		pool:    pool
 		restore: restore
+		guarded: pool.guard_statements
 	}
 	stmt := begin_statement(pool.dialect)
 	start := time.now()
