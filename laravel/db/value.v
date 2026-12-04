@@ -106,6 +106,35 @@ pub fn row(values Values) Values {
 	return values
 }
 
+// tuples binds rows of values in place of one `?`, for an insert of
+// several rows written by hand. The columns say which value of each row
+// goes where:
+//
+//	db.exec(r, 'insert into users (name, email) values ?',
+//		db.tuples(users, 'name', 'email')!)!
+pub fn tuples(rows []Values, columns ...string) !Value {
+	if rows.len == 0 {
+		return error('db: db.tuples has no rows to bind')
+	}
+	if columns.len == 0 {
+		return error('db: db.tuples needs the columns to read from each row')
+	}
+	mut groups := []string{cap: rows.len}
+	mut args := []Value{cap: rows.len * columns.len}
+	for row in rows {
+		for column in columns {
+			args << row[column] or {
+				return error('db: a row of db.tuples has no `${column}`: it has ${row.keys().join(', ')}')
+			}
+		}
+		groups << '(' + []string{len: columns.len, init: '?'}.join(', ') + ')'
+	}
+	return Value(Raw{
+		expr: groups.join(', ')
+		args: args
+	})
+}
+
 // null binds NULL: db.exec(r, 'update users set nickname = ?', db.null).
 pub const null = Value(Null{})
 
