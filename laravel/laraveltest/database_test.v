@@ -386,3 +386,63 @@ fn test_make_migration_writes_and_registers_files() {
 	changed := os.read_file(os.join_path(dir, files.filter(it.ends_with('add_slug_to_posts_table.v'))[0]))!
 	assert changed.contains("schema.alter(ctx, 'posts'")
 }
+
+fn test_schema_dump_squashes_migrations_and_migrate_loads_it() {
+	if !os.exists_in_system_path('sqlite3') {
+		eprintln('skipped: sqlite3 is not installed')
+		return
+	}
+	root := os.join_path(os.temp_dir(), 'lv_dump_${os.getpid()}')
+	dir := os.join_path(root, 'database', 'migrations')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(dir, '2026_01_01_000000_create_subscribers_table.v'), 'module migrations\n')!
+	os.write_file(os.join_path(dir, '2026_01_02_000000_add_notes_to_subscribers.v'), 'module migrations\n')!
+	os.write_file(os.join_path(dir, 'migrations.v'), "module migrations\n\nimport laravel.db\n\npub const all = [\n\tdb.Migration{\n\t\tname: '2026_01_01_000000_create_subscribers_table'\n\t\trun:  create_subscribers_table\n\t},\n]\n")!
+	c := new(laravel.Options{
+		...db_options()
+		root: root
+	},
+		env: {
+			'DATABASE_URL': 'sqlite:first.sqlite'
+		}
+	)
+	c.command('migrate').assert_successful().assert_error_output_contains('2 migrations ran.')
+	c.command('schema:dump --prune').assert_successful().assert_error_output_contains('Database schema dumped to `database/schema/default-schema.sql`.').assert_error_output_contains('2 migrations pruned.')
+	contents := os.read_file(os.join_path(root, 'database', 'schema', 'default-schema.sql'))!
+	assert contents.contains('subscribers') && contents.contains('2026_01_02_000000_add_notes_to_subscribers')
+	assert os.ls(dir)! == ['migrations.v']
+	assert os.read_file(os.join_path(dir, 'migrations.v'))!.contains('pub const all = []db.Migration{}')
+	// make:migration adds to the emptied list
+	c.command('make:migration create_posts_table').assert_successful()
+	assert os.read_file(os.join_path(dir, 'migrations.v'))!.contains('pub const all = [\n\tdb.Migration{')
+
+	// A new database loads the dump in place of the migrations it squashes,
+	// then runs the ones made since.
+	fresh := new(laravel.Options{
+		...db_options()
+		root:       root
+		migrations: [
+			db.Migration{
+				name: '2026_02_01_000000_create_plans_table'
+				run:  fn (ctx context.Context) ! {
+					schema.create(ctx, 'plans', fn (mut table schema.Blueprint) {
+						table.id()
+					})!
+				}
+			},
+		]
+	},
+		env: {
+			'DATABASE_URL': 'sqlite:second.sqlite'
+		}
+	)
+	fresh.command('migrate').assert_successful().assert_error_output_contains('Loading schema dump `database/schema/default-schema.sql`...').assert_error_output_contains('1 migration ran.')
+	assert schema.has_columns(fresh.context(), 'subscribers', 'email', 'notes')!
+	assert schema.has_table(fresh.context(), 'plans')!
+	fresh.command('migrate:status').assert_successful().assert_output_contains('2026_02_01_000000_create_plans_table').assert_output_missing('create_subscribers_table').assert_error_output_contains('2 migrations are squashed into the schema dump.')
+	// a dump named on the command line that doesn't exist: the migrations run
+	fresh.command('migrate --schema-path=database/schema/missing.sql').assert_successful().assert_error_output_contains('No pending migrations found.')
+}
