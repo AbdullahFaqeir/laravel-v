@@ -267,7 +267,7 @@ fn test_migrate_commands() {
 	// the status is the command's result, on standard output, and reading
 	// it creates nothing in the database
 	c.command('migrate:status').assert_successful().assert_output_contains('2026_01_01_000000_create_subscribers_table').assert_output_contains('pending')
-	assert schema.tables(c.context())! == []
+	assert schema.table_names(c.context())! == []
 	// what a command did is a message, on standard error
 	c.command('migrate').assert_successful().assert_error_output_contains('Migrating `2026_01_01_000000_create_subscribers_table`...').assert_error_output_contains('2 migrations ran.').assert_output_missing('ran')
 	c.command('migrate').assert_successful().assert_error_output_contains('No pending migrations found.')
@@ -282,7 +282,7 @@ fn test_migrate_commands() {
 	c.assert_database_count('subscribers', 40)
 	c.command('migrate --database=reporting').assert_failed().assert_error_output_contains("database connection `reporting` isn't defined; add it to cfg.database.connections")
 	c.command('db:wipe').assert_successful()
-	assert schema.tables(c.context())! == []
+	assert schema.table_names(c.context())! == []
 	c.command('migrate:status').assert_successful().assert_output_contains('pending')
 }
 

@@ -1,0 +1,52 @@
+set|sqlite|schema: the set column `a` runs on MySQL and MariaDB, not sqlite: use a JSON column
+set|postgres|schema: the set column `a` runs on MySQL and MariaDB, not postgres: use a JSON column
+set_empty|sqlite|schema: the set column `a` runs on MySQL and MariaDB, not sqlite: use a JSON column
+set_empty|postgres|schema: the set column `a` runs on MySQL and MariaDB, not postgres: use a JSON column
+set_empty|mysql|schema: the set column `a` needs at least one value
+set_empty|mariadb|schema: the set column `a` needs at least one value
+enum_empty|sqlite|schema: the enum column `a` needs at least one value
+enum_empty|postgres|schema: the enum column `a` needs at least one value
+enum_empty|mysql|schema: the enum column `a` needs at least one value
+enum_empty|mariadb|schema: the enum column `a` needs at least one value
+vector|sqlite|schema: the vector column `embedding` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not sqlite
+vector|mysql|schema: the vector column `embedding` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not mysql
+vector_column_index|sqlite|schema: the vector column `embedding` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not sqlite
+vector_column_index|mysql|schema: the vector column `embedding` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not mysql
+vector_no_dimensions|sqlite|schema: the vector column `embedding` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not sqlite
+vector_no_dimensions|postgres|schema: the vector column `embedding` needs at least one dimension
+vector_no_dimensions|mysql|schema: the vector column `embedding` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not mysql
+vector_no_dimensions|mariadb|schema: the vector column `embedding` needs at least one dimension
+default_placeholder|sqlite|schema: the default of `a` can't have ? placeholders: write its values into the SQL
+default_placeholder|postgres|schema: the default of `a` can't have ? placeholders: write its values into the SQL
+default_placeholder|mysql|schema: the default of `a` can't have ? placeholders: write its values into the SQL
+default_placeholder|mariadb|schema: the default of `a` can't have ? placeholders: write its values into the SQL
+default_wrong_type|sqlite|schema: the default of `a` is a []u8: use a string, a number, a bool, or db.raw
+default_wrong_type|postgres|schema: the default of `a` is a []u8: use a string, a number, a bool, or db.raw
+default_wrong_type|mysql|schema: the default of `a` is a []u8: use a string, a number, a bool, or db.raw
+default_wrong_type|mariadb|schema: the default of `a` is a []u8: use a string, a number, a bool, or db.raw
+full_text|sqlite|schema: the full-text index on `users` can't be created: full-text indexes run on PostgreSQL, MySQL, and MariaDB, not SQLite
+full_text_bad_language|sqlite|schema: the full-text index on `users` can't be created: full-text indexes run on PostgreSQL, MySQL, and MariaDB, not SQLite
+full_text_bad_language|postgres|db: "bad-name" isn't a text search configuration's name: use letters, digits, and _
+spatial|sqlite|schema: the spatial index on `users` can't be created: spatial indexes don't run on SQLite
+index_without_columns|sqlite|schema: an index on `users` needs at least one column
+index_without_columns|postgres|schema: an index on `users` needs at least one column
+index_without_columns|mysql|schema: an index on `users` needs at least one column
+index_without_columns|mariadb|schema: an index on `users` needs at least one column
+foreign_without_table|sqlite|schema: the foreign key `users_user_id_foreign` references no table: call references or constrained
+foreign_without_table|postgres|schema: the foreign key `users_user_id_foreign` references no table: call references or constrained
+foreign_without_table|mysql|schema: the foreign key `users_user_id_foreign` references no table: call references or constrained
+foreign_without_table|mariadb|schema: the foreign key `users_user_id_foreign` references no table: call references or constrained
+fixed_on_string|sqlite|schema: fixed is for binary columns, but `token` isn't one
+fixed_on_string|postgres|schema: fixed is for binary columns, but `token` isn't one
+fixed_on_string|mysql|schema: fixed is for binary columns, but `token` isn't one
+fixed_on_string|mariadb|schema: fixed is for binary columns, but `token` isn't one
+change_in_create|sqlite|schema: the column `token` can't change in create, which makes a new table: use alter
+change_in_create|postgres|schema: the column `token` can't change in create, which makes a new table: use alter
+change_in_create|mysql|schema: the column `token` can't change in create, which makes a new table: use alter
+change_in_create|mariadb|schema: the column `token` can't change in create, which makes a new table: use alter
+add_columns|sqlite|schema: the full-text index on `users` can't be created: full-text indexes run on PostgreSQL, MySQL, and MariaDB, not SQLite
+add_search_indexes|sqlite|schema: the full-text index on `users` can't be created: full-text indexes run on PostgreSQL, MySQL, and MariaDB, not SQLite
+add_vector_index|sqlite|schema: the vector index on `users` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not sqlite
+add_vector_index|mysql|schema: the vector index on `users` can't be created: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not mysql
+change_generated|sqlite|schema: PostgreSQL can't change `double` to a generated column: drop the column and add it again
+change_generated|postgres|schema: PostgreSQL can't change `double` to a generated column: drop the column and add it again

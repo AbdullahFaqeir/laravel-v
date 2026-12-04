@@ -9,102 +9,163 @@ fn run(ctx context.Context, statements []string) ! {
 	}
 }
 
-// create creates a table. The function adds the table's columns, indexes
-// and foreign keys to the blueprint.
+// blueprint collects a table's definition for the context's connection.
+fn blueprint(ctx context.Context, table string, creating bool, define fn (mut table Blueprint)) !&Blueprint {
+	mut b := &Blueprint{
+		table:          table
+		dialect:        db.dialect_of(ctx)!
+		creating:       creating
+		time_precision: db.time_precision(ctx)!
+	}
+	define(mut b)
+	b.finish()!
+	return b
+}
+
+// create makes a table:
+//
+//	schema.create(ctx, 'posts', fn (mut table schema.Blueprint) {
+//		table.id()
+//		table.string('title')
+//		table.timestamps()
+//	})!
 pub fn create(ctx context.Context, table string, define fn (mut table Blueprint)) ! {
-	mut b := &Blueprint{
-		table: table
-	}
-	define(mut b)
-	run(ctx, b.create_sql(db.dialect_of(ctx)!)!)!
+	b := blueprint(ctx, table, true, define)!
+	run(ctx, b.create_sql()!)!
 }
 
-// alter changes a table that exists: it adds each column you define, and
-// rename_column and drop_column change the columns the table has.
+// alter changes a table: it adds the columns and indexes the function
+// defines, and runs the changes it asks for, in order. SQLite can't make
+// some changes to a table, so Laravel rebuilds the table for those, and
+// keeps its rows.
 pub fn alter(ctx context.Context, table string, define fn (mut table Blueprint)) ! {
-	mut b := &Blueprint{
-		table: table
+	b := blueprint(ctx, table, false, define)!
+	if b.dialect == .sqlite {
+		return alter_sqlite(ctx, b)
 	}
-	define(mut b)
-	run(ctx, b.alter_sql(db.dialect_of(ctx)!)!)!
+	mut statements := []string{}
+	for command in b.commands {
+		statements << b.alter_sql(command)!
+	}
+	run(ctx, statements)!
 }
 
-// rename gives a table a new name. Its indexes and foreign keys keep
-// their old names.
+// to_sql returns the statements create or alter would run on a dialect,
+// to see them, with time columns of time_precision digits. SQLite's alter
+// may rebuild the table instead.
+pub fn to_sql(dialect db.Dialect, table string, creating bool, time_precision int, define fn (mut table Blueprint)) ![]string {
+	mut b := &Blueprint{
+		table:          table
+		dialect:        dialect
+		creating:       creating
+		time_precision: time_precision
+	}
+	define(mut b)
+	b.finish()!
+	if creating {
+		return b.create_sql()
+	}
+	mut statements := []string{}
+	for command in b.commands {
+		statements << b.alter_sql(command)!
+	}
+	return statements
+}
+
 pub fn rename(ctx context.Context, from string, to string) ! {
 	d := db.dialect_of(ctx)!
+	if d in [.mysql, .mariadb] {
+		db.exec(ctx, 'rename table ${db.quote(d, from)} to ${db.quote(d, to)}')!
+		return
+	}
 	db.exec(ctx, 'alter table ${db.quote(d, from)} rename to ${db.quote(d, to)}')!
 }
 
-// drop deletes a table and its rows. It fails when the table doesn't exist.
 pub fn drop(ctx context.Context, table string) ! {
 	db.exec(ctx, 'drop table ${db.quote(db.dialect_of(ctx)!, table)}')!
 }
 
-// drop_if_exists deletes a table, or does nothing when it doesn't exist.
 pub fn drop_if_exists(ctx context.Context, table string) ! {
 	db.exec(ctx, 'drop table if exists ${db.quote(db.dialect_of(ctx)!, table)}')!
 }
 
-// tables lists the tables in the database.
-pub fn tables(ctx context.Context) ![]string {
-	return match db.dialect_of(ctx)! {
-		.sqlite {
-			db.select[string](ctx, "select name from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' order by name")!
-		}
-		.postgres {
-			db.select[string](ctx, "select table_name from information_schema.tables where table_schema = current_schema() and table_type = 'BASE TABLE' order by table_name")!
-		}
-		.mysql, .mariadb {
-			db.select[string](ctx, "select table_name from information_schema.tables where table_schema = database() and table_type = 'BASE TABLE' order by table_name")!
-		}
-	}
+fn exists(ctx context.Context, query string, args ...db.Value) !bool {
+	return db.select_one[i64](ctx, query, ...args)! > 0
 }
 
-// has_table reports whether a table exists.
 pub fn has_table(ctx context.Context, table string) !bool {
-	return db.has_table(ctx, table)
-}
-
-// columns lists a table's columns, in order.
-pub fn columns(ctx context.Context, table string) ![]string {
-	d := db.dialect_of(ctx)!
-	return match d {
-		.sqlite {
-			found := db.rows(ctx, 'pragma table_info(${db.quote(d, table)})')!
-			mut names := []string{}
-			for row in found {
-				names << (row.get('name') or { db.null }).string_or('')
-			}
-			names
-		}
+	return match db.dialect_of(ctx)! {
 		.postgres {
-			db.select[string](ctx, 'select column_name from information_schema.columns where table_schema = current_schema() and table_name = ? order by ordinal_position',
+			exists(ctx, "select count(*) from information_schema.tables where table_schema = current_schema() and table_name = ? and table_type = 'BASE TABLE'",
 				table)!
 		}
 		.mysql, .mariadb {
-			db.select[string](ctx, 'select column_name from information_schema.columns where table_schema = database() and table_name = ? order by ordinal_position',
+			exists(ctx, "select count(*) from information_schema.tables where table_schema = database() and table_name = ? and table_type = 'BASE TABLE'",
+				table)!
+		}
+		.sqlite {
+			exists(ctx, "select count(*) from sqlite_master where type = 'table' and name = ?",
 				table)!
 		}
 	}
 }
 
-// has_column reports whether a table has a column.
 pub fn has_column(ctx context.Context, table string, column string) !bool {
-	return column in columns(ctx, table)!
+	return match db.dialect_of(ctx)! {
+		.postgres {
+			exists(ctx, 'select count(*) from information_schema.columns where table_schema = current_schema() and table_name = ? and column_name = ?',
+				table, column)!
+		}
+		.mysql, .mariadb {
+			exists(ctx, 'select count(*) from information_schema.columns where table_schema = database() and table_name = ? and column_name = ?',
+				table, column)!
+		}
+		.sqlite {
+			exists(ctx, 'select count(*) from pragma_table_xinfo(?) where name = ?', table,
+				column)!
+		}
+	}
 }
 
-// drop_all_tables drops every table and view in the database, whatever
-// refers to what.
+// has_columns reports whether a table has every column named.
+pub fn has_columns(ctx context.Context, table string, names ...string) !bool {
+	existing := columns(ctx, table)!.map(it.name.to_lower())
+	for name in names {
+		if name.to_lower() !in existing {
+			return false
+		}
+	}
+	return true
+}
+
+pub fn has_view(ctx context.Context, view string) !bool {
+	found := views(ctx)!
+	return found.any(it.name.to_lower() == view.to_lower())
+}
+
+// ensure_vector_extension makes vector columns available: it creates
+// PostgreSQL's pgvector extension, which the server must have installed.
+// MariaDB has vectors built in.
+pub fn ensure_vector_extension(ctx context.Context) ! {
+	d := db.dialect_of(ctx)!
+	match d {
+		.postgres {
+			db.exec(ctx, 'create extension if not exists vector')!
+		}
+		.mariadb {}
+		else {
+			return error("schema: vectors run on PostgreSQL with pgvector and on MariaDB 11.7 or later, not ${d}")
+		}
+	}
+}
+
+// drop_all_tables drops every table and view, whatever refers to what.
 pub fn drop_all_tables(ctx context.Context) ! {
 	db.drop_all_tables(ctx)!
 }
 
 // without_foreign_key_constraints runs work in a transaction that doesn't
-// check foreign keys while it runs, for loading rows in any order or
-// changing tables that refer to each other. PostgreSQL checks them at the
-// commit and SQLite before it, so the transaction fails if it leaves a row
-// that refers to a missing one; MySQL and MariaDB don't check them again.
+// check foreign keys while it runs.
 pub fn without_foreign_key_constraints(ctx context.Context, work fn (ctx context.Context) !) ! {
 	db.without_foreign_keys(ctx, work)!
 }

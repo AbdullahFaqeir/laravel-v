@@ -32,6 +32,9 @@ pub mut:
 	// init holds statements to run on each new connection, such as a
 	// PostgreSQL search_path or a SQLite pragma.
 	init []string
+	// time_precision is how many digits of a second the connection keeps
+	// in a time, from 0 to 6.
+	time_precision int = 6
 }
 
 // Database holds the default database, read from DATABASE_URL and
@@ -52,6 +55,11 @@ pub mut:
 	// init holds statements to run on each new connection to the
 	// default database.
 	init []string
+	// time_precision is how many digits of a second the default database
+	// keeps in a time, from DB_TIME_PRECISION: 6 unless you set it. Queries
+	// truncate the times they write to it, and the schema builder's time
+	// columns keep the same digits.
+	time_precision int = 6
 }
 
 // Config is the framework's own configuration, read once at startup.
@@ -66,6 +74,14 @@ fn parse_port(s string) !int {
 	n := s.int()
 	if n.str() != s || n < 1 || n > 65535 {
 		return error("isn't a port between 1 and 65535")
+	}
+	return n
+}
+
+fn parse_time_precision(s string) !int {
+	n := s.int()
+	if n.str() != s || n < 0 || n > 6 {
+		return error("isn't a number of fractional digits from 0 to 6")
 	}
 	return n
 }
@@ -97,6 +113,7 @@ pub fn from_env(mut env Env) Config {
 			url:             env.string('DATABASE_URL', '')
 			max_connections: env.value('DB_MAX_CONNECTIONS', 10, parse_count)
 			default:         env.string('DB_CONNECTION', '')
+			time_precision:  env.value('DB_TIME_PRECISION', 6, parse_time_precision)
 		}
 	}
 }

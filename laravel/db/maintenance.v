@@ -59,7 +59,7 @@ pub fn without_foreign_keys(ctx context.Context, work fn (ctx context.Context) !
 // transaction fails if it leaves a row that refers to a missing one. A
 // transaction already under way runs work as a savepoint, with the checks
 // as they are.
-fn sqlite_without_foreign_keys(ctx context.Context, check bool, work fn (ctx context.Context) !) ! {
+pub fn sqlite_without_foreign_keys(ctx context.Context, check bool, work fn (ctx context.Context) !) ! {
 	d := from(ctx)!
 	name := connection_name(ctx, d)
 	if _ := tx_from(ctx, name) {

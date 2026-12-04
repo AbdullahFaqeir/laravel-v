@@ -17,6 +17,11 @@ pub mut:
 	// the pool doesn't hand out one that a server or a firewall has
 	// dropped. Zero means five minutes.
 	idle_timeout time.Duration
+	// time_precision is how many digits of a second the connection keeps
+	// in a time, from 0 to 6. A query truncates the times it writes to
+	// it, so the database never rounds one forward, and the schema
+	// builder gives time columns the same digits.
+	time_precision int = 6
 }
 
 // Settings describe an application's databases.
@@ -49,6 +54,7 @@ struct Pool {
 	size         int
 	init         []string
 	idle_timeout time.Duration
+	digits       int = 6
 mut:
 	mu   &sync.Mutex = sync.new_mutex()
 	idle []Idle
@@ -78,6 +84,10 @@ pub fn check(settings Settings) []string {
 	mut problems := []string{}
 	for name, conn in settings.connections {
 		label := if name == settings.default { 'DATABASE_URL' } else { 'the "${name}" connection' }
+		if conn.time_precision < 0 || conn.time_precision > 6 {
+			which := if name == settings.default { 'DB_TIME_PRECISION' } else { 'the time precision of the "${name}" connection' }
+			problems << "db: ${which} is ${conn.time_precision}, which isn't a number of fractional digits from 0 to 6"
+		}
 		if conn.url == '' {
 			continue
 		}
@@ -138,6 +148,7 @@ pub fn open(settings Settings) !&Database {
 			size:         size
 			init:         conn.init
 			idle_timeout: if conn.idle_timeout > 0 { conn.idle_timeout } else { 5 * time.minute }
+			digits:       conn.time_precision
 			slots:        chan bool{cap: size}
 		}
 	}
@@ -172,6 +183,13 @@ fn (d &Database) pool(name string) !&Pool {
 pub fn (d &Database) dialect(name string) !Dialect {
 	pool := d.pool(if name == '' { d.default } else { name })!
 	return pool.dialect
+}
+
+// time_precision returns how many digits of a second a connection keeps
+// in a time ('' for the default).
+pub fn (d &Database) time_precision(name string) !int {
+	pool := d.pool(if name == '' { d.default } else { name })!
+	return pool.digits
 }
 
 // acquire borrows a connection: an idle one that is still usable, or a new

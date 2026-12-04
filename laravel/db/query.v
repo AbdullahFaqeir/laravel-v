@@ -999,7 +999,7 @@ pub fn (q Query) union_all(other Query) Query {
 pub fn (q Query) to_sql(dialect Dialect) !(string, []Value) {
 	stmt, args := q.select_sql(dialect)!
 	final, bound := prepare(dialect, stmt, args)!
-	return final, settle(bound, fn () time.Time {
+	return final, settle(bound, 6, fn () time.Time {
 		return time.utc()
 	})!
 }
