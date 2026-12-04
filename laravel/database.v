@@ -2,11 +2,11 @@ module laravel
 
 import context
 import os
+import regex
 import time
 import laravel.config
 import laravel.console
 import laravel.db
-import laravel.schema
 
 // Seeder fills the database with starting or test data. db:seed runs every
 // seeder in your list, in order, in one transaction.
@@ -25,7 +25,7 @@ fn check_seeders(seeders []Seeder) []string {
 			continue
 		}
 		if s.name in seen {
-			problems << 'seeders: ${s.name} is listed twice'
+			problems << 'seeders: two seeders are named `${s.name}`'
 		}
 		seen[s.name] = true
 	}
@@ -40,14 +40,16 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 		connections['default'] = db.Connection{
 			url:             cfg.url
 			max_connections: cfg.max_connections
+			init:            cfg.init
 		}
 	}
+	// A connection without a URL, as when its variable isn't set on this
+	// machine, stays in the list: a query on it says what is missing.
 	for name, conn in cfg.connections {
-		if conn.url != '' {
-			connections[name] = db.Connection{
-				url:             conn.url
-				max_connections: conn.max_connections
-			}
+		connections[name] = db.Connection{
+			url:             conn.url
+			max_connections: conn.max_connections
+			init:            conn.init
 		}
 	}
 	default := if cfg.default != '' { cfg.default } else { 'default' }
@@ -65,166 +67,414 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 	}
 }
 
-// Progress collects what a command reports as it runs.
-@[heap]
-struct Progress {
-mut:
-	lines []string
+// Target is the database a command runs on: the default database, or the
+// connection that --database names.
+struct Target {
+	ctx context.Context
+	// url is where a missing database is created.
+	url string
+	// connection is the connection's name: the one --database gives, the
+	// configured default, or default.
+	connection string
 }
 
-fn (mut a Application) scoped(ctx context.Context, c &console.Console) context.Context {
-	name := c.option('database', '')
-	return if name != '' { db.connection(ctx, name) } else { ctx }
-}
-
-// confirm_production asks before a command changes a production database.
-// --force runs without asking; without a terminal the command stops.
-fn (a &Application) confirm_production(mut c console.Console) bool {
-	if a.app.config.app.env != config.production || c.has_option('force') {
-		return true
-	}
-	if c.confirm('The application is in production. Run this command?') {
-		return true
-	}
-	c.error('Command cancelled: the application is in production. Pass --force to run it without asking.')
-	return false
-}
-
-// migrate runs the pending migrations and returns what it ran.
-pub fn (a &Application) migrate(ctx context.Context) ![]string {
-	mut progress := &Progress{}
-	db.migrate(ctx, a.migrations, fn [mut progress] (name string, took time.Duration) {
-		progress.lines << '${name}  ${took}'
-	})!
-	return progress.lines
-}
-
-// seed runs the seeders, or only the one you name, in one transaction, so
-// a failure rolls back everything the run wrote.
-pub fn (a &Application) seed(ctx context.Context, only string) ![]string {
-	seeders := if only == '' { a.seeders } else { a.seeders.filter(it.name == only) }
-	if only != '' && seeders.len == 0 {
-		return error('seeders: no seeder is named "${only}"')
-	}
-	mut progress := &Progress{}
-	db.transaction(ctx, fn [seeders, mut progress] (tx context.Context) ! {
-		for seeder in seeders {
-			started := time.now()
-			seeder.run(tx) or { return error('seeders: ${seeder.name} failed: ${err.msg()}') }
-			progress.lines << '${seeder.name}  ${time.since(started)}'
+// target returns the connection called name, or the default database when
+// name is empty. A name that isn't a connection is an error, since it
+// comes from the command line.
+fn (a &Application) target(ctx context.Context, name string) !Target {
+	database := a.app.config.database
+	if name == '' {
+		if database.default != '' {
+			return Target{ctx, database.connections[database.default].url, database.default}
 		}
-	})!
-	return progress.lines
+		return Target{ctx, database.url, 'default'}
+	}
+	connection := database.connections[name] or {
+		mut names := database.connections.keys()
+		names.sort()
+		if names.len == 0 {
+			return error('database connection `${name}` isn\'t defined; add it to cfg.database.connections')
+		}
+		return error('database connection `${name}` isn\'t defined; the connections are `${names.join('`, `')}`')
+	}
+	return Target{db.connection(ctx, name), connection.url, name}
+}
+
+// confirm_in_production asks before a command changes a production
+// database, unless it was given --force.
+fn (a &Application) confirm_in_production(mut c console.Console) bool {
+	if c.has_option('force') || a.app.config.app.env != config.production {
+		return true
+	}
+	c.warn('The application is in production.')
+	if !c.confirm('Are you sure you want to run this command?', false) {
+		c.info('Command cancelled.')
+		return false
+	}
+	return true
+}
+
+// create_missing_database offers to create the target's database when its
+// server doesn't have it, as on a new machine. --force creates it without
+// asking. It returns false when the command should stop.
+fn (a &Application) create_missing_database(mut c console.Console, target Target) !bool {
+	db.exec(target.ctx, 'select 1') or {
+		if db.failure_of(err) != .missing_database {
+			// migrate reports any other failure when it connects.
+			return true
+		}
+		name := db.database_name(target.url)
+		if !c.has_option('force') {
+			if !c.interactive() {
+				return error('database `${name}` doesn\'t exist on connection `${target.connection}`; use `--force` to create it')
+			}
+			c.warn('Database `${name}` doesn\'t exist on connection `${target.connection}`.')
+			if !c.confirm('Would you like to create it?', true) {
+				c.info('Command cancelled.')
+				return false
+			}
+		}
+		db.create_database(target.url, a.drivers)!
+		c.success('Database `${name}` created.')
+		return true
+	}
+	return true
+}
+
+// migrate runs the pending migrations on the context's database and
+// returns how many it ran.
+pub fn (a &Application) migrate(ctx context.Context) !int {
+	return db.Migrator{
+		migrations: a.migrations
+	}.migrate(ctx)
+}
+
+// SeedRun is one run of the seeders, which runs each seeder at most once.
+@[heap]
+struct SeedRun {
+mut:
+	app  &Application = unsafe { nil }
+	done fn (name string, took time.Duration, failed ?IError) = unsafe { nil }
+	ran  map[string]bool
+}
+
+const seed_run_key = 'laravel.seed_run'
+
+fn (mut s SeedRun) call(ctx context.Context, seeder Seeder) ! {
+	if s.ran[seeder.name] {
+		return
+	}
+	s.ran[seeder.name] = true
+	started := time.now()
+	seeder.run(ctx) or {
+		if s.done != unsafe { nil } {
+			s.done(seeder.name, time.since(started), err)
+		}
+		return err
+	}
+	if s.done != unsafe { nil } {
+		s.done(seeder.name, time.since(started), none)
+	}
+}
+
+fn (a &Application) seeding(ctx context.Context, done fn (name string, took time.Duration, failed ?IError)) (context.Context, &SeedRun) {
+	current := &SeedRun{
+		app:  unsafe { a }
+		done: done
+	}
+	return context.with_value(ctx, seed_run_key, context.Any(current)), current
+}
+
+// seeder returns the seeder with a name, or an error that lists the
+// seeders there are.
+fn (a &Application) seeder(name string) ![]Seeder {
+	for seeder in a.seeders {
+		if seeder.name == name {
+			return [seeder]
+		}
+	}
+	if a.seeders.len == 0 {
+		return error('seeder `${name}` isn\'t defined; add it to the seeders in your options')
+	}
+	return error('seeder `${name}` isn\'t defined; the seeders are `${a.seeders.map(it.name).join('`, `')}`')
+}
+
+// seed runs the seeders you name, or every seeder when you name none, on
+// the context's database. A seeder that another has already called in
+// this run doesn't run again.
+pub fn (a &Application) seed(ctx context.Context, names ...string) ! {
+	mut seeders := a.seeders.clone()
+	if names.len > 0 {
+		seeders = []Seeder{}
+		for name in names {
+			seeders << a.seeder(name)!
+		}
+	}
+	seeding, mut current := a.seeding(ctx, unsafe { nil })
+	for seeder in seeders {
+		current.call(seeding, seeder) or { return error('seeding `${seeder.name}`: ${err.msg()}') }
+	}
+}
+
+// call_seeder runs another seeder from inside a seeder, with the context
+// the seeder received. A seeder runs at most once in a run, so several
+// seeders may call the one they all depend on.
+pub fn call_seeder(ctx context.Context, name string) ! {
+	mut current := seed_run_from(ctx) or {
+		return error("laravel.call_seeder needs a seeding run's context: call it from a seeder, with the context that its run function received")
+	}
+	found := current.app.seeder(name)!
+	current.call(ctx, found[0])!
+}
+
+fn seed_run_from(ctx context.Context) ?&SeedRun {
+	v := ctx.value(seed_run_key) or { return none }
+	if v is &SeedRun {
+		return v
+	}
+	return none
+}
+
+// SeedReport collects what a seeding run printed about failures.
+@[heap]
+struct SeedReport {
+mut:
+	console  &console.Console = unsafe { nil }
+	reported bool
+}
+
+// run_seeders runs seeders in one transaction, so a failure rolls back
+// everything the run wrote, and prints each as it finishes.
+fn (a &Application) run_seeders(ctx context.Context, mut c console.Console, seeders []Seeder) int {
+	if seeders.len == 0 {
+		c.info('No seeders found.')
+		return 0
+	}
+	mut report := &SeedReport{
+		console: unsafe { c }
+	}
+	seeding, mut current := a.seeding(ctx, fn [mut report] (name string, took time.Duration, failed ?IError) {
+		if problem := failed {
+			if !report.reported {
+				report.reported = true
+				report.console.error('${name} failed  ${took}\n${problem.msg()}')
+			} else {
+				report.console.error('${name} failed  ${took}')
+			}
+		} else {
+			report.console.success('${name}  ${took}')
+		}
+	})
+	db.transaction(seeding, fn [seeders, mut current] (tx context.Context) ! {
+		for seeder in seeders {
+			current.call(tx, seeder)!
+		}
+	}) or {
+		if !report.reported {
+			c.error(err.msg())
+		}
+		return 1
+	}
+	c.success('Database seeded.')
+	return 0
+}
+
+fn plural(count int, word string) string {
+	return if count == 1 { word } else { word + 's' }
 }
 
 fn (mut a Application) database_command(name string, base context.Context, mut c console.Console) int {
-	ctx := a.scoped(base, c)
+	return a.database_command_run(name, base, mut c) or {
+		c.error(err.msg())
+		return 1
+	}
+}
+
+// MigrationProgress prints each migration as it starts.
+@[heap]
+struct MigrationProgress {
+mut:
+	console &console.Console = unsafe { nil }
+}
+
+fn (mut a Application) database_command_run(name string, base context.Context, mut c console.Console) !int {
+	if name == 'make:migration' {
+		if c.args.len == 0 {
+			return error('argument `NAME` is required: make:migration create_posts_table')
+		}
+		if c.has_option('create') && c.has_option('table') {
+			return error("argument `--create` can't be used with `--table`")
+		}
+		path := make_migration(a.app.root, c.args[0], c.option('create', ''), c.option('table',
+			''), time.utc())!
+		c.success('Migration created at `${path}`.')
+		return 0
+	}
+	target := a.target(base, c.option('database', ''))!
 	match name {
 		'migrate', 'migrate:fresh' {
-			if !a.confirm_production(mut c) {
+			mut seed := c.has_option('seed')
+			mut seeders := a.seeders.clone()
+			if c.has_option('seeder') {
+				// Check the name before migrating, so a typo doesn't leave
+				// the database migrated but unseeded.
+				seeders = a.seeder(c.option('seeder', ''))!
+				seed = true
+			}
+			if !a.confirm_in_production(mut c) {
 				return 1
 			}
-			if name == 'migrate:fresh' {
-				schema.drop_all_tables(ctx) or {
-					c.error(err.msg())
-					return 1
+			if !a.create_missing_database(mut c, target)! {
+				return 1
+			}
+			mut progress := &MigrationProgress{
+				console: unsafe { c }
+			}
+			migrator := db.Migrator{
+				migrations: a.migrations
+				starting:   fn [mut progress] (migration string) {
+					progress.console.step('Migrating `${migration}`...')
 				}
-				c.line('  Dropped all tables.')
 			}
-			ran := a.migrate(ctx) or {
-				c.error(err.msg())
-				return 1
+			mut ran := 0
+			if name == 'migrate:fresh' {
+				c.step('Dropping all tables...')
+				ran = migrator.fresh(target.ctx)!
+			} else {
+				ran = migrator.migrate(target.ctx)!
 			}
-			for line in ran {
-				c.line('  ${line}')
+			if ran == 0 {
+				c.info('No pending migrations found.')
+			} else {
+				c.success('${ran} ${plural(ran, 'migration')} ran.')
 			}
-			c.info(if ran.len == 0 { 'Nothing to migrate.' } else { 'Ran ${ran.len} ${if ran.len == 1 {
-					'migration'
-				} else {
-					'migrations'
-				}}.' })
-			if c.has_option('seed') || c.has_option('seeder') {
-				return a.seed_command(ctx, c.option('seeder', ''), mut c)
+			if seed {
+				return a.run_seeders(target.ctx, mut c, seeders)
 			}
 		}
 		'migrate:status' {
-			states := db.migration_states(ctx, a.migrations) or {
-				c.error(err.msg())
-				return 1
-			}
-			c.table(['Migration', 'Batch', 'Status'], states.map([it.name, if it.batch > 0 {
-				it.batch.str()
-			} else {
-				''
-			}, it.status]))
+			a.migration_status(mut c, target)!
 		}
 		'db:seed' {
-			if !a.confirm_production(mut c) {
+			mut seeders := a.seeders.clone()
+			if c.args.len > 0 {
+				seeders = a.seeder(c.args[0])!
+			}
+			if !a.confirm_in_production(mut c) {
 				return 1
 			}
-			return a.seed_command(ctx, if c.args.len > 0 { c.args[0] } else { '' }, mut c)
+			return a.run_seeders(target.ctx, mut c, seeders)
 		}
 		'db:wipe' {
-			if !a.confirm_production(mut c) {
+			if !a.confirm_in_production(mut c) {
 				return 1
 			}
-			schema.drop_all_tables(ctx) or {
-				c.error(err.msg())
-				return 1
-			}
-			c.info('Dropped all tables.')
-		}
-		'make:migration' {
-			if c.args.len == 0 {
-				c.error('Give the migration a name: make:migration create_posts_table')
-				return 1
-			}
-			path := make_migration(a.app.root, c.args[0], c.option('create', ''), c.option('table',
-				''), time.utc()) or {
-				c.error(err.msg())
-				return 1
-			}
-			c.info('Migration [${path}] created.')
+			db.drop_all_tables(target.ctx)!
+			c.success('Dropped all tables.')
 		}
 		else {}
 	}
 	return 0
 }
 
-fn (mut a Application) seed_command(ctx context.Context, only string, mut c console.Console) int {
-	ran := a.seed(ctx, only) or {
-		c.error(err.msg())
-		return 1
+// migration_status lists each migration and whether it has run, then
+// warns about migration files that the application doesn't list.
+fn (a &Application) migration_status(mut c console.Console, target Target) ! {
+	statuses := db.Migrator{
+		migrations: a.migrations
+	}.status(target.ctx) or {
+		if db.failure_of(err) == .missing_database {
+			return error('database `${db.database_name(target.url)}` doesn\'t exist on connection `${target.connection}`; run `migrate` to create it')
+		}
+		return err
 	}
-	for line in ran {
-		c.line('  ${line}')
+	mut latest := ''
+	for status in statuses {
+		if status.batch > 0 && status.name > latest {
+			latest = status.name
+		}
 	}
-	c.info('Database seeded.')
-	return 0
+	mut rows := [][]string{}
+	for status in statuses {
+		label := if status.batch > 0 && !status.registered {
+			'ran, not registered'
+		} else if status.batch > 0 {
+			'ran'
+		} else if status.name < latest {
+			'pending, out of order'
+		} else {
+			'pending'
+		}
+		rows << [status.name, if status.batch > 0 { status.batch.str() } else { '' }, label]
+	}
+	if rows.len > 0 {
+		c.table(['Migration', 'Batch', 'Status'], rows)
+	} else {
+		c.info('No migrations found.')
+	}
+	for name in a.unlisted_migrations() {
+		c.warn("The migration in `database/migrations/${name}.v` isn't in `all`, so `migrate` doesn't run it.")
+	}
+}
+
+// migration_file matches the name of a file that make:migration writes.
+fn is_migration_file(name string) bool {
+	mut re := regex.regex_opt(r'^\d{4}_\d{2}_\d{2}_\d{6}_\w+\.v$') or { return false }
+	return re.matches_string(name) && !name.ends_with('_test.v')
+}
+
+// unlisted_migrations returns the migrations in the application's
+// migrations directory that it doesn't list. A server that has only the
+// binary has no directory, and so none.
+fn (a &Application) unlisted_migrations() []string {
+	mut entries := os.ls(os.join_path(a.app.root, 'database', 'migrations')) or { return []string{} }
+	entries.sort()
+	mut unlisted := []string{}
+	for entry in entries {
+		name := entry.trim_string_right('.v')
+		if is_migration_file(entry) && !a.migrations.any(it.name == name) {
+			unlisted << name
+		}
+	}
+	return unlisted
 }
 
 // guess_table reads the table a migration's name is about: create_posts_table
 // creates posts, and add_slug_to_posts_table changes posts.
 fn guess_table(name string) (string, bool) {
 	trimmed := name.trim_string_right('_table')
-	if trimmed.starts_with('create_') {
+	if trimmed.starts_with('create_') && trimmed.len > 7 {
 		return trimmed[7..], true
 	}
 	for word in ['_to_', '_from_', '_in_'] {
 		if at := trimmed.last_index(word) {
-			return trimmed[at + word.len..], false
+			if at > 0 && at + word.len < trimmed.len {
+				return trimmed[at + word.len..], false
+			}
 		}
 	}
 	return '', false
 }
 
+// Words that can't name a V function, and so can't name a migration.
+const reserved_words = ['as', 'asm', 'assert', 'atomic', 'break', 'const', 'continue', 'defer',
+	'else', 'enum', 'false', 'fn', 'for', 'go', 'goto', 'if', 'implements', 'import', 'in',
+	'interface', 'is', 'isreftype', 'lock', 'match', 'module', 'mut', 'none', 'or', 'pub', 'return',
+	'rlock', 'select', 'shared', 'sizeof', 'spawn', 'static', 'struct', 'true', 'type', 'typeof',
+	'union', 'unsafe', 'volatile', 'main', 'init']
+
 // make_migration writes a new migration file in database/migrations, whose
 // name starts with the time so migrations run in the order you make them,
-// and adds it to the `all` list in migrations.v.
+// and adds it to the `all` list in migrations.v. It returns the file's
+// path from the application's directory.
 fn make_migration(root string, given string, create string, change string, now time.Time) !string {
 	name := given.to_lower().replace(' ', '_').replace('-', '_')
-	if name == '' || !name.bytes().all(it.is_letter() || it.is_digit() || it == `_`) || name[0].is_digit() {
-		return error('A migration\'s name has letters, digits and underscores, and starts with a letter: create_posts_table')
+	if name == '' || !name.bytes().all(it.is_letter() || it.is_digit() || it == `_`)
+		|| !name[0].is_letter() || name in reserved_words {
+		return error('migration name `${given}` needs to start with a letter and have only letters, digits, and underscores')
+	}
+	if name.ends_with('_test') {
+		return error("migration name `${name}` can't end in `_test`, since V builds a file whose name ends in `_test.v` only for tests")
 	}
 	mut table, mut creating := guess_table(name)
 	if create != '' {
@@ -235,10 +485,11 @@ fn make_migration(root string, given string, create string, change string, now t
 		creating = false
 	}
 	dir := os.join_path(root, 'database', 'migrations')
-	os.mkdir_all(dir)!
 	existing := os.ls(dir) or { []string{} }
-	if existing.any(it.ends_with('_${name}.v')) {
-		return error('A migration named ${name} already exists.')
+	for file in existing {
+		if file.ends_with('_${name}.v') {
+			return error('a migration named `${name}` already exists in `database/migrations/${file}`')
+		}
 	}
 	// Two migrations made in the same second would share a prefix and run
 	// in alphabetical order, so each new one takes a later second.
@@ -248,31 +499,36 @@ fn make_migration(root string, given string, create string, change string, now t
 		at = at.add_seconds(1)
 		stamp = at.custom_format('YYYY_MM_DD_HHmmss')
 	}
-	file := os.join_path(dir, '${stamp}_${name}.v')
+	migration := '${stamp}_${name}'
 	body := if table == '' {
 		'\t// Change your schema here with the schema builder or db.exec.\n\t_ := ctx\n'
 	} else if creating {
 		"\tschema.create(ctx, '${table}', fn (mut table schema.Blueprint) {\n\t\ttable.id()\n\t\ttable.timestamps()\n\t})!\n"
 	} else {
-		"\tschema.alter(ctx, '${table}', fn (mut table schema.Blueprint) {\n\t\t// table.string('name')\n\t})!\n"
+		"\tschema.alter(ctx, '${table}', fn (mut table schema.Blueprint) {\n\t})!\n"
 	}
 	imports := if table == '' { 'import context\n' } else { 'import context\nimport laravel.schema\n' }
-	os.write_file(file, 'module migrations\n\n${imports}\nfn ${name}(ctx context.Context) ! {\n${body}}\n')!
+	source := 'module migrations\n\n${imports}\nfn ${name}(ctx context.Context) ! {\n${body}}\n'
 
+	// The list is worked out before anything is written, so a list that
+	// can't be changed leaves no migration file behind.
 	list := os.join_path(dir, 'migrations.v')
-	entry := "\tdb.Migration{\n\t\tname: '${stamp}_${name}'\n\t\trun:  ${name}\n\t},\n"
-	if !os.exists(list) {
-		os.write_file(list, 'module migrations\n\nimport laravel.db\n\n// all lists the migrations, which is how the application finds them.\npub const all = [\n${entry}]\n')!
-		return file
+	entry := "\tdb.Migration{\n\t\tname: '${migration}'\n\t\trun:  ${name}\n\t},\n"
+	mut listed := "// Module migrations holds the application's database migrations.\n// make:migration writes each one and adds it to all.\nmodule migrations\n\nimport laravel.db\n\n// all are the application's migrations, which migrate runs in name order.\npub const all = [\n${entry}]\n"
+	if os.exists(list) {
+		content := os.read_file(list)!
+		start := content.index('pub const all = [') or {
+			return error('`database/migrations/migrations.v` has no `all` list to add to')
+		}
+		close := content.index_after_('\n]', start)
+		if close < 0 {
+			// An empty list is written on one line: pub const all = []db.Migration{}
+			return error('`database/migrations/migrations.v` has an `all` list without a closing bracket on a line of its own; write it as `pub const all = [` and `]` on separate lines')
+		}
+		listed = content[..close + 1] + entry + content[close + 1..]
 	}
-	content := os.read_file(list)!
-	start := content.index('pub const all = [') or {
-		return error('${list} has no `pub const all = [` list; add ${stamp}_${name} to your migrations yourself')
-	}
-	close := content.index_after_('\n]', start)
-	if close < 0 {
-		return error('${list}: the `all` list has no closing bracket on a line of its own')
-	}
-	os.write_file(list, content[..close + 1] + entry + content[close + 1..])!
-	return file
+	os.mkdir_all(dir)!
+	os.write_file(os.join_path(dir, '${migration}.v'), source)!
+	os.write_file(list, listed)!
+	return 'database/migrations/${migration}.v'
 }

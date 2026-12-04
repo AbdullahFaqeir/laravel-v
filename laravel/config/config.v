@@ -29,6 +29,9 @@ pub struct Connection {
 pub mut:
 	url             string
 	max_connections int = 10
+	// init holds statements to run on each new connection, such as a
+	// PostgreSQL search_path or a SQLite pragma.
+	init []string
 }
 
 // Database holds the default database, read from DATABASE_URL and
@@ -46,6 +49,9 @@ pub mut:
 	// from DB_CONNECTION, in place of the one DATABASE_URL describes.
 	default     string
 	connections map[string]Connection
+	// init holds statements to run on each new connection to the
+	// default database.
+	init []string
 }
 
 // Config is the framework's own configuration, read once at startup.

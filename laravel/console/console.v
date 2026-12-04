@@ -56,6 +56,7 @@ pub fn (c &Console) has_option(name string) bool {
 	return name in c.options
 }
 
+// line prints a line of a command's result to standard output.
 pub fn (mut c Console) line(s string) {
 	if c.capture {
 		c.out.writeln(s)
@@ -64,26 +65,70 @@ pub fn (mut c Console) line(s string) {
 	}
 }
 
-pub fn (mut c Console) info(s string) {
-	c.line(if !c.capture && term.can_show_color_on_stdout() { term.green(s) } else { s })
-}
-
-pub fn (mut c Console) error(s string) {
+// message prints what a command has to say about its work to standard
+// error, so a command's result on standard output can go to a file or
+// another program by itself. On a terminal, a marker comes first.
+fn (mut c Console) message(marker string, paint fn (string) string, s string) {
 	if c.capture {
 		c.err.writeln(s)
-	} else {
-		eprintln(if term.can_show_color_on_stderr() { term.red(s) } else { s })
+		return
 	}
+	if os.is_atty(2) > 0 && os.getenv('TERM') != 'dumb' {
+		mark := if term.can_show_color_on_stderr() { paint(marker) } else { marker }
+		eprintln('${mark} ${s.replace('\n', '\n  ')}')
+	} else {
+		eprintln(s)
+	}
+}
+
+// info prints something worth knowing.
+pub fn (mut c Console) info(s string) {
+	c.message('●', term.blue, s)
+}
+
+// success prints that something worked.
+pub fn (mut c Console) success(s string) {
+	c.message('◆', term.green, s)
+}
+
+// step prints a step the command is on.
+pub fn (mut c Console) step(s string) {
+	c.message('◇', term.green, s)
+}
+
+// warn prints something that may need attention.
+pub fn (mut c Console) warn(s string) {
+	c.message('▲', term.yellow, s)
+}
+
+// error prints that something failed.
+pub fn (mut c Console) error(s string) {
+	c.message('■', term.red, s)
+}
+
+// interactive reports whether someone can answer a question: the command
+// runs on a terminal, and isn't under test.
+pub fn (c &Console) interactive() bool {
+	return !c.capture && os.is_atty(0) > 0 && os.getenv('TERM') != 'dumb'
 }
 
 // confirm asks a yes-or-no question and returns the answer. Without a
-// terminal to answer it, such as in a deploy script, the answer is no.
-pub fn (mut c Console) confirm(question string) bool {
-	if c.capture || os.is_atty(0) <= 0 {
-		return false
+// terminal to answer on, such as in a deploy script, or with an empty
+// answer, it returns the fallback.
+pub fn (mut c Console) confirm(question string, fallback bool) bool {
+	if !c.interactive() {
+		return fallback
 	}
-	answer := os.input('${question} (yes/no) [no]: ').trim_space().to_lower()
-	return answer in ['y', 'yes']
+	for {
+		answer := os.input('${question} ${if fallback { '[Y/n]' } else { '[y/N]' }} ').trim_space().to_lower()
+		match answer {
+			'' { return fallback }
+			'y', 'yes' { return true }
+			'n', 'no' { return false }
+			else { eprintln('Answer yes or no.') }
+		}
+	}
+	return fallback
 }
 
 // table prints rows in aligned columns.
@@ -113,11 +158,14 @@ pub fn (mut c Console) table(headers []string, rows [][]string) {
 	}
 }
 
-// output returns what a captured console printed.
+// output returns what a captured console printed to standard output:
+// its lines and tables.
 pub fn (mut c Console) output() string {
 	return c.out.str()
 }
 
+// error_output returns what a captured console printed to standard
+// error: its messages.
 pub fn (mut c Console) error_output() string {
 	return c.err.str()
 }

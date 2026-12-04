@@ -1,8 +1,16 @@
-#!/usr/bin/env sh
-# Runs every test suite: framework, starter app and Phase 0 spikes.
-# Warnings are errors (-W), so a misspelled attribute name fails the build.
+#!/bin/sh
+# Runs every test: the framework's, the starter application's, the
+# database suites, and the Phase 0 spikes.
+#
+# The database suites run on SQLite always, and on each server whose URL
+# is set (any database of a server whose user may create databases):
+#
+#   LARAVEL_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/laravel
+#   LARAVEL_TEST_MYSQL_URL=mysql://root@127.0.0.1:3306/laravel
+#   LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel
 set -e
 cd "$(dirname "$0")"
 (cd laravel && v -W test .)
 (cd starter && v -W test tests)
+(cd dbtests && v -W test .)
 ./spikes/run.sh

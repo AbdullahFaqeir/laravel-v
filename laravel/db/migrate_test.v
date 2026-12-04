@@ -1,7 +1,6 @@
 module main
 
 import context
-import time
 import laravel.db
 import laravel.db.sqlite
 
@@ -36,10 +35,14 @@ fn add_slug(ctx context.Context) ! {
 	db.exec(ctx, 'alter table posts add column slug text')!
 }
 
-fn none_reported(_ string, _ time.Duration) {}
+fn names(statuses []db.MigrationStatus) []string {
+	return statuses.map('${it.name}:${it.batch}:${if it.registered { 'listed' } else { 'not listed' }}')
+}
 
-fn names(states []db.MigrationState) []string {
-	return states.map('${it.name}:${it.batch}:${it.status}')
+@[heap]
+struct Started {
+mut:
+	names []string
 }
 
 fn test_migrate_runs_pending_migrations_once_in_name_order() {
@@ -54,8 +57,22 @@ fn test_migrate_runs_pending_migrations_once_in_name_order() {
 			run:  create_users
 		},
 	]
-	assert db.migrate(ctx, first, none_reported)! == 2
-	assert db.migrate(ctx, first, none_reported)! == 0
+	// status reads the database, and creates nothing in it
+	assert names(db.Migrator{ migrations: first }.status(ctx)!) == [
+		'2026_01_01_000000_create_users:0:listed',
+		'2026_01_02_000000_create_posts:0:listed',
+	]
+	assert !db.has_table(ctx, 'migrations')!
+	mut started := &Started{}
+	migrator := db.Migrator{
+		migrations: first
+		starting:   fn [mut started] (name string) {
+			started.names << name
+		}
+	}
+	assert migrator.migrate(ctx)! == 2
+	assert migrator.migrate(ctx)! == 0
+	assert started.names == ['2026_01_01_000000_create_users', '2026_01_02_000000_create_posts']
 	assert db.select[string](ctx, 'select migration from migrations order by id')! == [
 		'2026_01_01_000000_create_users',
 		'2026_01_02_000000_create_posts',
@@ -70,20 +87,87 @@ fn test_migrate_runs_pending_migrations_once_in_name_order() {
 		name: '2025_12_31_000000_older_branch'
 		run:  fn (ctx context.Context) ! {}
 	}
-	assert names(db.migration_states(ctx, second)!) == [
-		'2025_12_31_000000_older_branch:0:pending, out of order',
-		'2026_01_01_000000_create_users:1:ran',
-		'2026_01_02_000000_create_posts:1:ran',
-		'2026_01_03_000000_add_slug:0:pending',
+	assert names(db.Migrator{ migrations: second }.status(ctx)!) == [
+		'2025_12_31_000000_older_branch:0:listed',
+		'2026_01_01_000000_create_users:1:listed',
+		'2026_01_02_000000_create_posts:1:listed',
+		'2026_01_03_000000_add_slug:0:listed',
 	]
-	assert db.migrate(ctx, second, none_reported)! == 2
+	assert db.Migrator{ migrations: second }.migrate(ctx)! == 2
 	// a migration the list no longer holds is reported, not hidden
-	assert names(db.migration_states(ctx, first)!) == [
-		'2025_12_31_000000_older_branch:2:ran, not registered',
-		'2026_01_01_000000_create_users:1:ran',
-		'2026_01_02_000000_create_posts:1:ran',
-		'2026_01_03_000000_add_slug:2:ran, not registered',
+	assert names(db.Migrator{ migrations: first }.status(ctx)!) == [
+		'2025_12_31_000000_older_branch:2:not listed',
+		'2026_01_01_000000_create_users:1:listed',
+		'2026_01_02_000000_create_posts:1:listed',
+		'2026_01_03_000000_add_slug:2:not listed',
 	]
+	// fresh drops everything and runs every migration again, in one batch
+	assert db.Migrator{ migrations: second }.fresh(ctx)! == 4
+	assert db.select[int](ctx, 'select distinct batch from migrations')! == [1]
+}
+
+fn create_parents_and_children(ctx context.Context) ! {
+	db.exec(ctx, 'create table parents (id integer primary key)')!
+	db.exec(ctx, 'create table children (id integer primary key, parent_id integer not null references parents (id))')!
+	db.exec(ctx, 'insert into parents (id) values (1)')!
+	db.exec(ctx, 'insert into children (id, parent_id) values (1, 1)')!
+}
+
+fn test_sqlite_migrations_check_foreign_keys_once_before_the_commit() {
+	ctx := memory()
+	// A migration may drop and remake a table that others refer to...
+	remake := fn (ctx context.Context) ! {
+		db.exec(ctx, 'drop table parents')!
+		db.exec(ctx, 'create table parents (id integer primary key, name text)')!
+		db.exec(ctx, 'insert into parents (id) values (1)')!
+	}
+	assert db.Migrator{
+		migrations: [db.Migration{
+			name: '1_create'
+			run:  create_parents_and_children
+		}, db.Migration{
+			name: '2_remake'
+			run:  remake
+		}]
+	}.migrate(ctx)! == 2
+	assert db.select[i64](ctx, 'select count(*) from children')! == [i64(1)]
+	// ...but not leave rows that refer to rows that are gone.
+	orphan := fn (ctx context.Context) ! {
+		db.exec(ctx, 'delete from parents')!
+	}
+	db.Migrator{
+		migrations: [db.Migration{
+			name: '3_orphan'
+			run:  orphan
+		}]
+	}.migrate(ctx) or {
+		assert err.msg() == 'migration `3_orphan` failed: db: the change leaves rows in `children` that refer to rows missing from `parents`'
+		assert db.select[i64](ctx, 'select count(*) from parents')! == [i64(1)]
+		// the connection checks foreign keys again
+		db.exec(ctx, 'insert into children (id, parent_id) values (2, 99)') or {
+			assert db.failure_of(err) == .foreign_key_violation
+			return
+		}
+		assert false, 'foreign keys were left off'
+		return
+	}
+	assert false
+}
+
+fn test_migrations_refuse_to_run_inside_a_transaction() {
+	ctx := memory()
+	db.transaction(ctx, fn (tx context.Context) ! {
+		db.Migrator{
+			migrations: [db.Migration{
+				name: '1_create_users'
+				run:  create_users
+			}]
+		}.migrate(tx) or {
+			assert err.msg() == 'db: migrations need a connection pool, but this context is in a transaction'
+			return
+		}
+		assert false
+	})!
 }
 
 fn test_a_failed_migration_rolls_back_and_stops_the_run() {
@@ -102,8 +186,8 @@ fn test_a_failed_migration_rolls_back_and_stops_the_run() {
 			run:  create_posts
 		},
 	]
-	db.migrate(ctx, all, none_reported) or {
-		assert err.msg().starts_with('migrations: 2_broken failed: db: no such table: no_such_table')
+	db.Migrator{ migrations: all }.migrate(ctx) or {
+		assert err.msg().starts_with('migration `2_broken` failed: db: no such table: no_such_table')
 		// the first stays applied, the broken one left nothing, the third never ran
 		assert db.select[string](ctx, "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name")! == [
 			'migrations',
@@ -128,5 +212,5 @@ fn test_mistakes_in_the_list() {
 		db.Migration{
 			name: 'b'
 		},
-	]) == ['migrations: a is listed twice', 'migrations: b has no run function']
+	]) == ['db: two migrations are named `a`', 'db: the migration `b` has no run function']
 }

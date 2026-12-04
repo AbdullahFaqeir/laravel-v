@@ -79,6 +79,7 @@ pub mut:
 	commands   []console.Command
 	migrations []db.Migration
 	seeders    []Seeder
+	drivers    []db.Driver
 mut:
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
@@ -198,11 +199,25 @@ pub fn new(opts Options) !&Application {
 		commands: opts.commands
 		migrations: opts.migrations
 		seeders:  opts.seeders
+		drivers:  opts.drivers
 		handler:  web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)
 		dotenv:   env.dotenv()
 	}
+}
+
+// use_context makes ctx the context that every request and command of
+// the application starts from. It is for test harnesses, which put the
+// application inside a database transaction.
+pub fn (mut a Application) use_context(ctx context.Context) {
+	a.base = ctx
+}
+
+// close closes the application's idle database connections.
+pub fn (mut a Application) close() {
+	mut database := db.from(a.base) or { return }
+	database.close()
 }
 
 // context returns a context carrying the application, for code outside a

@@ -7,10 +7,11 @@ import strings
 // a connection borrowed from the pool for one statement.
 struct Session {
 	dialect Dialect
-	in_tx   bool
 mut:
-	conn Conn
-	pool &Pool = unsafe { nil }
+	conn   Conn
+	pool   &Pool        = unsafe { nil }
+	tx     &Transaction = unsafe { nil }
+	broken bool
 }
 
 fn open_session(ctx context.Context) !Session {
@@ -21,10 +22,10 @@ fn open_session(ctx context.Context) !Session {
 			return error(transaction_ended)
 		}
 		return Session{
-			dialect: tx.pool.dialect
-			in_tx:   true
-			conn:    tx.conn
-			pool:    tx.pool
+			dialect: tx.core.pool.dialect
+			conn:    tx.core.conn
+			pool:    tx.core.pool
+			tx:      tx
 		}
 	}
 	mut pool := d.pool(name)!
@@ -36,8 +37,75 @@ fn open_session(ctx context.Context) !Session {
 	}
 }
 
+// begin_statement makes the session ready to run one statement. In a
+// transaction, statements take turns on its connection.
+fn (mut s Session) begin_statement() {
+	if s.tx == unsafe { nil } {
+		return
+	}
+	s.tx.core.mu.lock()
+	if s.tx.core.guarded && s.tx.depth == 1 {
+		s.tx.core.guard()
+	}
+}
+
+fn (mut s Session) end_statement() {
+	if s.tx != unsafe { nil } {
+		s.tx.core.mu.unlock()
+	}
+}
+
+// failed remembers a connection that broke, so the pool doesn't keep it.
+fn (mut s Session) failed(err IError) {
+	if err is DriverError {
+		if err.failure == .lost_connection {
+			s.broken = true
+			if s.tx != unsafe { nil } {
+				s.tx.core.broken = true
+			}
+		}
+	}
+}
+
+fn (mut s Session) query(stmt string, args []Value) ![]Row {
+	s.begin_statement()
+	found := s.conn.query(stmt, args) or {
+		s.failed(err)
+		s.end_statement()
+		return wrap(err, stmt)
+	}
+	s.end_statement()
+	return found
+}
+
+fn (mut s Session) exec(stmt string, args []Value) !Result {
+	s.begin_statement()
+	result := s.conn.exec(stmt, args) or {
+		s.failed(err)
+		s.end_statement()
+		return wrap(err, stmt)
+	}
+	s.end_statement()
+	return result
+}
+
+fn (mut s Session) script(stmt string) ! {
+	s.begin_statement()
+	s.conn.script(stmt) or {
+		s.failed(err)
+		s.end_statement()
+		return wrap(err, stmt)
+	}
+	s.end_statement()
+}
+
 fn (mut s Session) close() {
-	if !s.in_tx {
+	if s.tx != unsafe { nil } {
+		return
+	}
+	if s.broken {
+		s.pool.discard(mut s.conn)
+	} else {
 		s.pool.release(s.conn)
 	}
 }
@@ -62,17 +130,17 @@ pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
 	mut out := strings.new_builder(stmt.len + 16)
 	mut bound := []Value{cap: args.len}
 	mut next := 0
-	mut quote := u8(0)
+	mut quoted := u8(0)
 	mut i := 0
 	for i < stmt.len {
 		c := stmt[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
+		if quoted != 0 {
+			if c == quoted {
+				quoted = 0
 			}
 			out.write_u8(c)
 		} else if c == `'` || c == `"` || c == `\`` {
-			quote = c
+			quoted = c
 			out.write_u8(c)
 		} else if c == `?` && i + 1 < stmt.len && stmt[i + 1] == `?` {
 			out.write_u8(`?`)
@@ -122,7 +190,7 @@ fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
 		s.close()
 	}
 	final, bound := prepare(s.dialect, stmt, args)!
-	return s.conn.query(final, bound) or { return wrap(err, final) }
+	return s.query(final, bound)
 }
 
 fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
@@ -131,7 +199,7 @@ fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
 		s.close()
 	}
 	final, bound := prepare(s.dialect, stmt, args)!
-	return s.conn.exec(final, bound) or { return wrap(err, final) }
+	return s.exec(final, bound)
 }
 
 // rows runs a query and returns its rows as they came, without mapping
@@ -176,5 +244,5 @@ pub fn unprepared(ctx context.Context, stmt string) ! {
 	defer {
 		s.close()
 	}
-	s.conn.script(stmt) or { return wrap(err, stmt) }
+	s.script(stmt)!
 }

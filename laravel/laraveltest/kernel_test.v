@@ -317,12 +317,13 @@ fn test_startup_problems_are_reported_together() {
 
 fn test_commands() {
 	c := new(options())
-	c.command('hello', 'Taylor').assert_successful().assert_output_contains('Hello, Taylor, from Demo')
-	c.command('hello', 'nobody').assert_failed()
-	c.command('nope').assert_failed()
+	c.command('hello Taylor').assert_successful().assert_output_contains('Hello, Taylor, from Demo')
+	c.command('hello "Taylor Otwell"').assert_successful().assert_output_contains('Hello, Taylor Otwell, from Demo')
+	c.command('hello nobody').assert_failed()
+	c.command('nope').assert_failed().assert_error_output_contains('Command "nope" is not defined.')
 	c.command('list').assert_successful().assert_output_contains('route:list')
 	c.command('route:list').assert_successful().assert_output_contains('/api/version').assert_output_contains('posts.show')
-	c.command('serve', '--port=99999').assert_failed()
+	c.command_args(['serve', '--port=99999']).assert_failed()
 }
 
 fn test_public_files_and_root_discovery() {
