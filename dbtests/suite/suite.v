@@ -211,11 +211,11 @@ pub fn run(ctx context.Context) ! {
 		'delta',
 	], 'limit and offset')!
 	check(titles(db.table('posts').order_by('id').offset(3).get[Post](ctx)!) == ['delta'], 'offset alone')!
-	check(db.table('posts').sum(ctx, 'votes')! == 535.0, 'sum')!
-	check(db.table('posts').max(ctx, 'votes')!.i64_or(0) == 300 && db.table('posts').min(ctx, 'votes')!.i64_or(0) == 10,
+	check(db.table('posts').sum[i64](ctx, 'votes')! == 535, 'sum')!
+	check(db.table('posts').max[i64](ctx, 'votes')! == 300 && db.table('posts').min[i64](ctx, 'votes')! == 10,
 		'max and min')!
-	check(db.table('posts').where_eq('user_id', taylor).avg(ctx, 'votes')!.f64_or(0) == 155.0, 'avg')!
-	check(db.table('posts').where_gt('votes', 9999).max(ctx, 'votes')!.is_null(), 'max of nothing is NULL')!
+	check(db.table('posts').where_eq('user_id', taylor).avg[f64](ctx, 'votes')! == 155.0, 'avg')!
+	check(db.table('posts').where_gt('votes', 9999).max[db.Value](ctx, 'votes')!.is_null(), 'max of nothing is NULL')!
 	check(db.table('posts').limit(3).count(ctx)! == 3 && db.table('posts').select('user_id').distinct().count(ctx)! == 2,
 		'counting a limited and a distinct query')!
 	check(db.table('posts').in_random_order().pluck[i64](ctx, 'id')!.len == 4, 'random order')!

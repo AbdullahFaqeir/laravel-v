@@ -507,9 +507,9 @@ fn (mut c Conn) prepared(stmt string, args []db.Value) !Outcome {
 				text := texts[texts.len - 1]
 				C.laravel_param_bytes(params, at, &char(text.str), u64(text.len), 0)
 			}
-			db.List, db.Raw {
+			else {
 				return db.DriverError{
-					message: 'mysql: a list or raw expression reached the driver unexpanded'
+					message: 'mysql: a list, an expression or a subquery reached the driver as a value: the query builder and db.prepare write those into the statement'
 				}
 			}
 		}

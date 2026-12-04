@@ -164,11 +164,11 @@ fn test_ordering_limits_aggregates_and_joins() {
 		'Alpha',
 	]
 	assert db.table('posts').in_random_order().count(ctx)! == 4
-	assert db.table('posts').sum(ctx, 'votes')! == 535.0
-	assert db.table('posts').max(ctx, 'votes')!.i64_or(0) == 300
-	assert db.table('posts').min(ctx, 'votes')!.i64_or(0) == 10
-	assert db.table('posts').where_eq('user_id', 2).avg(ctx, 'votes')!.f64_or(0) == 112.5
-	assert db.table('posts').where_gt('votes', 9999).max(ctx, 'votes')!.is_null()
+	assert db.table('posts').sum[i64](ctx, 'votes')! == 535
+	assert db.table('posts').max[i64](ctx, 'votes')! == 300
+	assert db.table('posts').min[i64](ctx, 'votes')! == 10
+	assert db.table('posts').where_eq('user_id', 2).avg[f64](ctx, 'votes')! == 112.5
+	assert db.table('posts').where_gt('votes', 9999).max[db.Value](ctx, 'votes')!.is_null()
 	// counting a limited or grouped query counts the rows it would return
 	assert db.table('posts').limit(3).count(ctx)! == 3
 	assert db.table('posts').group_by('user_id').count(ctx)! == 2
@@ -242,15 +242,15 @@ fn test_mistakes_are_reported_when_the_query_runs() {
 	ctx := setup()
 	assert failure(fn [ctx] () ! {
 		db.table('posts').where('votes', '; drop table posts; --', 1).count(ctx)!
-	}).contains('isn\'t supported')
+	}) == 'db: "; drop table posts; --" isn\'t an operator: use one of =, <>, !=, <, <=, >, >=, like, not like'
 	assert failure(fn [ctx] () ! {
 		db.table('posts').order_by('id').delete(ctx)!
-	}).contains("a delete can't have joins, groups, ordering or limits")
+	}).contains("an update or delete can't have joins, groups, an order, or a limit")
 	assert failure(fn [ctx] () ! {
 		db.table('posts').limit(1).update(ctx, {
 			'votes': 0
 		})!
-	}).contains("an update can't have")
+	}).contains("an update or delete can't have")
 	assert failure(fn [ctx] () ! {
 		db.table('users').insert_many(ctx, [
 			{
@@ -260,7 +260,21 @@ fn test_mistakes_are_reported_when_the_query_runs() {
 				'email': 'b'
 			},
 		])!
-	}) == 'db: every row of one insert must set the same columns'
+	}) == 'db: every inserted row needs the same columns, but row 1 has no name'
+	assert failure(fn [ctx] () ! {
+		db.table('users').insert_many(ctx, [
+			{
+				'name': 'a'
+			},
+			{
+				'name':  'b'
+				'email': 'b'
+			},
+		])!
+	}) == 'db: every inserted row needs the same columns, but row 1 has 2 and row 0 has 1'
+	assert failure(fn [ctx] () ! {
+		db.table('users').insert(ctx, db.Values(map[string]db.Value{}))!
+	}) == 'db: an insert needs at least one column'
 	// a column name can't break out of its quotes: it is one (unknown) name
 	assert failure(fn [ctx] () ! {
 		db.table('posts').where_eq('title" = "x" or "1', 'y').count(ctx)!
@@ -294,7 +308,9 @@ fn test_sql_for_each_dialect() {
 	locked := db.table('accounts').where_eq('id', 1).lock_for_update()
 	assert sql(locked, .postgres) == 'select * from "accounts" where "id" = $1 for update'
 	assert sql(locked, .sqlite) == 'select * from "accounts" where "id" = ?'
-	assert sql(db.table('t').shared_lock(), .mysql) == 'select * from `t` lock in share mode'
+	assert sql(db.table('t').shared_lock(), .mysql) == 'select * from `t` for share'
+	assert sql(db.table('t').shared_lock(), .mariadb) == 'select * from `t` lock in share mode'
+	assert sql(db.table('t').shared_lock(), .postgres) == 'select * from "t" for share'
 	assert sql(db.table('t').in_random_order(), .mysql) == 'select * from `t` order by rand()'
 	assert sql(db.table('we"ird'), .postgres) == 'select * from "we""ird"'
 }
