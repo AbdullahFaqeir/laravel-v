@@ -1,6 +1,7 @@
 module db
 
 import context
+import laravel.pagination
 
 enum CondKind {
 	basic
@@ -651,6 +652,27 @@ pub fn (q Query) exists(ctx context.Context) !bool {
 	}]
 	f.orders = []Order{}
 	return f.limit(1).fetch(ctx)!.len > 0
+}
+
+// paginate returns one page of rows with the total number of rows, which
+// takes a second query to count. Always order the query, so each row
+// lands on the same page from one request to the next.
+//
+//	users := db.table('users').order_by('email').paginate[User](r, r.page(15))!
+//	return web.json(users)
+pub fn (q Query) paginate[T](ctx context.Context, page pagination.Page) !pagination.Paginator[T] {
+	total := q.count(ctx)!
+	number := if page.number < 1 { 1 } else { page.number }
+	items := q.limit(page.size).offset((number - 1) * page.size).get[T](ctx)!
+	return pagination.new[T](items, total, page)
+}
+
+// simple_paginate returns one page of rows without counting them all, for
+// "Previous" and "Next" links on a large table.
+pub fn (q Query) simple_paginate[T](ctx context.Context, page pagination.Page) !pagination.SimplePaginator[T] {
+	number := if page.number < 1 { 1 } else { page.number }
+	items := q.limit(page.size + 1).offset((number - 1) * page.size).get[T](ctx)!
+	return pagination.simple[T](items, page)
 }
 
 // aggregate runs one aggregate function over the matching rows. A query

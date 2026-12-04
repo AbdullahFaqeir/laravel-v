@@ -24,11 +24,36 @@ pub mut:
 	shutdown_timeout int // seconds
 }
 
+// Connection is one database connection.
+pub struct Connection {
+pub mut:
+	url             string
+	max_connections int = 10
+}
+
+// Database holds the default database, read from DATABASE_URL and
+// DB_MAX_CONNECTIONS, and any connections you add in your options'
+// configure function:
+//
+//	cfg.database.connections['reporting'] = config.Connection{
+//		url: env.string('REPORTING_DATABASE_URL', '')
+//	}
+pub struct Database {
+pub mut:
+	url             string
+	max_connections int = 10
+	// default names the connection in connections to use by default,
+	// from DB_CONNECTION, in place of the one DATABASE_URL describes.
+	default     string
+	connections map[string]Connection
+}
+
 // Config is the framework's own configuration, read once at startup.
 pub struct Config {
 pub mut:
-	app    App
-	server Server
+	app      App
+	server   Server
+	database Database
 }
 
 fn parse_port(s string) !int {
@@ -61,6 +86,11 @@ pub fn from_env(mut env Env) Config {
 			host:             env.string('SERVER_HOST', '127.0.0.1')
 			port:             env.value('SERVER_PORT', 8000, parse_port)
 			shutdown_timeout: env.value('SERVER_SHUTDOWN_TIMEOUT', 20, parse_count)
+		}
+		database: Database{
+			url:             env.string('DATABASE_URL', '')
+			max_connections: env.value('DB_MAX_CONNECTIONS', 10, parse_count)
+			default:         env.string('DB_CONNECTION', '')
 		}
 	}
 }

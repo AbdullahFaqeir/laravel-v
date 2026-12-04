@@ -2,6 +2,7 @@
 module console
 
 import context
+import os
 import strings
 import term
 
@@ -73,6 +74,16 @@ pub fn (mut c Console) error(s string) {
 	} else {
 		eprintln(if term.can_show_color_on_stderr() { term.red(s) } else { s })
 	}
+}
+
+// confirm asks a yes-or-no question and returns the answer. Without a
+// terminal to answer it, such as in a deploy script, the answer is no.
+pub fn (mut c Console) confirm(question string) bool {
+	if c.capture || os.is_atty(0) <= 0 {
+		return false
+	}
+	answer := os.input('${question} (yes/no) [no]: ').trim_space().to_lower()
+	return answer in ['y', 'yes']
 }
 
 // table prints rows in aligned columns.

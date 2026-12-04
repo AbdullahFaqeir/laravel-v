@@ -5,6 +5,7 @@ import context
 import os
 import laravel.config
 import laravel.console
+import laravel.db
 import laravel.foundation
 import laravel.middleware
 import laravel.routing
@@ -55,6 +56,11 @@ pub:
 	middleware fn (mut m Middleware, cfg &config.Config) = unsafe { nil }
 	commands   []console.Command
 	services   ServicesBuilder = unsafe { nil }
+	// drivers lists the database drivers the application compiles in, such
+	// as sqlite.driver. DATABASE_URL picks one by its scheme.
+	drivers    []db.Driver
+	migrations []db.Migration
+	seeders    []Seeder
 }
 
 // services_of reads your application's services from a request or context:
@@ -69,8 +75,10 @@ pub struct Application {
 pub mut:
 	app      &foundation.App = unsafe { nil }
 	table    &routing.Table  = unsafe { nil }
-	health   string
-	commands []console.Command
+	health     string
+	commands   []console.Command
+	migrations []db.Migration
+	seeders    []Seeder
 mut:
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
@@ -148,6 +156,13 @@ pub fn new(opts Options) !&Application {
 
 	mut problems := env.problems()
 	problems << table.compile()
+	settings := database_settings(app.config.database, opts.drivers, root)
+	problems << db.check(settings)
+	if app.config.database.default != '' && settings.default !in settings.connections {
+		problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
+	}
+	problems << db.check_migrations(opts.migrations)
+	problems << check_seeders(opts.seeders)
 	mut names := map[string]bool{}
 	for c in builtin_commands() {
 		names[c.name()] = true
@@ -167,6 +182,10 @@ pub fn new(opts Options) !&Application {
 	app.routes = fn [table] (name string) ?string {
 		return table.lookup(name)
 	}
+	if settings.connections.len > 0 {
+		database := db.open(settings)!
+		db.bind(mut app, database)
+	}
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
@@ -177,6 +196,8 @@ pub fn new(opts Options) !&Application {
 		table:    table
 		health:   opts.routes.health
 		commands: opts.commands
+		migrations: opts.migrations
+		seeders:  opts.seeders
 		handler:  web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)

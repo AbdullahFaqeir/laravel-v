@@ -7,6 +7,8 @@ import net.http
 import net.urllib
 import time
 import json2
+import laravel.foundation
+import laravel.pagination
 
 // Route describes the route that matched a request.
 pub struct Route {
@@ -55,6 +57,8 @@ pub mut:
 	method   string
 	path     string // the decoded path, such as /café
 	raw_path string // the path as the client sent it, such as /caf%C3%A9
+	raw_query string // the query string as the client sent it, without the ?
+	scheme   string = 'http'
 	query    urllib.Values
 	header   http.Header
 	body     string
@@ -76,10 +80,11 @@ pub fn new_request(method string, target string) Request {
 		urllib.new_values()
 	}
 	return Request{
-		method:   method.to_upper()
-		raw_path: raw
-		path:     urllib.path_unescape(raw) or { raw }
-		query:    query
+		method:    method.to_upper()
+		raw_path:  raw
+		raw_query: if target.contains('?') { target.all_after('?').all_before('#') } else { '' }
+		path:      urllib.path_unescape(raw) or { raw }
+		query:     query
 	}
 }
 
@@ -150,6 +155,63 @@ pub fn (r &Request) limits() Limits {
 
 pub fn (mut r Request) set_limits(limits Limits) {
 	r.max = limits
+}
+
+// host returns the Host header, such as example.com or localhost:8000.
+pub fn (r &Request) host() string {
+	return r.header_value('Host')
+}
+
+// root returns the scheme and host the request was sent to, such as
+// https://example.com. Without a Host header, it is APP_URL.
+pub fn (r &Request) root() string {
+	host := r.host()
+	if host == '' {
+		if app := foundation.app_from(r.ctx) {
+			return app.config.app.url.trim_right('/')
+		}
+		return 'http://localhost'
+	}
+	return '${r.scheme}://${host}'
+}
+
+// url returns the request's URL without its query string.
+pub fn (r &Request) url() string {
+	return r.root() + if r.raw_path == '/' { '' } else { r.raw_path }
+}
+
+// full_url returns the request's URL with its query string.
+pub fn (r &Request) full_url() string {
+	return if r.raw_query == '' { r.url() } else { r.url() + '?' + r.raw_query }
+}
+
+// page reads the page number from the `page` query parameter, for a
+// query's paginate: db.table('users').order_by('id').paginate[User](r, r.page(15)).
+// A missing or invalid number is page 1.
+pub fn (r &Request) page(size int) pagination.Page {
+	return r.page_named('page', size)
+}
+
+// page_named is page with a query parameter of your choosing, for two
+// paginated lists on one page.
+pub fn (r &Request) page_named(name string, size int) pagination.Page {
+	mut number := r.query_value(name).int()
+	if number < 1 {
+		number = 1
+	}
+	mut query := map[string]string{}
+	for key, values in r.query.to_map() {
+		if values.len > 0 {
+			query[key] = values[0]
+		}
+	}
+	return pagination.Page{
+		number: number
+		size:   size
+		name:   name
+		path:   r.url()
+		query:  query
+	}
 }
 
 // route_is reports whether the matched route's name fits a pattern, where

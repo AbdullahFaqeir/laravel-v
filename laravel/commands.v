@@ -60,10 +60,19 @@ fn builtin_commands() []console.Command {
 		Builtin{'list', 'List the available commands'},
 		Builtin{'route:list', 'List the registered routes'},
 		Builtin{'about', 'Display basic information about the application'},
+		Builtin{'migrate', 'Run the pending migrations (--seed, --database, --force)'},
+		Builtin{'migrate:status', 'Show which migrations have run'},
+		Builtin{'migrate:fresh', 'Drop all tables and run every migration (--seed)'},
+		Builtin{'db:seed', 'Run the seeders, or the one you name'},
+		Builtin{'db:wipe', 'Drop all tables'},
+		Builtin{'make:migration', 'Create a migration (--create=table, --table=table)'},
 	]
 }
 
-fn (mut a Application) run_builtin(name string, _ context.Context, mut c console.Console) int {
+fn (mut a Application) run_builtin(name string, ctx context.Context, mut c console.Console) int {
+	if name.starts_with('migrate') || name.starts_with('db:') || name == 'make:migration' {
+		return a.database_command(name, ctx, mut c)
+	}
 	match name {
 		'list' {
 			mut rows := [][]string{}
