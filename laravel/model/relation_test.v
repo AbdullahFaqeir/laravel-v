@@ -966,3 +966,115 @@ fn test_related_and_where_belongs_to_never_match_null_keys() {
 		schema.drop_if_exists(ctx, 'modeltest_nullable_authors')!
 	}
 }
+
+fn tags_of(ctx context.Context, article Article, relation string) []string {
+	return related[Tag, Article](article, relation).order_by('name').to_query().pluck[string](ctx, 'name') or {
+		panic(err)
+	}
+}
+
+fn test_attach_detach_and_sync_write_join_rows() {
+	for b in blogs() {
+		ctx := b.ctx
+		attach(ctx, b.second, 'tags', [b.golang.id, b.php.id])!
+		assert tags_of(ctx, b.second, 'tags') == ['go', 'php']
+
+		// rust wasn't attached.
+		assert detach(ctx, b.second, 'tags', [b.php.id, b.rust.id])! == 1
+		assert tags_of(ctx, b.second, 'tags') == ['go']
+
+		mut changes := sync(ctx, b.hello, 'tags', [b.rust.id, b.php.id, b.php.id])!
+		assert changes.attached == [b.php.id] && changes.detached == [b.golang.id]
+		assert changes.updated.len == 0
+		assert tags_of(ctx, b.hello, 'tags') == ['php', 'rust']
+		// sync didn't touch another article's join rows.
+		assert tags_of(ctx, b.guest, 'tags') == ['go']
+
+		changes = sync(ctx, b.hello, 'labels', []i64{})!
+		assert changes.attached.len == 0 && changes.detached == [b.php.id]
+		assert tags_of(ctx, b.hello, 'labels') == []
+		attach(ctx, b.hello, 'labels', [b.golang.id])!
+		assert tags_of(ctx, b.hello, 'labels') == ['go']
+
+		// toggle detaches the linked keys it's given, and attaches the
+		// others.
+		changes = toggle(ctx, b.guest, 'tags', [b.golang.id, b.rust.id, b.rust.id])!
+		assert changes.attached == [b.rust.id] && changes.detached == [b.golang.id]
+		assert changes.updated.len == 0
+		assert tags_of(ctx, b.guest, 'tags') == ['rust']
+
+		golang := b.golang.id
+		assert failure(fn [ctx, golang] () ! {
+			attach(ctx, Article{
+				title: 'Unsaved'
+			}, 'tags', [golang])!
+		}).contains('model.create')
+		hello := b.hello
+		assert failure(fn [ctx, hello, golang] () ! {
+			attach(ctx, hello, 'comments', [golang])!
+		}) == "model: attach writes a join table, but Article's comments is a HasMany relationship, not BelongsToMany, MorphToMany, or MorphedByMany"
+
+		// A scoped relationship's writes change only the join rows it
+		// holds.
+		db.table('article_tag').where('tag_id', '=', b.rust.id).update(ctx, {
+			'pinned': true
+		})!
+		assert detach(ctx, b.hello, 'pinned_tags', [b.php.id])! == 0
+		pinned := sync(ctx, b.hello, 'pinned_tags', []i64{})!
+		assert pinned.detached == [b.rust.id]
+		assert tags_of(ctx, b.hello, 'tags') == ['php']
+	}
+}
+
+struct JoinRow {
+	tag_id i64
+	pinned bool
+	note   ?string
+}
+
+fn join_rows(ctx context.Context, article Article) []string {
+	rows := db.table('article_tag').select('tag_id', 'pinned', 'note').where('article_id', '=', article.id).order_by('tag_id').get[JoinRow](ctx) or {
+		panic(err)
+	}
+	return rows.map('${it.tag_id} ${it.pinned} ${it.note or { '-' }}')
+}
+
+fn test_join_row_writes_set_their_columns() {
+	for b in blogs() {
+		ctx := b.ctx
+		golang := b.golang.id
+		rust := b.rust.id
+		php := b.php.id
+		// The rows have different columns, so they can't share a statement.
+		attach_with(ctx, b.second, 'tags', {
+			golang: db.Values({
+				'pinned': db.Value(true)
+			})
+			php:    db.Values({
+				'note': db.Value('Legacy')
+			})
+		})!
+		assert join_rows(ctx, b.second) == ['${golang} true -', '${php} false Legacy']
+
+		update_join_row(ctx, b.second, 'tags', php, {
+			'pinned': db.Value(true)
+		})!
+		assert join_rows(ctx, b.second) == ['${golang} true -', '${php} true Legacy']
+
+		// sync_with detaches go, keeps php with new values, and attaches
+		// rust with its own.
+		changes := sync_with(ctx, b.second, 'tags', {
+			php:  db.Values({
+				'pinned': db.Value(false)
+				'note':   'Kept'
+			})
+			rust: db.Values({
+				'pinned': db.Value(true)
+			})
+		})!
+		assert changes.attached == [rust] && changes.detached == [golang] && changes.updated == [php]
+		assert join_rows(ctx, b.second) == ['${rust} true -', '${php} false Kept']
+		// Another article's join rows keep their values.
+		assert join_rows(ctx, b.guest) == ['${golang} false -']
+	}
+}

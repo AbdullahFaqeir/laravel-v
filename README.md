@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Started: single models, model queries, hooks and generated keys are done (32 of the Go port's 107 model tests pass on four databases); relationships, events and validation are next |
+| 3 | Models and validation | Started: single models, model queries, hooks, generated keys and most of relationships are done (51 of the Go port's 107 model tests pass on four databases); polymorphic relationships, join-row models, events and validation are next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -288,8 +288,75 @@ model.update(r, mut fresh, {'title': 'A better title'})!
 - **`laravel.str`** also has `random`, `password`, `uuid`, `uuid7` and
   `ulid`.
 
-Not built yet: relationships and eager loading, model events, route
-binding, factories, encrypted columns, and the validation package.
+### Relationships
+
+A relationship is a field with an attribute. One related model is an
+optional reference, and many are an optional list; `none` is a
+relationship that isn't loaded:
+
+```v
+struct Post {
+pub mut:
+	id      i64
+	user_id i64
+	title   string
+
+	user           ?&User     @[laravel.model.BelongsTo]
+	comments       ?[]Comment @[laravel.model.HasMany]
+	comments_count ?int       @[laravel.model.WithCount]
+	tags           ?[]Tag     @[laravel.model.BelongsToMany]
+}
+
+posts := model.query[Post]().with(['user', 'comments.user']).with_count(['comments']).get(r)!
+for post in posts {
+	author := post.user or { continue }
+	println('${post.title} by ${author.name}: ${post.comments_count or { 0 }} comments')
+}
+```
+
+Reading a relationship's field never runs a query. `with` loads the ones
+you name, with one query for each however many models there are, and
+JSON leaves out the ones that aren't loaded.
+
+- **Kinds**: `BelongsTo`, `HasOne`, `HasMany`, `BelongsToMany`,
+  `HasOneThrough` and `HasManyThrough`, with the Go port's options and
+  naming rules: `@[laravel.model.BelongsTo(foreign_key: 'author_id')]`,
+  `HasMany(foreign_key: .., local_key: ..)`,
+  `BelongsToMany(table: .., parent_column: .., related_column: ..)`,
+  `HasOne(of_many: 'latest')` (or `oldest`, `max:column`, `min:column`),
+  `HasManyThrough(through: 'environments.deployments')`.
+- **Loading**: `with`, `load`, `load_many`; a dot loads a relationship of
+  the related models. `model.with_query(query, 'posts', fn)` adds clauses
+  to the related models' query, and a limit there counts for each parent.
+- **Filtering**: `has`, `doesnt_have`, `where_relation`, `has_count`,
+  `order_by_count`; `model.where_has(query, 'posts', fn)`,
+  `where_doesnt_have`, `where_has_count`, `model.where_belongs_to(query,
+  'user', user)`.
+- **Counts and other aggregates**: fields marked `WithCount`,
+  `WithSum(of: 'posts.votes')`, `WithAvg`, `WithMin`, `WithMax` and
+  `WithExists(of: 'posts')`, filled by `with_count`, `with_sum` and so on,
+  or `load_count`... for a model you have.
+- **One model's related models**:
+  `model.related[Comment, Post](post, 'comments').latest('id').limit(5).get(r)!`.
+- **Join tables**: `attach`, `attach_with`, `detach`, `sync`, `sync_with`,
+  `toggle`, `update_join_row`.
+- **Scopes**: a relationship with `scope: 'popular'` holds the related
+  rows that the related model's scope keeps. The related model names its
+  scopes in one method:
+
+  ```v
+  fn (p Post) scope(name string, q model.Builder[Post]) ?model.Builder[Post] {
+  	return match name {
+  		'popular' { q.where('votes', '>', 100) }
+  		else { none }
+  	}
+  }
+  ```
+
+Not built yet: polymorphic relationships (`MorphTo` and its relatives),
+join-row models, creating related models (`create_related`, `associate`),
+`load_missing`, model events, route binding, factories, encrypted
+columns, and the validation package.
 
 Where models differ from the Go port's:
 
@@ -313,6 +380,17 @@ Where models differ from the Go port's:
   no UUID type for the Go port's unmarked `uuid.UUID` field.
 - A struct that spans several columns is passed to a write as
   `db.embed('total', money)`.
+- A relationship's field is `?&User` or `?[]Comment`, where Go has a
+  pointer or a slice: V's lists have no nil to mean "not loaded".
+- A function that takes the related model's type is a function of the
+  `model` module, not a method of the query: `model.where_has(query,
+  'posts', fn)`, `model.with_query(...)`, `model.related[Comment,
+  Post](post, 'comments')`. A V method can't take a type of its own.
+- A related model names its relationship scopes in one `scope(name,
+  query)` method, where Go names a method for each: V can't call a method
+  by a name it learns when the program runs without a cost to every
+  build.
+- An empty optional column is left out of JSON, where Go writes `null`.
 
 ## Differences from the Go port
 
