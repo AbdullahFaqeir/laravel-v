@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata, Inertia, the cache and rate limiting are done, and the starter's pages are Inertia pages; next are mail and the auth parts that need it |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata, Inertia, the cache, rate limiting, mail, signed URLs, password resets and email verification are done, and the starter's pages are Inertia pages; next are the queue and file storage |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -741,9 +741,26 @@ u := auth.user[User](r) or { return web.text('guest') }
 - `Options.users: [laravel.users[User](ActiveUsers{})]` replaces
   `auth.ModelUsers` for a user type on every route.
 
-The Go port's auth tests are ported, except those of password resets,
-email verification links and rate limits, which wait for mail, the cache
-and the rate package.
+- Password resets: `auth.send_reset_link[User](mut r, email)` mails a
+  link to the route named `password.reset` (with `{token}`), and
+  `auth.reset_password[User](mut r, email, token, password)` sets the
+  password and ends the user's other sessions. A link works once, for an
+  hour; the cache keeps a keyed hash of its token, and asking again within
+  a minute sends nothing. `validate_reset_token` checks a link without
+  using it, and `send_reset_link_with` sends an email of your own.
+- Email verification: `auth.send_verification_link(r, user)` mails a
+  signed link to the route named `verification.verify` (with `{id}` and
+  `{hash}`), and `auth.verify_email[User](mut r)` checks it and marks the
+  email verified (`ModelUsers` does; another `Users` implements
+  `mark_email_as_verified`). Another user's link is
+  `auth.InvalidVerificationLink`, a 403.
+- The application doesn't start when `password.reset` or
+  `verification.verify` lacks a parameter the links fill.
+
+The user type is a `mail.Recipient` (a `mail_address()` method) for the
+built-in emails, whose views are `laravel::auth.reset-password` and
+`laravel::auth.verify-email`. The Go port's auth tests are ported, with its
+reset, verification and throttle tests.
 
 ## Phase 4: templates
 
@@ -928,6 +945,67 @@ command tests are ported (`dbtests/cache_test.v` runs the store tests on
 memory and the four databases; `laravel/rate`, and
 `laraveltest/cache_test.v` and `throttle_test.v`). Not yet: the Redis store.
 
+## Phase 4: mail and signed URLs
+
+`laravel/mail` ports the Go port's mail with the Rust port's Jinja views.
+A mailable is anything with `build() mail.Message`; a `Message` is one
+itself:
+
+```v
+struct OrderShipped {
+	order Order
+}
+
+fn (m OrderShipped) build() mail.Message {
+	return mail.Message{
+		subject: 'Your order has shipped'
+		view:    'mails.order-shipped'
+		data:    mail.data(m.order)
+	}
+}
+
+mail.to(customer).cc(mail.addr('sales@acme.test')).send(r, OrderShipped{order})!
+```
+
+- The view renders the HTML body, and again with `mail_text` true for the
+  markup of the text body, which becomes plain text: paragraphs, links as
+  `text: url`, underlined headings, indented quotes, lists and data tables
+  as rows. `text` or a `text_view` (which escapes nothing) replaces it.
+- Extend `laravel::mail.message` for Laravel's layout, and import
+  `laravel::mail.components` for `button`, `panel`, `table`, `subcopy`,
+  `header` and `footer`. `MAIL_LOGO_URL` puts a logo in the header. An
+  application replaces any of Laravel's views with its own file in
+  `resources/views/vendor/laravel/`, on disk or embedded.
+- Mail views never see the request they're sent from, so they read the
+  application (`url`, `route`), and a helper that needs the session, such
+  as `csrf_field()`, fails with a message saying to leave it out.
+- `MAIL_MAILER` picks `log` (the default), `resend` (`RESEND_API_KEY`;
+  `resend.Template` and `resend.Topic` options), `failover` (resend, then
+  ses, or `config.mail.failover`), or one a package or the application
+  adds (`Registrar.mailer`, `Options.mailers`); `mail.use(name)` sends
+  through another. Addresses are checked as Go's `net/mail` reads them,
+  international domains are sent in ASCII, and headers, tags and
+  attachments (`attach_data`, `attach_file`, `attach_upload`,
+  `attach_url`, up to 25 MiB together, and inline images) are checked
+  before any transport runs. Renders and sends are traced.
+- `mailtest.new(client.context())` records what is sent:
+  `assert_sent[OrderShipped]()`, `assert_sent_matching`,
+  `assert_sent_times`, `assert_not_sent`, `assert_nothing_sent`, and
+  `sent[M]()` with each mailable and email.
+
+`urls.signed_route`, `temporary_signed_route(_until)` and
+`temporary_signed_url(_until)` sign a URL with an HMAC-SHA256 of `APP_KEY`,
+as Laravel does, and `urls.verify` or `middleware.ValidateSignature` check
+it, with `APP_PREVIOUS_KEYS` too, and ignoring the parameters
+`APP_SIGNED_URL_IGNORE` lists. Route URLs drop a trailing slash and
+normalize the root, as the Go port's do.
+
+The Go port's mail, mailtest, Resend, signed URL and signature middleware
+tests are ported (`laravel/mail`, `laravel/urls`, `laraveltest/mail_test.v`
+and `signed_test.v`). Not yet: queued mail (`mail.queue`), which waits for
+the queue; the SES mailer and MIME messages, which need AWS signing;
+attachments from a storage disk; and showing an email in a browser.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -947,6 +1025,20 @@ A few things differ, because of what V allows:
   for them, and commands do before they exit.
 - Error pages name a status as the Go port does: "Server Error" for a 500,
   "Unprocessable Content" for a 422.
+- Email is sent at once: there is no queue yet, so `mail.queue` and
+  mailtest's queued assertions wait for one. An email's `mailable_name` is
+  the type's name without its module, such as `OrderShipped`: V names an
+  interface's concrete type that way. A transport names its provider for
+  its span with a `provider()` method, as `resend.Transport` does.
+- `Message.data` is a view's data, made with `mail.data(value)`, since a
+  struct field can't be generic. A text view is an `.html` file rendered
+  without escaping, where Go uses a `.txt` text/template.
+- `urls.verify` takes the path and query the client sent, such as
+  `r.raw_path` and `r.raw_query`; the errors are `urls.InvalidSignature`
+  and `urls.ExpiredSignature`.
+- The built-in emails go through the user's `mail_address()` method,
+  where Go's generic functions constrain the user type to a
+  `mail.Recipient`.
 
 - An ability is a struct made by `auth.ability` or `auth.guest_ability`,
   where Go has two function types; a guest is `none`.
