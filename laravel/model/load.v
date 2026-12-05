@@ -8,7 +8,8 @@ import laravel.db
 // now, and counts and other aggregates of related models.
 pub struct Loading {
 mut:
-	loads []Load
+	loads      []Load
+	aggregates []AggregateLoad
 }
 
 // Constraint adds a constrained load's clauses to the query of the
@@ -88,7 +89,8 @@ pub fn (b Builder[T]) with(relations []string) Builder[T] {
 	}
 	mut out := b.using(b.q)
 	out.loading = Loading{
-		loads: loads
+		loads:      loads
+		aggregates: b.loading.aggregates
 	}
 	return out
 }
@@ -122,11 +124,14 @@ pub fn load_many[T](ctx context.Context, mut models []T, relations []string) ! {
 
 // load_models loads what a read asked for into its models.
 fn load_models[T](ctx context.Context, mut models []T, l Loading) ! {
-	if models.len == 0 || l.loads.len == 0 {
+	if models.len == 0 {
 		return
 	}
 	for g in groups(l.loads) {
 		load_relation(ctx, mut models, g)!
+	}
+	for a in l.aggregates {
+		load_aggregate(ctx, mut models, a)!
 	}
 }
 
@@ -178,7 +183,8 @@ fn load_relation[T](ctx context.Context, mut models []T, g Group) ! {
 			mut loads := nested.loads.clone()
 			loads << constrained.loading.loads
 			nested = Loading{
-				loads: loads
+				loads:      loads
+				aggregates: constrained.loading.aggregates
 			}
 		}
 		rows = q.rows(ctx)!

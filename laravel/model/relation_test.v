@@ -18,9 +18,31 @@ pub mut:
 	name  string
 	email string
 
-	profile  ?&Profile  @[laravel.model.HasOne]
-	articles ?[]Article @[laravel.model.HasMany]
-	authored ?[]Article @[laravel.model.HasMany(foreign_key: 'author_email', local_key: 'email')]
+	profile        ?&Profile  @[laravel.model.HasOne]
+	articles       ?[]Article @[laravel.model.HasMany]
+	articles_count int        @[laravel.model.WithCount]
+	authored       ?[]Article @[laravel.model.HasMany(foreign_key: 'author_email', local_key: 'email')]
+
+	popular_articles       ?[]Article @[laravel.model.HasMany(scope: 'popular')]
+	popular_articles_count int        @[laravel.model.WithCount]
+	highlighted_articles   ?[]Article @[laravel.model.HasMany(scope: 'highlighted')]
+	latest_article         ?&Article  @[laravel.model.HasOne(of_many: 'latest')]
+	least_voted            ?&Article  @[laravel.model.HasOne(of_many: 'min:votes')]
+	latest_unpopular       ?&Article  @[laravel.model.HasOne(of_many: 'latest', scope: 'unpopular')]
+	last_edited            ?&Article  @[laravel.model.HasOne(of_many: 'max:editor_id')]
+
+	article_comments         ?[]Comment @[laravel.model.HasManyThrough(through: 'articles.comments')]
+	article_comments_count   int        @[laravel.model.WithCount]
+	popular_article_comments ?[]Comment @[laravel.model.HasManyThrough(through: 'popular_articles.comments')]
+	latest_comment           ?&Comment  @[laravel.model.HasOneThrough(through: 'articles.comments', of_many: 'latest')]
+
+	articles_votes        i64    @[laravel.model.WithSum(of: 'articles.votes')]
+	articles_avg_votes    ?f64   @[laravel.model.WithAvg(of: 'articles.votes')]
+	articles_min_votes    ?i64   @[laravel.model.WithMin(of: 'articles.votes')]
+	articles_max_title    string @[laravel.model.WithMax(of: 'articles.title')]
+	has_articles          bool   @[laravel.model.WithExists(of: 'articles')]
+	has_profile           ?bool  @[laravel.model.WithExists(of: 'profile')]
+	popular_articles_vote i64    @[laravel.model.WithSum(of: 'popular_articles.votes')]
 }
 
 fn (u User) table_name() string {
@@ -47,16 +69,28 @@ pub mut:
 	title        string
 	votes        i64
 
-	user     ?&User     @[laravel.model.BelongsTo]
-	editor   ?&User     @[laravel.model.BelongsTo]
-	author   ?&User     @[laravel.model.BelongsTo(foreign_key: 'author_email', owner_key: 'email')]
-	comments ?[]Comment @[laravel.model.HasMany]
-	tags     ?[]Tag     @[laravel.model.BelongsToMany]
-	labels   ?[]Tag     @[laravel.model.BelongsToMany(table: 'modeltest_labels', parent_column: 'post_id', related_column: 'label_id')]
+	user           ?&User     @[laravel.model.BelongsTo]
+	editor         ?&User     @[laravel.model.BelongsTo]
+	author         ?&User     @[laravel.model.BelongsTo(foreign_key: 'author_email', owner_key: 'email')]
+	comments       ?[]Comment @[laravel.model.HasMany]
+	comments_count ?int       @[laravel.model.WithCount]
+	tags           ?[]Tag     @[laravel.model.BelongsToMany]
+	labels         ?[]Tag     @[laravel.model.BelongsToMany(table: 'modeltest_labels', parent_column: 'post_id', related_column: 'label_id')]
+	pinned_tags    ?[]Tag     @[laravel.model.BelongsToMany(scope: 'pinned')]
+	has_pinned     ?bool      @[laravel.model.WithExists(of: 'pinned_tags')]
 }
 
 fn (a Article) table_name() string {
 	return 'modeltest_articles'
+}
+
+fn (a Article) scope(name string, q Builder[Article]) ?Builder[Article] {
+	return match name {
+		'popular' { q.where('votes', '>', 20) }
+		'unpopular' { q.where('votes', '<=', 20) }
+		'highlighted' { q.where('votes', '>', 20).or_where('title', '=', 'Hello') }
+		else { none }
+	}
 }
 
 struct Comment {
@@ -86,7 +120,14 @@ fn (t Tag) table_name() string {
 	return 'modeltest_tags'
 }
 
-// Blog is the rows that related creates, by name.
+fn (t Tag) scope(name string, q Builder[Tag]) ?Builder[Tag] {
+	if name == 'pinned' {
+		return q.where('article_tag.pinned', '=', true)
+	}
+	return none
+}
+
+// Blog is the rows that fill_blog creates, by name.
 struct Blog {
 mut:
 	ctx     context.Context
@@ -141,12 +182,12 @@ fn connections() []context.Context {
 fn blogs() []Blog {
 	mut out := []Blog{}
 	for ctx in connections() {
-		out << related(ctx) or { panic(err) }
+		out << fill_blog(ctx) or { panic(err) }
 	}
 	return out
 }
 
-fn related(ctx context.Context) !Blog {
+fn fill_blog(ctx context.Context) !Blog {
 	mut id := 'integer primary key autoincrement'
 	mut timestamp := 'datetime'
 	dialect := db.dialect_of(ctx)!
@@ -405,7 +446,7 @@ fn test_a_relationship_that_isnt_one_is_an_error() {
 	for ctx in connections() {
 		assert failure(fn [ctx] () ! {
 			query[Article]().with(['coments']).get(ctx)!
-		}) == 'model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels'
+		}) == 'model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels, pinned_tags'
 		assert failure(fn [ctx] () ! {
 			query[Article]().with(['comments.users']).get(ctx)!
 		}) == 'model: Comment has no relationship "users": its relationships are user'
@@ -519,6 +560,227 @@ fn test_has_filters_by_related_models() {
 		}) == 'model: a count compares with =, <>, <, <=, >, or >=, not "like"'
 		assert failure(fn [ctx] () ! {
 			query[User]().has('article').get(ctx)!
-		}) == 'model: User has no relationship "article": its relationships are profile, articles, authored'
+		}) .starts_with('model: User has no relationship "article": its relationships are profile, articles, authored, popular_articles')
+	}
+}
+
+fn guest_or_huge(q Builder[Article]) Builder[Article] {
+	return q.where('votes', '>', 1000).or_where('title', '=', 'Guest')
+}
+
+fn title_of(article ?&Article) string {
+	if held := article {
+		return held.title
+	}
+	return ''
+}
+
+fn test_filtered_relationships_hold_the_rows_their_scope_keeps() {
+	for b in blogs() {
+		ctx := b.ctx
+		users := query[User]().with(['popular_articles']).with_count(['popular_articles']).order_by('id').get(ctx)!
+		assert users.map(titles(it.popular_articles)) == [['Second'], []string{}, []string{}]
+		assert users.map(it.popular_articles_count) == [1, 0, 0]
+
+		assert user_names(query[User]().has('popular_articles'), ctx) == ['Taylor']
+		assert article_titles(related[Article, User](b.taylor, 'popular_articles'), ctx) == ['Second']
+
+		// A BelongsToMany scope may compare the join table's columns.
+		db.table('article_tag').where('tag_id', '=', b.rust.id).update(ctx, {
+			'pinned': true
+		})!
+		mut hello := b.hello
+		load(ctx, mut hello, ['pinned_tags'])!
+		assert tag_names(hello.pinned_tags) == ['rust']
+	}
+}
+
+// Guest has 5 votes, so it isn't a popular article, and an or in a
+// constraint must not reach it past the relationship's own conditions.
+fn test_an_or_in_a_constraint_stays_inside_the_relationship() {
+	for b in blogs() {
+		ctx := b.ctx
+		assert user_names(where_has(query[User](), 'popular_articles', guest_or_huge), ctx) == []
+		assert user_names(where_has_count(query[User](), 'popular_articles', '>=', 1, guest_or_huge), ctx) == []
+		loaded := with_query(query[User](), 'popular_articles', guest_or_huge)
+		users := with_count_query(loaded, 'popular_articles', guest_or_huge).order_by('id').get(ctx)!
+		for user in users {
+			assert titles(user.popular_articles) == [] && user.popular_articles_count == 0, user.name
+			assert user.popular_articles != none
+		}
+	}
+}
+
+fn test_an_or_in_a_relationship_scope_stays_inside_the_relationship() {
+	for b in blogs() {
+		ctx := b.ctx
+		assert article_titles(related[Article, User](b.abigail, 'highlighted_articles'), ctx) == []
+		assert article_titles(related[Article, User](b.taylor, 'highlighted_articles').order_by('id'), ctx) == ['Hello', 'Second']
+		users := query[User]().with(['highlighted_articles']).order_by('id').get(ctx)!
+		assert users.map(titles(it.highlighted_articles)) == [['Hello', 'Second'], []string{}, []string{}]
+		assert user_names(query[User]().has('highlighted_articles'), ctx) == ['Taylor']
+	}
+}
+
+fn hello_only(q Builder[Article]) Builder[Article] {
+	return q.where('title', '=', 'Hello')
+}
+
+fn few_votes(q Builder[Article]) Builder[Article] {
+	return q.where('votes', '<', 20)
+}
+
+fn test_of_many_picks_one_related_model() {
+	for b in blogs() {
+		ctx := b.ctx
+		// An article without an editor is never the last edited.
+		mut users := query[User]().with(['latest_article', 'least_voted', 'latest_unpopular', 'last_edited']).order_by('id').get(ctx)!
+		picked := users.map([title_of(it.latest_article), title_of(it.least_voted), title_of(it.latest_unpopular), title_of(it.last_edited)])
+		assert picked == [['Second', 'Hello', 'Hello', 'Hello'], ['Guest', 'Guest', 'Guest', ''],
+			['', '', '', '']]
+
+		// Conditions apply to the article the relationship picked.
+		assert user_names(where_has(query[User](), 'latest_article', hello_only), ctx) == []
+		users = with_query(query[User](), 'latest_article', few_votes).order_by('id').get(ctx)!
+		assert users[0].latest_article == none
+		assert title_of(users[1].latest_article) == 'Guest'
+
+		// A tie goes to the key in the same direction, so min:votes picks
+		// the smaller key.
+		db.table('modeltest_articles').insert(ctx, {
+			'user_id':      db.Value(b.abigail.id)
+			'author_email': ''
+			'title':        'Tie'
+			'votes':        5
+		})!
+		abigail := query[User]().with(['least_voted']).where('name', '=', 'Abigail').first(ctx)!
+		assert title_of(abigail.least_voted) == 'Guest'
+	}
+}
+
+fn test_through_relationships_reach_models_through_another() {
+	for b in blogs() {
+		ctx := b.ctx
+		users := query[User]().with(['article_comments', 'popular_article_comments', 'latest_comment']).with_count(['article_comments']).order_by('id').get(ctx)!
+		assert users.map(bodies(it.article_comments)) == [['Nice', 'Spam', 'Thanks'], ['Welcome'],
+			[]string{}]
+		assert users.map(it.article_comments_count) == [3, 1, 0]
+		assert users.map(bodies(it.popular_article_comments).len) == [0, 0, 0]
+		mut latest := []string{}
+		for user in users {
+			if comment := user.latest_comment {
+				latest << comment.body
+			} else {
+				latest << ''
+			}
+		}
+		assert latest == ['Thanks', 'Welcome', '']
+
+		assert user_names(where_has(query[User](), 'article_comments', unapproved), ctx) == ['Taylor']
+		// The query joins the table in between, so it may filter by its
+		// columns.
+		on_guest := related[Comment, User](b.abigail, 'article_comments').where('modeltest_articles.title', '=', 'Guest').get(ctx)!
+		assert on_guest.map(it.body) == ['Welcome']
+	}
+}
+
+fn test_relationship_aggregates_fill_their_fields() {
+	for b in blogs() {
+		ctx := b.ctx
+		users := query[User]().with_sum('articles', 'votes').with_avg('articles', 'votes').with_min('articles', 'votes').with_max('articles', 'title').with_sum('popular_articles', 'votes').with_exists(['articles', 'profile']).order_by('id').get(ctx)!
+		assert users.map(it.articles_votes) == [i64(60), 5, 0]
+		assert users.map(it.popular_articles_vote) == [i64(50), 0, 0]
+		assert users.map(it.articles_avg_votes or { -1.0 }) == [30.0, 5.0, -1.0]
+		assert users.map(it.articles_min_votes or { -1 }) == [i64(10), 5, -1]
+		assert users.map(it.articles_max_title) == ['Second', 'Guest', '']
+		assert users.map(it.has_articles) == [true, true, false]
+		assert users[0].has_profile or { false }
+		assert users[1].has_profile != none && !(users[1].has_profile or { true })
+		assert users[2].has_profile != none && !(users[2].has_profile or { true })
+
+		// A join row's column aggregates too.
+		db.table('article_tag').where('tag_id', '=', b.rust.id).update(ctx, {
+			'pinned': true
+		})!
+		articles := query[Article]().with_exists(['pinned_tags']).order_by('id').get(ctx)!
+		assert articles[0].has_pinned or { false }
+		assert articles[2].has_pinned != none && !(articles[2].has_pinned or { true })
+	}
+}
+
+fn approved(q Builder[Comment]) Builder[Comment] {
+	return q.where('approved', '=', true)
+}
+
+fn test_with_count_counts_related_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		articles := with_count_query(query[Article](), 'comments', approved).order_by('id').get(ctx)!
+		assert articles.map(it.comments_count or { -1 }) == [2, 0, 1]
+		// A count doesn't load the models it counts.
+		assert articles[0].comments == none
+
+		users := query[User]().with_count(['articles']).order_by('id').get(ctx)!
+		assert users.map(it.articles_count) == [2, 1, 0]
+		assert failure(fn [ctx] () ! {
+			query[Article]().with_count(['tags']).get(ctx)!
+		}) == "model: Article's tags has no count field: add `tags_count ?int @[laravel.model.WithCount]`"
+		assert failure(fn [ctx] () ! {
+			query[User]().with_sum('articles', 'title').get(ctx)!
+		}) == "model: User has no field for the sum of its articles: add a field marked @[laravel.model.WithSum(of: 'articles.title')]"
+	}
+}
+
+fn top_article(q Builder[Article]) Builder[Article] {
+	return q.order_by_desc('votes').limit(1)
+}
+
+fn test_load_loads_into_models_you_have() {
+	for b in blogs() {
+		ctx := b.ctx
+		mut hello := b.hello
+		load(ctx, mut hello, ['comments.user', 'tags'])!
+		comments := hello.comments or { []Comment{} }
+		assert comments.len == 3 && comments[0].user != none
+		assert tag_names(hello.tags) == ['go', 'rust']
+
+		// load replaces what a field holds.
+		hello.tags = [Tag{
+			name: 'stale'
+		}]
+		load(ctx, mut hello, ['tags'])!
+		assert tag_names(hello.tags) == ['go', 'rust']
+
+		mut users := [b.taylor, b.abigail, b.nuno]
+		load_many(ctx, mut users, ['profile', 'articles'])!
+		assert users[0].profile != none && users[1].profile == none
+		assert users.map(titles(it.articles).len) == [2, 1, 0]
+		assert users[2].articles != none
+		mut nobody := []User{}
+		load_many(ctx, mut nobody, ['articles'])!
+
+		// load_query and load_many_query apply the clauses, and the
+		// limit, to each model's articles.
+		mut taylors_top := b.taylor
+		load_query(ctx, mut taylors_top, 'articles', top_article)!
+		assert titles(taylors_top.articles) == ['Second']
+		mut tops := [b.taylor, b.abigail, b.nuno]
+		load_many_query(ctx, mut tops, 'articles', top_article)!
+		assert tops.map(titles(it.articles)) == [['Second'], ['Guest'], []string{}]
+
+		mut taylor := b.taylor
+		load_count(ctx, mut taylor, ['articles', 'popular_articles'])!
+		load_exists(ctx, mut taylor, ['articles', 'profile'])!
+		load_sum(ctx, mut taylor, 'articles', 'votes')!
+		load_avg(ctx, mut taylor, 'articles', 'votes')!
+		load_min(ctx, mut taylor, 'articles', 'votes')!
+		load_max(ctx, mut taylor, 'articles', 'title')!
+		assert taylor.articles_count == 2 && taylor.popular_articles_count == 1
+		assert taylor.has_articles && (taylor.has_profile or { false })
+		assert taylor.articles_votes == 60 && (taylor.articles_avg_votes or { 0.0 }) == 30.0
+		assert (taylor.articles_min_votes or { 0 }) == 10 && taylor.articles_max_title == 'Second'
+		mut nuno := b.nuno
+		load_sum(ctx, mut nuno, 'articles', 'votes')!
+		assert nuno.articles_votes == 0
 	}
 }

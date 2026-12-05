@@ -89,6 +89,90 @@ pub:
 	key       string
 	columns   []string
 	relations []&Relation
+	// scopes adds the clauses of one of the model's named scopes to a
+	// query of its table, or returns none for a name it doesn't have. It
+	// is nil for a model without a scope method.
+	scopes ScopeSource = unsafe { nil } @[skip]
+}
+
+// ScopeSource adds a model's named scope to a query of its rows.
+pub type ScopeSource = fn (name string, q db.Query) ?db.Query
+
+// Scoped is a model that names scopes for the relationships that read
+// it, such as `popular ?[]Article @[laravel.model.HasMany(scope: 'popular')]`:
+//
+//	fn (a Article) scope(name string, q model.Builder[Article]) ?model.Builder[Article] {
+//		return match name {
+//			'popular' { q.where('votes', '>', 20) }
+//			else { none }
+//		}
+//	}
+pub interface Scoped[T] {
+	scope(name string, q Builder[T]) ?Builder[T]
+}
+
+// scope_source returns the function that applies T's named scopes, or nil
+// when T has none.
+fn scope_source[T]() ScopeSource {
+	$if T is Scoped[T] {
+		return fn [T](name string, q db.Query) ?db.Query {
+			holder := []T{len: 1}
+			holder[0].scope(name, Builder[T]{
+				q: q
+			}) or { return none }
+			// The scope's conditions go in parentheses, so an `or` among
+			// them can't reach past the relationship's own.
+			return q.scope(fn [name, holder] [T](inner db.Query) db.Query {
+				built := holder[0].scope(name, Builder[T]{
+					q: inner
+				}) or { return inner }
+				return built.q
+			})
+		}
+	}
+	return ScopeSource(unsafe { nil })
+}
+
+// AggregateField is a field that holds an aggregate of a relationship's
+// rows, as `articles_count int @[laravel.model.WithCount]` does: the
+// function, the related model's column, which count and exists have none
+// of, and the field's name.
+pub struct AggregateField {
+pub:
+	function string
+	column   string
+	field    string
+}
+
+// aggregate_marks are the attributes of aggregate fields, with the
+// function each fills its field with.
+const aggregate_marks = {
+	'WithCount':  'count'
+	'WithSum':    'sum'
+	'WithAvg':    'avg'
+	'WithMin':    'min'
+	'WithMax':    'max'
+	'WithExists': 'exists'
+}
+
+// aggregate_kinds says what kind of field each function fills.
+const aggregate_kinds = {
+	'count':  'an integer'
+	'sum':    'a number'
+	'avg':    'a float'
+	'min':    'a value'
+	'max':    'a value'
+	'exists': 'a bool'
+}
+
+// Tagged is an aggregate field as its attribute declares it, before its
+// relationship is found.
+struct Tagged {
+	mark     string
+	function string
+	of       string
+	field    string
+	kind     string // integer, float, bool, string or other
 }
 
 // SchemaSource returns a model's schema. A relationship holds the one of
@@ -134,6 +218,10 @@ pub:
 	// to the model in between, then that model's to the related model.
 	through []string
 	related SchemaSource = unsafe { nil } @[skip]
+pub mut:
+	// aggregates are the fields that with_count, with_sum, with_avg,
+	// with_min, with_max and with_exists fill.
+	aggregates []AggregateField
 }
 
 // schema_of reads T's fields. A mistake in a relationship's declaration
@@ -142,22 +230,107 @@ pub fn schema_of[T]() !&Schema {
 	name := name_of[T]()
 	holder := []T{len: 1}
 	mut relations := []&Relation{}
-	collect_relations(holder[0], name, mut relations)!
+	mut tagged := []Tagged{}
+	collect_relations(holder[0], name, mut relations, mut tagged)!
+	for a in tagged {
+		attach_aggregate(name, a, mut relations)!
+	}
 	return &Schema{
 		name:      name
 		table:     table_of[T]()
 		key:       key_column
 		columns:   columns_of[T]()
 		relations: relations
+		scopes:    scope_source[T]()
 	}
 }
 
-fn collect_relations[T](m T, owner string, mut relations []&Relation) ! {
+// attach_aggregate gives an aggregate field to the relationship it reads.
+fn attach_aggregate(owner string, a Tagged, mut relations []&Relation) ! {
+	mut relation := a.of.all_before('.')
+	mut column := if a.of.contains('.') { a.of.all_after_first('.') } else { '' }
+	if a.function == 'count' {
+		relation = a.field.all_before_last('_count')
+		column = ''
+		if !a.field.ends_with('_count') || relations.all(it.name != relation) {
+			return error('model: ${owner}.${a.field} is a count, so its name is a relationship\'s followed by _count, such as comments_count for comments')
+		}
+	}
+	mut at := -1
+	for i, r in relations {
+		if r.name == relation {
+			at = i
+		}
+	}
+	shown := if a.of == '' { a.mark } else { "${a.mark}(of: '${a.of}')" }
+	if at < 0 || (a.function in ['count', 'exists']) != (column == '') {
+		return error('model: ${owner}.${a.field} is marked @[laravel.model.${shown}], but an aggregate names a relationship and its model\'s column, as in WithSum(of: \'posts.votes\'), or a relationship alone for exists, as in WithExists(of: \'posts\')')
+	}
+	if relations[at].kind == .morph_to {
+		if a.function == 'count' {
+			return error('model: ${owner}.${a.field} counts a MorphTo relationship, which refers to one model, so it has no count: filter with has instead')
+		}
+		return error('model: ${owner}.${a.field} aggregates a MorphTo relationship, which refers to one model: filter with has instead')
+	}
+	fits := match a.function {
+		'count' { a.kind == 'integer' }
+		'sum' { a.kind in ['integer', 'float'] }
+		'avg' { a.kind == 'float' }
+		'exists' { a.kind == 'bool' }
+		else { true }
+	}
+	if !fits {
+		return error('model: ${owner}.${a.field} is marked @[laravel.model.${shown}], so it\'s ${aggregate_kinds[a.function]} or an optional one')
+	}
+	relations[at].aggregates << AggregateField{
+		function: a.function
+		column:   column
+		field:    a.field
+	}
+}
+
+// kind_of_value says what kind of value a field holds, for an aggregate.
+fn kind_of_value[F](_ F) string {
+	$if F is $int {
+		return 'integer'
+	} $else $if F is $float {
+		return 'float'
+	} $else $if F is bool {
+		return 'bool'
+	} $else $if F is string {
+		return 'string'
+	}
+	return 'other'
+}
+
+fn kind_of_optional[B](_ ?B) string {
+	holder := []B{len: 1}
+	return kind_of_value(holder[0])
+}
+
+fn collect_relations[T](m T, owner string, mut relations []&Relation, mut tagged []Tagged) ! {
 	$for field in T.fields {
 		$if field.is_embed {
-			collect_relations(m.$(field.name), owner, mut relations)!
+			collect_relations(m.$(field.name), owner, mut relations, mut tagged)!
 		} $else {
 			mark := mark_of(field.attrs)
+			for aggregate, function in aggregate_marks {
+				if meta.has(field.attrs, aggregate) {
+					mut kind := ''
+					$if field.typ is $option {
+						kind = kind_of_optional(m.$(field.name))
+					} $else {
+						kind = kind_of_value(m.$(field.name))
+					}
+					tagged << Tagged{
+						mark:     aggregate
+						function: function
+						of:       meta.value(field.attrs, aggregate, 'of') or { '' }
+						field:    field.name
+						kind:     kind
+					}
+				}
+			}
 			if mark != '' {
 				kind := marks[mark]
 				mut shape := 'other'
@@ -354,6 +527,10 @@ fn (r &Relation) keys(parent &Schema, target &Schema) !Keys {
 			foreign := either(r.foreign_key, str.snake(parent.name) + '_id')
 			return Keys{either(r.local_key, parent.key), target.table + '.' + foreign}
 		}
+		.has_one_through, .has_many_through {
+			hops := r.hops(parent, target)!
+			return hops.first.keys(parent, hops.between)
+		}
 		else {
 			return Keys{parent.key, r.join_table(parent, target) + '.' +
 				r.parent_column_for(parent)}
@@ -393,18 +570,109 @@ fn (r &Relation) related_column_for(target &Schema) string {
 // base starts a query of the related table. A query through a join table
 // joins it, so its remote column is there to filter by.
 fn (r &Relation) base(parent &Schema, target &Schema) !db.Query {
+	if r.kind.is_through() {
+		return r.through_base(parent, target)
+	}
 	mut q := db.table(target.table)
 	if r.kind.joined() {
 		table := r.join_table(parent, target)
-		q = q.join(table, table + '.' + r.related_column_for(target), '=', target.table +
-			'.' + target.key)
+		q = q.join(table, table + '.' + r.related_column_for(target), '=', target.table + '.' +
+			target.key)
 	}
 	return q
 }
 
-// rows starts a query of the related rows that the relationship holds.
-fn (r &Relation) rows(parent &Schema, target &Schema, _ []db.Value) !db.Query {
-	return r.base(parent, target)
+// rows starts a query of the related rows that the relationship holds:
+// the rows that base reaches, the ones its scope keeps, and with of_many,
+// the one it picks for each parent. With keys, it picks for the parents
+// with those keys only.
+fn (r &Relation) rows(parent &Schema, target &Schema, keys ?[]db.Value) !db.Query {
+	q := r.scoped(r.base(parent, target)!, target)!
+	of := r.of_many or { return q }
+
+	remote := r.keys(parent, target)!.remote
+	key := target.table + '.' + target.key
+	mut picked := q.select(key)
+	if wanted := keys {
+		picked = picked.where_in(remote, wanted)
+	}
+	if of.column != '' {
+		column := target.column(of.column)!
+		picked = picked.where_not_null(column)
+		picked = if of.desc { picked.order_by_desc(column) } else { picked.order_by(column) }
+	}
+	picked = if of.desc { picked.order_by_desc(key) } else { picked.order_by(key) }
+	return q.where_in_sub(key, picked.limit(1).limit_per(remote))
+}
+
+// scoped returns q, a query of the relationship's related rows, with the
+// clauses of the related model's scope that its scope option names.
+fn (r &Relation) scoped(q db.Query, target &Schema) !db.Query {
+	if r.scope == '' {
+		return q
+	}
+	hint := 'model: ${r.owner}.${r.name}\'s attribute has the option scope: ${r.scope}, so ${target.name} has the method `fn (m ${target.name}) scope(name string, q model.Builder[${target.name}]) ?model.Builder[${target.name}]` that returns the query for \'${r.scope}\''
+	if target.scopes == unsafe { nil } {
+		return error(hint)
+	}
+	return target.scopes(r.scope, q) or { return error(hint) }
+}
+
+// Hops are the relationships that a through relationship reaches its
+// models through: the parent's relationship to the model in between,
+// that model's schema, and its relationship to the related model.
+struct Hops {
+	first   &Relation
+	between &Schema
+	second  &Relation
+}
+
+fn (r &Relation) hops(parent &Schema, target &Schema) !Hops {
+	first := parent.relation(r.through[0])!
+	r.check_hop(parent, first)!
+	between := first.related()!
+	second := between.relation(r.through[1])!
+	r.check_hop(between, second)!
+	reached := second.related()!
+	if reached.name != target.name || reached.table != target.table {
+		return error('model: ${r.owner}.${r.name} reads ${target.name} models, but ${between.name}\'s ${second.name} reads ${reached.name} models')
+	}
+	return Hops{first, between, second}
+}
+
+// check_hop refuses a relationship that a through relationship can't
+// reach its rows through.
+fn (r &Relation) check_hop(s &Schema, hop &Relation) ! {
+	if hop.kind in [.has_one, .has_many, .morph_one, .morph_many] {
+		if hop.of_many == none {
+			return
+		}
+	}
+	return error('model: ${r.owner}.${r.name} reaches its models through ${s.name}\'s ${hop.name}, which is a ${hop.kind.mark()} relationship, but a through relationship reaches them through HasOne, HasMany, MorphOne, or MorphMany relationships without of_many')
+}
+
+// through_base starts a query of the related rows of a through
+// relationship: the rows of the relationship of the model in between,
+// joined to that model's table, so the parent's key is there to filter
+// by. It keeps the rows in between that the first relationship holds,
+// and the related rows that the second holds.
+fn (r &Relation) through_base(parent &Schema, target &Schema) !db.Query {
+	hops := r.hops(parent, target)!
+	k := hops.second.keys(hops.between, target)!
+	q := hops.second.rows(hops.between, target, none)!.join(hops.between.table, hops.between.table +
+		'.' + k.local, '=', k.remote)
+	return hops.first.scoped(q, hops.between)
+}
+
+// read_only refuses a write through a through relationship, which can't
+// choose the model in between that a new related model belongs to.
+fn (r &Relation) read_only(s &Schema, operation string) ! {
+	if !r.kind.is_through() {
+		return
+	}
+	first := s.relation(r.through[0])!
+	between := first.related()!
+	return error('model: ${operation} writes through ${s.name}\'s ${r.name}, but a through relationship only reads: write through ${between.name}\'s ${r.through[1]} relationship instead')
 }
 
 // selected returns the columns a query of the related models selects.
