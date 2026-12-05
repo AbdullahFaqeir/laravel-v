@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation is next |
+| 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation: the rules, messages, labels, nested and wildcard fields and database rules are done; typed request input is next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -459,6 +459,63 @@ Where models differ from the Go port's:
   interface and a list of models in `laravel.Options.Morphs`. A sum type
   has two models or more. V's JSON writes a sum type's value with its
   type's name in `_type`, which the Go port doesn't.
+
+## Phase 3: validation (in progress)
+
+`laravel.validation` checks input against rules on a struct's fields, as
+the Go port's `validation` package does, and its rules live in
+`laravel.validation.rule`:
+
+```v
+s := SignUp{}
+errs := validation.validate(ctx, &s, rule.field(&s.email, rule.required, rule.email),
+	rule.field(&s.password, rule.required, rule.password.min(12)),
+	rule.field(&s.tags, rule.each(rule.max(20))))!
+```
+
+Every rule of the Go port is here, with Laravel's English messages,
+labels, `:attribute` replacements, wildcards (`items.*.sku`), nested
+structs that bring their own rules, `rule.when` for conditional rules,
+`sometimes` fields, and `unique` and `exists` on the database. A V
+struct has no reflection, so a compile-time description of its fields
+("shape") stands in for Go's `reflect`.
+
+Several parts are ports of the Go libraries the rules rely on, checked
+against them case by case:
+
+- **`laravel.regexp`** for `regex` and `not_regex`: Go 1.27's RE2 syntax,
+  parser and errors, with a linear-time matcher. 50,355 patterns (Go's own
+  regexp tests, RE2's search tests and random patterns) and 1.2 million
+  matches agree with Go.
+- **`laravel.idna`** for `email` and `url` host names: Go's IDNA and NFC.
+  3,557 IDNA and 30,067 NFC cases agree.
+- **`laravel.unicode`**: Go 1.27's Unicode 17 tables for letters, case
+  mapping and the `alpha` rules.
+- **`date_format`** takes Go time layouts (`'02/01/2006'`), through a port
+  of `time.Parse` and `Time.Format`; 43,000 cases agree with Go run in UTC.
+- **`timezone`** takes the names of Go 1.27's embedded tzdata (2026c).
+- **`laravel.numeric`** and **`laravel.date`**: exact decimals and civil
+  dates, for `decimal`, `multiple_of` and the date rules.
+
+Laravel's own fixtures, as the Go port keeps them, pass in all ten files
+(dates, sizes, decimals, membership, shapes, patterns, addresses and
+the rule catalog), but for the cases V can't express, which are marked. About
+70 of the Go port's rule tests are ported in `rule/rule_test.v`.
+
+Where it differs from the Go port:
+
+- V enums read as their names, as Go's text-marshaled enums do, and a
+  database rule passes an enum as its number.
+- An empty list reads as null when a struct is checked alone: V's lists
+  have no nil.
+- `rule.text` is Go's `String` rule, `rule.one_of` is `In` and
+  `validation.rules_for` is `For` (`in`, `string` and `for` are V names).
+- A field that is an option is named with `rule.field_named('bio', ...)`:
+  V can't take the address of an option field.
+- The Go tests that expect a panic aren't ported: a V test can't recover
+  from one.
+- `date_format` and `timezone` behave as Go does on a server whose local
+  zone is UTC and that has no zoneinfo files of its own beyond Go's.
 
 ## Differences from the Go port
 

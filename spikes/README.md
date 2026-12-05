@@ -50,6 +50,18 @@ All spikes build with `-W` (warnings are errors).
 | A smart cast doesn't survive `unsafe { v }`: after `if v is &T { x := unsafe { v } }`, `x` is still the interface in C | Return the cast value from a small function |
 | A function in `module main` named like a C library function, such as `mysql_options`, fails to compile | Give it another name; functions in other modules are prefixed |
 | Two builds of the same source give different binaries: the debug information holds a temporary path | Hash the source, not the binary, to tell whether something changed |
+| Inside `$for`, `shape_of[field.typ]` can't be taken as a function value | Pass a pointer to the field to a helper and call the builder directly |
+| `&s.field` is refused for an option field, even in `unsafe` | Name the field (`field_named('bio', ...)`) |
+| A smart cast inside a `return match` expression's branch miscompiles (`string__str(value)`) | Use a statement `match` with a `return` in each branch |
+| A `match` expression whose branches mix a const struct and an interface value miscompiles | Choose in a function that returns from each branch |
+| Struct fields named `max_int` or `min_int` collide with C macros | Rename the field and keep the JSON name with `@[json]` |
+| `&SumType(vcalloc(..))` miscompiles | Box the value in a struct |
+| `rune` is unsigned, so `rune(-1) < 0` is false | Use `i32` where -1 means "none" |
+| `!?T` (a result of an option) isn't allowed, nor `IError` in a multi-return | Return `(T, bool)` |
+| `C.strtod` reads 0 without its header | `#include <stdlib.h>` |
+| Escaped names such as `m.@in` don't work across modules | Name them otherwise (`one_of`, `rules_for`) |
+| A map value read from a `const` must be cloned | `.clone()` it |
+| A test's `@VMODROOT` is the test's module root, not the repository's | Use `@DIR` for test data |
 
 These should be reported upstream to vlang/v with minimal reproductions.
 
