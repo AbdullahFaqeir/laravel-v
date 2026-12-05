@@ -1372,3 +1372,196 @@ fn test_model_queries_cursor_paginate_by_qualified_columns() {
 		assert by_id.items().map(it.title) == ['Hello', 'Popular']
 	}
 }
+
+// replica_url names another database on the server of a URL.
+fn replica_url(url string, database string) string {
+	return url.all_before_last('/') + '/' + database
+}
+
+fn test_writes_read_their_rows_back_from_the_writer() {
+	for variable in ['LARAVEL_TEST_MYSQL_URL', 'LARAVEL_TEST_MARIADB_URL'] {
+		url := os.getenv(variable)
+		if url == '' {
+			continue
+		}
+		// The database returns no written rows, so a write reads them back,
+		// from the writer and not from the empty replica.
+		mut ctx := context.Context(context.background())
+		for one in contexts() {
+			if db.dialect_of(one)! in [.mysql, .mariadb] && db.dialect_of(one)!.str() == url.all_before(':') {
+				ctx = one
+			}
+		}
+		db.exec(ctx, 'create database if not exists modeltest_replica')!
+		for table in ['modeltest_posts', 'modeltest_tickets'] {
+			db.exec(ctx, 'drop table if exists modeltest_replica.${table}')!
+			db.exec(ctx, 'create table modeltest_replica.${table} like ${table}')!
+		}
+		database := db.open(
+			drivers:     [mysql.driver]
+			connections: {
+				'default': db.Connection{
+					url:        url
+					read_hosts: [replica_url(url, 'modeltest_replica')]
+				}
+			}
+		)!
+		mut bg := context.background()
+		replicated := db.with_database(bg, database)
+
+		mut post := Post{
+			title: 'Fresh'
+			slug:  'fresh'
+		}
+		create(replicated, mut post)!
+		assert post.id != 0 && post.status == 'draft'
+		update(replicated, mut post, {
+			'title': db.Value('Edited')
+		})!
+		assert post.title == 'Edited'
+		increment(replicated, mut post, 'votes', 3)!
+		assert post.votes == 3
+		post.status = 'published'
+		save(replicated, mut post)!
+		assert post.status == 'published' && post.updated_at != none
+
+		mut ticket := Ticket{}
+		create(replicated, mut ticket)!
+		assert ticket.id != 0 && ticket.priority == 3
+	}
+}
+
+fn test_first_or_create_and_update_or_create_read_from_the_writer() {
+	dir := os.join_path(os.temp_dir(), 'laravel_model_replicas_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	writer_url := 'sqlite://${dir}/writer.sqlite'
+	replica_url_ := 'sqlite://${dir}/replica.sqlite'
+	open_one := fn (url string, read_hosts []string) !context.Context {
+		database := db.open(
+			drivers:     [sqlite.driver]
+			connections: {
+				'default': db.Connection{
+					url:        url
+					read_hosts: read_hosts
+				}
+			}
+		)!
+		mut bg := context.background()
+		return db.with_database(bg, database)
+	}
+	writer := open_one(writer_url, [])!
+	replica := open_one(replica_url_, [])!
+	table := "create table modeltest_posts (id integer primary key autoincrement, title varchar(255) not null, slug varchar(255) not null unique, body text null, votes integer not null default 0, status varchar(20) not null default 'draft', published_at datetime null, created_at datetime null, updated_at datetime null)"
+	db.exec(writer, table)!
+	db.exec(replica, table)!
+
+	// A row on both, with stale values on the replica.
+	mut primary := Post{
+		title:  'Primary'
+		slug:   'stale'
+		status: 'published'
+	}
+	create(writer, mut primary)!
+	mut stale := Post{
+		title:  'Replica'
+		slug:   'stale'
+		status: 'draft'
+	}
+	create(replica, mut stale)!
+	// Rows only on the writer, as replication lag leaves them.
+	mut writer_only := Post{
+		title:  'WriterOnly'
+		slug:   'writer-only'
+		status: 'draft'
+	}
+	create(writer, mut writer_only)!
+	mut update_only := Post{
+		title:  'UpdateOnly'
+		slug:   'update-only'
+		status: 'draft'
+	}
+	create(writer, mut update_only)!
+
+	replicated := open_one(writer_url, [replica_url_])!
+	fresh_request := fn [replicated] () context.Context {
+		return db.track_writes(replicated)
+	}
+
+	// An ordinary read goes to the replica before any write.
+	assert query[Post]().where('slug', '=', 'stale').first(fresh_request())!.title == 'Replica'
+
+	// first_or_create reads the writer's row, not the replica's stale copy.
+	mut found, mut created := first_or_create[Post](fresh_request(), {
+		'slug': db.Value('stale')
+	}, {
+		'title': db.Value('Ignored')
+	})!
+	assert !created && found.title == 'Primary' && found.status == 'published'
+
+	// It finds a row only the writer has, on a column that isn't unique,
+	// without inserting another.
+	found, created = first_or_create[Post](fresh_request(), {
+		'title': db.Value('WriterOnly')
+	}, {
+		'slug': db.Value('duplicate')
+	})!
+	assert !created && found.slug == 'writer-only'
+	assert query[Post]().where('title', '=', 'WriterOnly').count(writer)! == 1
+
+	// update_or_create reads the writer's row, so the update's check of
+	// what changed doesn't skip setting a column back to the value the
+	// lagging replica still holds.
+	found, created = update_or_create[Post](fresh_request(), {
+		'slug': db.Value('stale')
+	}, {
+		'status': db.Value('draft')
+	})!
+	assert !created && found.title == 'Primary' && found.status == 'draft'
+	assert find_post(writer, 'stale').status == 'draft'
+
+	found, created = update_or_create[Post](fresh_request(), {
+		'title': db.Value('UpdateOnly')
+	}, {
+		'slug':   db.Value('update-only-new')
+		'status': 'published'
+	})!
+	assert !created && found.slug == 'update-only-new' && found.status == 'published'
+	assert query[Post]().where('title', '=', 'UpdateOnly').count(writer)! == 1
+
+	// In a transaction on a replicated connection, both stay on the
+	// transaction and roll back with it.
+	db.transaction(fresh_request(), fn (tx context.Context) ! {
+		mut in_tx := Post{
+			title:  'InTx'
+			slug:   'in-tx'
+			status: 'published'
+		}
+		create(tx, mut in_tx)!
+		got, was_created := first_or_create[Post](tx, {
+			'slug': db.Value('in-tx')
+		}, {
+			'title': db.Value('Ignored')
+		})!
+		assert !was_created && got.id == in_tx.id && got.title == 'InTx'
+		changed, changed_created := update_or_create[Post](tx, {
+			'slug': db.Value('in-tx')
+		}, {
+			'status': db.Value('draft')
+		})!
+		assert !changed_created && changed.status == 'draft'
+		_, made := first_or_create[Post](tx, {
+			'slug': db.Value('tx-created')
+		}, {
+			'title': db.Value('TxCreated')
+		})!
+		assert made
+		return error('rollback')
+	}) or { assert err.msg() == 'rollback' }
+	for slug in ['in-tx', 'tx-created'] {
+		assert !query[Post]().where('slug', '=', slug).exists(writer)!
+	}
+}
