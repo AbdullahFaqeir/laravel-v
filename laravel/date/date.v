@@ -47,8 +47,22 @@ pub fn (mut c Clock) run() {
 	c.mu.unlock()
 }
 
-// clock returns the clock of the application a context belongs to.
+const clock_key = 'laravel.date.clock'
+
+// with_clock returns a copy of ctx whose time is the clock's, for code
+// that runs outside an application, such as a store's own tests.
+pub fn with_clock(ctx context.Context, c &Clock) context.Context {
+	return context.with_value(ctx, clock_key, context.Any(c))
+}
+
+// clock returns the clock of the application a context belongs to, or the
+// clock with_clock gave it.
 pub fn clock(ctx context.Context) ?&Clock {
+	if found := ctx.value(clock_key) {
+		if found is &Clock {
+			return found
+		}
+	}
 	mut services := container.from(ctx)?
 	return services.built[Clock]()
 }

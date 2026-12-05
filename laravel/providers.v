@@ -1,5 +1,6 @@
 module laravel
 
+import laravel.cache
 import laravel.config
 import laravel.console
 import laravel.container
@@ -60,6 +61,7 @@ mut:
 	seeders    []Seeder
 	listeners  []event.Listener
 	views      []fn (mut v view.Config, cfg &config.Config)
+	caches     map[string]cache.Store
 }
 
 // config is the application's final configuration, after every provider's
@@ -179,6 +181,12 @@ pub fn (mut r Registrar) seeders(seeders []Seeder) {
 //	})
 pub fn (mut r Registrar) views(configure fn (mut v view.Config, cfg &config.Config)) {
 	r.views << configure
+}
+
+// cache_store registers a cache store by name, such as a Memcached store,
+// for CACHE_STORE, CACHE_FAILOVER_STORES and cache.use to name.
+pub fn (mut r Registrar) cache_store(name string, store cache.Store) {
+	r.caches[name] = store
 }
 
 pub fn (mut r Registrar) listeners(listeners ...event.Listener) {

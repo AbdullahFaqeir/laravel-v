@@ -3,6 +3,7 @@ module laravel
 import crypto.rand
 import os
 import time
+import laravel.cache
 import laravel.config
 import laravel.db
 import laravel.head
@@ -34,6 +35,7 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 		files:  a.app.config.server.max_file_uploads
 	})
 	a.trim_trailing_slashes(mut r)
+	r.ctx = cache.with_memos(r.ctx)
 	r.ctx = head.new_context(r.ctx, a.head, head.Page{
 		name:  a.app.config.app.name
 		root:  r.root()

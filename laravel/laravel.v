@@ -3,6 +3,7 @@ module laravel
 
 import context
 import os
+import laravel.cache
 import laravel.config
 import laravel.console
 import laravel.container
@@ -127,6 +128,12 @@ pub:
 	// namespaces, and filters and functions of your own. It runs after the
 	// packages' providers configure theirs.
 	with_views fn (mut v view.Config, cfg &config.Config) = unsafe { nil }
+	// cache replaces the application's default cache store with a store of
+	// your own; CACHE_STORE names it otherwise.
+	cache ?cache.Store
+	// cache_stores registers more cache stores by name, such as a Memcached
+	// store, for CACHE_STORE, CACHE_FAILOVER_STORES and cache.use to name.
+	cache_stores map[string]cache.Store
 	// head is the <head> metadata every page starts from: its defaults, and
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
@@ -302,6 +309,12 @@ pub fn new(opts Options) !&Application {
 	}
 	app.views = foundation.Views(view.new(views, &app.config))
 
+	mut cache_stores := registrar.caches.clone()
+	for name, own in opts.cache_stores {
+		cache_stores[name] = own
+	}
+	caches, cache_problems := app_caches(&app.config, settings, cache_stores, opts.cache)
+
 	store, store_problem := session_store(&app.config, root, settings)
 	mut m := Middleware{
 		global: [web.Middleware(middleware.SpoofMethods{})]
@@ -357,6 +370,7 @@ pub fn new(opts Options) !&Application {
 	problems << database_problems
 	problems << provider_problems
 	problems << users_problems
+	problems << cache_problems
 	problems << db.check_migrations(migrations)
 	problems << check_seeders(seeders)
 	mut command_names := map[string]bool{}
@@ -386,6 +400,7 @@ pub fn new(opts Options) !&Application {
 	listeners << opts.listeners
 	app.events = event.new(listeners)
 	mut bg := log.with_logger(context.background(), logger)
+	bg = cache.with_caches(bg, caches)
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
 

@@ -1,0 +1,138 @@
+module cache
+
+import context
+import time
+import laravel.log
+import laravel.tracing
+
+// Traced runs a cache's operations on its store, each in a span of the
+// context's span when it's traced, and logs each key it reads, writes or
+// removes at the debug level, without the key's prefix or its value.
+struct Traced {
+mut:
+	store  Store
+	prefix string
+}
+
+// ops returns the cache's store, with its operations traced and logged.
+fn (c &Cache) ops() Traced {
+	return Traced{
+		store:  c.store
+		prefix: c.prefix
+	}
+}
+
+fn (mut t Traced) get(ctx context.Context, key string) !([]u8, bool) {
+	sctx, mut span := t.start(ctx, 'cache.get', key)
+	value, found := t.store.get(sctx, key) or {
+		end(mut span, err)
+		return err
+	}
+	t.log(sctx, if found { 'cache hit' } else { 'cache missed' }, key)
+	if mut s := span {
+		s.set(tracing.Attr{'cache.hit', found.str()})
+		s.end(none)
+	}
+	return value, found
+}
+
+fn (mut t Traced) put(ctx context.Context, key string, value []u8, ttl time.Duration) ! {
+	sctx, mut span := t.start(ctx, 'cache.put', key)
+	t.store.put(sctx, key, value, ttl) or {
+		end(mut span, err)
+		return err
+	}
+	t.log(sctx, 'cache written', key)
+	end(mut span, none)
+}
+
+fn (mut t Traced) compare_and_swap(ctx context.Context, key string, old ?[]u8, value []u8, ttl time.Duration) !bool {
+	sctx, mut span := t.start(ctx, 'cache.put', key)
+	swapped := t.store.compare_and_swap(sctx, key, old, value, ttl) or {
+		end(mut span, err)
+		return err
+	}
+	if swapped {
+		t.log(sctx, 'cache written', key)
+	}
+	end(mut span, none)
+	return swapped
+}
+
+fn (mut t Traced) increment(ctx context.Context, key string, by i64) !(i64, bool) {
+	sctx, mut span := t.start(ctx, 'cache.increment', key)
+	total, found := t.store.increment(sctx, key, by) or {
+		end(mut span, err)
+		return err
+	}
+	if found {
+		t.log(sctx, 'cache written', key)
+	}
+	end(mut span, none)
+	return total, found
+}
+
+fn (mut t Traced) forget(ctx context.Context, key string) ! {
+	sctx, mut span := t.start(ctx, 'cache.remove', key)
+	t.store.forget(sctx, key) or {
+		end(mut span, err)
+		return err
+	}
+	t.log(sctx, 'cache forgotten', key)
+	end(mut span, none)
+}
+
+fn (mut t Traced) flush(ctx context.Context) ! {
+	sctx, mut span := t.start(ctx, 'cache.flush', '')
+	t.store.flush(sctx) or {
+		end(mut span, err)
+		return err
+	}
+	t.log(sctx, 'cache flushed', '')
+	end(mut span, none)
+}
+
+// log logs a message for the key, without its prefix, on the logger of the
+// application ctx carries.
+fn (t &Traced) log(ctx context.Context, message string, key string) {
+	logger := log.from(ctx)
+	if !logger.enabled(ctx, log.level_debug) {
+		return
+	}
+	mut attrs := [log.attr('store', store_name(t.store))]
+	if key != '' {
+		attrs << log.attr('key', key.trim_string_left(t.prefix))
+	}
+	logger.debug(ctx, message, ...attrs)
+}
+
+// start starts an operation's span, or none when ctx isn't traced.
+fn (t &Traced) start(ctx context.Context, operation string, key string) (context.Context, ?tracing.Span) {
+	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
+	mut attrs := [tracing.Attr{'cache.store', store_name(t.store)}]
+	if key != '' {
+		attrs << tracing.Attr{'cache.key', key.trim_string_left(t.prefix)}
+	}
+	sctx, span := tracer.start(ctx, operation, .client, time.now(), attrs)
+	return sctx, span
+}
+
+fn end(mut span ?tracing.Span, failed ?IError) {
+	if mut s := span {
+		s.end(failed)
+	}
+}
+
+// store_name names a store for its logs and spans: memory, database,
+// failover or discard for this module's stores, and the module's name for
+// another's.
+fn store_name(store Store) string {
+	name := store.type_name().trim_left('&')
+	return match name.all_after_last('.') {
+		'MemoryStore' { 'memory' }
+		'DatabaseStore' { 'database' }
+		'FailoverStore' { 'failover' }
+		'DiscardStore' { 'discard' }
+		else { name.all_before_last('.').all_after_last('.') }
+	}
+}

@@ -7,6 +7,7 @@ import fasthttp
 import net
 import sync.stdatomic
 import net.http
+import laravel.cache
 import laravel.console
 import laravel.crypt
 import laravel.db
@@ -23,7 +24,7 @@ pub fn (mut a Application) call(words []string) int {
 }
 
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
-	mut ctx := db.track_writes(a.context())
+	mut ctx := cache.with_memos(db.track_writes(a.context()))
 	// Every line a command logs records its name, but for a long-running
 	// one, such as serve, whose requests tag their own lines.
 	if name != 'serve' {
@@ -58,6 +59,7 @@ pub fn (mut a Application) run_command(name string, mut c console.Console) int {
 // finish_command logs that a command finished, with its exit code and
 // duration, at the debug level.
 fn (a &Application) finish_command(ctx context.Context, code int, started time.Time) {
+	cache.wait(ctx)
 	a.logger.debug(ctx, 'command finished', log.attr('exit_code', code), log.attr('duration_ms',
 		f64(time.since(started).microseconds()) / 1000))
 }
@@ -91,6 +93,8 @@ fn builtin_commands() []console.Command {
 		Builtin{'db:wipe', 'Drop all tables'},
 		Builtin{'make:migration', 'Create a migration (--create=table, --table=table)'},
 		Builtin{'key:generate', 'Generate an application key (--show, --force)'},
+		Builtin{'cache:clear', 'Clear the application cache (STORE: the store to clear, or CACHE_STORE\'s)'},
+		Builtin{'cache:prune', 'Prune expired cache entries (STORE: the store to prune, or CACHE_STORE\'s)'},
 	]
 }
 
@@ -130,6 +134,18 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 				['Debug Mode', if cfg.app.debug { 'ENABLED' } else { 'OFF' }],
 				['URL', cfg.app.url],
 			])
+		}
+		'cache:clear' {
+			a.clear_cache(ctx, mut c) or {
+				c.error(err.msg())
+				return 1
+			}
+		}
+		'cache:prune' {
+			a.prune_cache(ctx, mut c) or {
+				c.error(err.msg())
+				return 1
+			}
 		}
 		'key:generate' {
 			a.generate_key(mut c) or {
@@ -319,4 +335,31 @@ fn (a &Application) handle_into(mut r web.Request, mut res web.Response) {
 		}
 	}
 	res = a.handle(mut r)
+}
+
+fn (a &Application) clear_cache(ctx context.Context, mut c console.Console) ! {
+	store, name := a.command_cache(ctx, c.args)!
+	store.flush(ctx)!
+	if store.store().type_name().ends_with('MemoryStore') {
+		c.warn('Cache store `${name}` only reaches this process, so other processes keep their entries.')
+	}
+	c.success('Cache store `${name}` cleared.')
+}
+
+fn (a &Application) prune_cache(ctx context.Context, mut c console.Console) ! {
+	store, name := a.command_cache(ctx, c.args)!
+	if !store.prune(ctx)! {
+		c.info("Cache store `${name}` expires its entries itself, so there's nothing to prune.")
+		return
+	}
+	c.success('Expired entries pruned from cache store `${name}`.')
+}
+
+// command_cache returns the cache store a cache command's arguments name,
+// or the application's cache without one, and the store's name.
+fn (a &Application) command_cache(ctx context.Context, args []string) !(&cache.Cache, string) {
+	if args.len == 0 {
+		return cache.from(ctx), a.app.config.cache.store
+	}
+	return cache.named_store(ctx, args[0])!, args[0]
 }
