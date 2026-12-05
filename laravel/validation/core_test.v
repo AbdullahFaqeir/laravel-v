@@ -66,3 +66,37 @@ fn test_direct_struct() {
 	}
 	assert errs.map(it.field) == ['title', 'content', 'address.street', 'lastName']
 }
+
+struct MapMember {
+	role string
+}
+
+fn (m &MapMember) rules() Rules {
+	return rules_for(m, field_rules(&m.role, [Rule(Need{})]))
+}
+
+
+struct MapsOfStructs {
+	users  map[string]?&MapMember
+	nested map[string]map[string]MapMember
+	list   []?&MapMember
+}
+
+// Items of maps of maps and maps of options are read where they are, not
+// through addresses V doesn't keep.
+fn test_maps_of_maps_and_options_reach_their_items() {
+	f := MapsOfStructs{
+		users:  {
+			'a': ?&MapMember(&MapMember{})
+			'n': ?&MapMember(none)
+		}
+		nested: {
+			'x': {
+				'y': MapMember{}
+			}
+		}
+		list:   [?&MapMember(&MapMember{})]
+	}
+	errs := validate(context.background(), &f) or { panic(err) }
+	assert errs.map(it.field) == ['users.a.role', 'nested.x.y.role', 'list.0.role']
+}

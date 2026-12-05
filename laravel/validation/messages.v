@@ -52,18 +52,32 @@ pub fn replace(text string, values map[string]string) string {
 	mut b := strings.new_builder(text.len)
 	mut i := 0
 	outer: for i < text.len {
-		for name in names {
-			old := ':' + name
-			if text[i..].starts_with(old) {
-				b.write_string(values[name] or { '' })
-				i += old.len
-				continue outer
+		if text[i] == `:` {
+			for name in names {
+				if has_at(text, i + 1, name) {
+					b.write_string(values[name] or { '' })
+					i += name.len + 1
+					continue outer
+				}
 			}
 		}
 		b.write_u8(text[i])
 		i++
 	}
 	return b.str()
+}
+
+// has_at reports whether text holds word at byte i.
+fn has_at(text string, i int, word string) bool {
+	if i + word.len > text.len {
+		return false
+	}
+	for k in 0 .. word.len {
+		if text[i + k] != word[k] {
+			return false
+		}
+	}
+	return true
 }
 
 fn default_message(rule string, kind Kind) string {
