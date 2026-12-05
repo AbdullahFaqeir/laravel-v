@@ -4,6 +4,7 @@ import net.http
 import os
 import net.http.mime
 import json2
+import laravel.cookie
 import laravel.urls
 
 // Then runs when the response is finished, with the request in hand. An
@@ -18,6 +19,9 @@ pub mut:
 	// err holds a failure from fail; it is rendered for the request (as
 	// JSON or a page) before the response leaves the handler's layer.
 	err ?IError
+	// cookies are sent with the response, each with the session cookie's
+	// attributes where it has none. Middleware may change them.
+	cookies []cookie.Cookie
 mut:
 	thens []Then
 }

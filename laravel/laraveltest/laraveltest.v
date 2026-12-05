@@ -4,10 +4,13 @@
 module laraveltest
 
 import context
+import sync
 import time
 import json2
 import laravel
 import laravel.console
+import laravel.cookie
+import laravel.crypt
 import laravel.date
 import laravel.db
 import laravel.model
@@ -69,6 +72,85 @@ mut:
 	tx     &db.Transaction = unsafe { nil }
 	closed bool
 	faker  &factory.Faker = unsafe { nil }
+	// jar holds the cookies responses set, as a browser does; every client
+	// made from this one shares it.
+	jar &Jar = &Jar{}
+	// plain are the cookies with_cookie sends as they are, escaped.
+	plain map[string]string
+}
+
+// Jar holds the cookies responses set, escaped, as a browser holds them.
+@[heap]
+pub struct Jar {
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	cookies map[string]string
+}
+
+fn (mut j Jar) all() map[string]string {
+	j.mu.lock()
+	defer {
+		j.mu.unlock()
+	}
+	return j.cookies.clone()
+}
+
+fn (mut j Jar) set(name string, value string) {
+	j.mu.lock()
+	j.cookies[name] = value
+	j.mu.unlock()
+}
+
+// keep stores the cookies a response sets, and drops those it removes.
+fn (mut j Jar) keep(set []cookie.Cookie) {
+	j.mu.lock()
+	defer {
+		j.mu.unlock()
+	}
+	for c in set {
+		if removes(c) {
+			j.cookies.delete(c.name)
+		} else {
+			j.cookies[c.name] = c.value
+		}
+	}
+}
+
+// removes reports whether a cookie a response sets tells the browser to
+// remove it.
+fn removes(c cookie.Cookie) bool {
+	return c.max_age < 0 || (c.max_age == 0 && c.expires.year > 1
+		&& c.expires.unix() <= time.now().unix())
+}
+
+// with_cookie returns a copy of c that sends a cookie with a plain value
+// on every request; handlers read it as given, without decryption. The
+// copy shares the cookies responses set with c.
+pub fn (c &Client) with_cookie(name string, value string) &Client {
+	mut clone := &Client{
+		...*c
+		plain: c.plain.clone()
+	}
+	clone.plain[name] = cookie.escape(value)
+	return clone
+}
+
+// set_cookie puts a cookie in the shared jar, as if a response had set
+// it; middleware reads it as a browser's, so pass an encrypted value for
+// an encrypted cookie.
+pub fn (c &Client) set_cookie(name string, value string) {
+	mut j := c.jar
+	j.set(name, cookie.escape(value))
+}
+
+// new_browser returns a client of the same application with an empty
+// cookie jar, as a second browser in the same test.
+pub fn (c &Client) new_browser() &Client {
+	return &Client{
+		...*c
+		jar:   &Jar{}
+		plain: map[string]string{}
+	}
 }
 
 // new builds the application from opts for a test. A startup problem fails
@@ -216,14 +298,46 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 		r.header.add_custom(k, v) or {}
 	}
 	r.body = opts.body
+	mut jar := c.jar
+	mut sent := jar.all()
+	for name, value in c.plain {
+		sent[name] = value
+	}
+	given := cookie.read_cookies(r.header.custom_values('Cookie')).map(it.name)
+	mut plain := []string{}
+	mut pairs := []string{}
+	mut names := sent.keys()
+	names.sort()
+	for name in names {
+		if name in given {
+			continue
+		}
+		pairs << '${name}=${sent[name]}'
+		if name in c.plain {
+			plain << name
+		}
+	}
+	if pairs.len > 0 {
+		r.header.add_custom('Cookie', pairs.join('; ')) or {}
+	}
+	r.set_plain_cookies(plain)
 	mut res := c.app.handle(mut r)
 	if method.to_upper() == 'HEAD' {
 		res.body = ''
 	}
+	mut set := []cookie.Cookie{}
+	for line in res.header.custom_values('Set-Cookie') {
+		if parsed := cookie.parse_set_cookie(line) {
+			set << parsed
+		}
+	}
+	jar.keep(set)
 	return TestResponse{
-		res:    res
-		method: method
-		target: target
+		res:     res
+		method:  method
+		target:  target
+		cookies: set
+		ctx:     r.ctx
 	}
 }
 
@@ -488,6 +602,77 @@ pub:
 	res    web.Response
 	method string
 	target string
+	// cookies are the cookies the response set, as sent.
+	cookies []cookie.Cookie
+	ctx     context.Context = context.background()
+}
+
+// cookie returns the last cookie the response set under name, its value
+// unescaped and, when the route encrypts cookies, decrypted.
+pub fn (t TestResponse) cookie(name string) ?cookie.Cookie {
+	for i := t.cookies.len - 1; i >= 0; i-- {
+		set := t.cookies[i]
+		if set.name != name {
+			continue
+		}
+		mut plain := set
+		plain.value = cookie.unescape(set.value)
+		if encrypter := crypt.from(t.ctx) {
+			if value := cookie.decrypt(encrypter, name, plain.value) {
+				plain.value = value
+			}
+		}
+		return plain
+	}
+	return none
+}
+
+// assert_cookie fails unless the response sets the cookie to value,
+// comparing the decrypted value when it is encrypted.
+pub fn (t TestResponse) assert_cookie(name string, value string) TestResponse {
+	set := t.cookie(name) or {
+		t.fail('the response doesn\'t set the cookie "${name}"')
+		return t
+	}
+	if removes(set) {
+		t.fail('the response removes the cookie "${name}", want it set to "${value}"')
+	} else if set.value != value {
+		t.fail('the cookie "${name}" is "${set.value}", want "${value}"')
+	}
+	return t
+}
+
+// assert_cookie_expired fails unless the response removes the cookie.
+pub fn (t TestResponse) assert_cookie_expired(name string) TestResponse {
+	set := t.cookie(name) or {
+		t.fail('the response doesn\'t mention the cookie "${name}", want it removed')
+		return t
+	}
+	if !removes(set) {
+		t.fail('the response sets the cookie "${name}", want it removed')
+	}
+	return t
+}
+
+// assert_cookie_present fails unless the response sets the cookie to any
+// value that isn't expired.
+pub fn (t TestResponse) assert_cookie_present(name string) TestResponse {
+	set := t.cookie(name) or {
+		t.fail('the response doesn\'t set the cookie "${name}"')
+		return t
+	}
+	if removes(set) {
+		t.fail('the response removes the cookie "${name}", want it set')
+	}
+	return t
+}
+
+// assert_cookie_missing fails if the response sets or removes the cookie.
+pub fn (t TestResponse) assert_cookie_missing(name string) TestResponse {
+	if _ := t.cookie(name) {
+		t.fail('the response sets the cookie "${name}", want it missing')
+	}
+	return t
 }
 
 fn (t TestResponse) fail(msg string) {

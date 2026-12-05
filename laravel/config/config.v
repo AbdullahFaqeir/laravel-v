@@ -109,6 +109,7 @@ pub mut:
 	hashing  Hashing
 	log      Log
 	cloud    LaravelCloud
+	session  Session
 }
 
 // Hashing holds the password hashing configuration.
@@ -159,6 +160,7 @@ fn parse_cipher(s string) !crypt.Cipher {
 
 // from_env builds the configuration, recording invalid values on env.
 pub fn from_env(mut env Env) Config {
+	name := env.string('APP_NAME', 'Laravel')
 	return Config{
 		app:    App{
 			name:          env.string('APP_NAME', 'Laravel')
@@ -189,6 +191,7 @@ pub fn from_env(mut env Env) Config {
 			rounds: env.value('BCRYPT_ROUNDS', 12, parse_rounds)
 		}
 		log:      log_from_env(mut env)
+		session:  session_from_env(mut env, name)
 		cloud:    LaravelCloud{
 			socket: env.string('LARAVEL_CLOUD_LOG_SOCKET', 'unix:///tmp/cloud-init.sock')
 		}
