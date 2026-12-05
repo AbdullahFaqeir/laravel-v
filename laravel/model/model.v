@@ -452,7 +452,21 @@ pub fn destroy[T](ctx context.Context, keys ...db.Value) !i64 {
 
 // refresh reads a model's row again into the model.
 pub fn refresh[T](ctx context.Context, mut m T) ! {
-	m = fresh(ctx, m)!
+	refuse_join_row[T]('refresh')!
+	m = query[T]().with(held_relations(m)).where(key_column, '=', key_of(m)).first(ctx)!
+}
+
+// held_relations names the relationships whose fields hold a value.
+fn held_relations[T](m T) []string {
+	mut held := []string{}
+	$for field in T.fields {
+		$if field.typ is $option {
+			if mark_of(field.attrs) != '' && is_held(m.$(field.name)) {
+				held << field.name
+			}
+		}
+	}
+	return held
 }
 
 // fresh returns a model's row as it is now, and leaves the model alone.
