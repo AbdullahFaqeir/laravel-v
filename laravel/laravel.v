@@ -17,6 +17,7 @@ import laravel.log
 import laravel.mail
 import laravel.foundation
 import laravel.middleware
+import laravel.queue
 import laravel.routing
 import laravel.session
 import laravel.vite
@@ -140,6 +141,12 @@ pub:
 	// transport, for MAIL_MAILER, config.mail.failover and mail.use to
 	// name. One named log or resend replaces Laravel's.
 	mailers map[string]mail.Transport
+	// jobs lists the job types the application dispatches and its workers
+	// run: [queue.job[jobs.ProcessPodcast]()].
+	jobs []queue.Definition
+	// queue_connections adds queue connections with drivers of their own,
+	// or replaces those config.queue names.
+	queue_connections map[string]queue.Connection
 	// head is the <head> metadata every page starts from: its defaults, and
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
@@ -326,6 +333,11 @@ pub fn new(opts Options) !&Application {
 	caches, cache_problems := app_caches(&app.config, settings, cache_stores, opts.cache)
 	mailers, mail_problems := app_mailers(&app.config, logger, root, registrar.mailers,
 		opts.mailers)
+	mut jobs := registrar.jobs.clone()
+	jobs << opts.jobs
+	jobs << mail.delivery_job()
+	queued, queue_problems := app_queue(&app.config, settings, logger, caches.default_cache,
+		jobs, registrar.queue_connections, opts.queue_connections)
 
 	store, store_problem := session_store(&app.config, root, settings)
 	mut m := Middleware{
@@ -387,6 +399,7 @@ pub fn new(opts Options) !&Application {
 	problems << users_problems
 	problems << cache_problems
 	problems << mail_problems
+	problems << queue_problems
 	problems << db.check_migrations(migrations)
 	problems << check_seeders(seeders)
 	mut command_names := map[string]bool{}
@@ -418,6 +431,7 @@ pub fn new(opts Options) !&Application {
 	mut bg := log.with_logger(context.background(), logger)
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
+	bg = queue.with_queue(bg, queued)
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
 

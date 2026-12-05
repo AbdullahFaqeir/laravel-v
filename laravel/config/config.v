@@ -117,6 +117,63 @@ pub mut:
 	cache    Cache
 	inertia  Inertia
 	mail     Mail
+	queue    Queue
+}
+
+// Queue holds the queue's settings: its connections, and where failed
+// jobs are kept.
+pub struct Queue {
+pub mut:
+	// default names the connection jobs go to when a dispatch names none,
+	// from QUEUE_CONNECTION: database when DATABASE_URL is set, and sync
+	// otherwise.
+	default string = 'sync'
+	// connections are the queue connections by name: database, sync and
+	// discard. Add an entry for another, or set Options.queue_connections
+	// for a driver of your own.
+	connections map[string]QueueConnection = {
+		'database': QueueConnection{
+			driver: 'database'
+			table:  'jobs'
+			queue:  'default'
+		}
+		'sync':     QueueConnection{
+			driver: 'sync'
+			queue:  'default'
+		}
+		'discard':  QueueConnection{
+			driver: 'discard'
+			queue:  'default'
+		}
+	}
+	// failed says where failed jobs are kept.
+	failed FailedJobs
+}
+
+// QueueConnection is a queue connection's settings.
+pub struct QueueConnection {
+pub mut:
+	// driver is database, sync or discard.
+	driver string
+	// connection names the database connection of the database driver,
+	// the default one when it's empty.
+	connection string
+	// table names the database driver's table.
+	table string
+	// queue is the queue jobs go to when a dispatch names none.
+	queue string
+}
+
+// FailedJobs says where the jobs that fail for good are kept.
+pub struct FailedJobs {
+pub mut:
+	// discard keeps no failed jobs.
+	discard bool
+	// connection names the database connection, from
+	// DB_QUEUE_FAILED_CONNECTION; the default one when it's empty.
+	connection string
+	// table names the table, from DB_QUEUE_FAILED_TABLE.
+	table string = 'failed_jobs'
 }
 
 // Mail holds the email settings: the default mailer, the default sender,
@@ -142,6 +199,12 @@ pub mut:
 	failover []string
 	// resend holds the resend mailer's settings.
 	resend Resend
+	// queue_connection names the queue connection of queued email, from
+	// MAIL_QUEUE_CONNECTION; the default one when it's empty.
+	queue_connection string
+	// queue names the queue of queued email, from MAIL_QUEUE; the
+	// connection's own when it's empty.
+	queue string
 }
 
 // Resend holds the settings for sending email through Resend.
@@ -279,11 +342,14 @@ pub fn from_env(mut env Env) Config {
 			lock_table:      env.string('DB_CACHE_LOCK_TABLE', 'cache_locks')
 			failover_stores: failover_stores(mut env)
 		}
+		queue:    queue_from_env(mut env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
 			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')
 			from_name:    env.string('MAIL_FROM_NAME', name)
 			logo_url:     env.string('MAIL_LOGO_URL', '')
+			queue_connection: env.string('MAIL_QUEUE_CONNECTION', '')
+			queue:        env.string('MAIL_QUEUE', '')
 			resend:       Resend{
 				key: env.string('RESEND_API_KEY', '')
 			}
@@ -333,6 +399,33 @@ pub fn from(ctx context.Context) &Config {
 		return v
 	}
 	panic('config.from: the context holds something other than the configuration')
+}
+
+fn queue_from_env(mut env Env) Queue {
+	fallback := if env.string('DATABASE_URL', '') != '' { 'database' } else { 'sync' }
+	return Queue{
+		default:     env.string('QUEUE_CONNECTION', fallback)
+		connections: {
+			'database': QueueConnection{
+				driver:     'database'
+				connection: env.string('DB_QUEUE_CONNECTION', '')
+				table:      env.string('DB_QUEUE_TABLE', 'jobs')
+				queue:      env.string('DB_QUEUE', 'default')
+			}
+			'sync':     QueueConnection{
+				driver: 'sync'
+				queue:  'default'
+			}
+			'discard':  QueueConnection{
+				driver: 'discard'
+				queue:  'default'
+			}
+		}
+		failed:      FailedJobs{
+			connection: env.string('DB_QUEUE_FAILED_CONNECTION', '')
+			table:      env.string('DB_QUEUE_FAILED_TABLE', 'failed_jobs')
+		}
+	}
 }
 
 fn failover_stores(mut env Env) []string {

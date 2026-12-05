@@ -1,0 +1,100 @@
+module laravel
+
+import context
+import laravel.cache
+import laravel.config
+import laravel.db
+import laravel.event
+import laravel.log
+import laravel.queue
+
+// app_queue builds the application's queue: the connections config.queue
+// names, then packages' and the application's own, the jobs they list, and
+// where failed jobs are kept. It returns the problems it finds, for
+// startup.
+fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &cache.Cache, jobs []queue.Definition, packages map[string]queue.Connection, own map[string]queue.Connection) (queue.Queue, []string) {
+	mut problems := []string{}
+	has_db := settings.connections.len > 0
+	mut connections := map[string]queue.Connection{}
+	mut names := cfg.queue.connections.keys()
+	names.sort()
+	for name in names {
+		conn := cfg.queue.connections[name] or { continue }
+		match conn.driver {
+			'database' {
+				if conn.connection != '' && conn.connection !in settings.connections {
+					problems << 'laravel: the ${name} queue connection\'s connection is "${conn.connection}", which isn\'t a connection in config.database.connections'
+				}
+				connections[name] = queue.Connection{
+					driver: queue.new_database_driver(conn.connection, conn.table)
+					queue:  conn.queue
+				}
+			}
+			'sync' {
+				connections[name] = queue.Connection{
+					driver: queue.SyncDriver{}
+					queue:  conn.queue
+				}
+			}
+			'discard' {
+				connections[name] = queue.Connection{
+					driver: queue.DiscardDriver{}
+					queue:  conn.queue
+				}
+			}
+			else {
+				if name in own || name in packages {
+					continue
+				}
+				problems << 'laravel: the queue connection ${name} has the driver "${conn.driver}", which isn\'t a queue driver: use database, sync, or discard, or set Options.queue_connections["${name}"] to a driver of your own'
+			}
+		}
+	}
+	for name, conn in packages {
+		connections[name] = conn
+	}
+	for name, conn in own {
+		connections[name] = conn
+	}
+	if conn := cfg.queue.connections[cfg.queue.default] {
+		if conn.driver == 'database' && !has_db && cfg.queue.default !in own && cfg.queue.default !in packages {
+			problems << 'laravel: QUEUE_CONNECTION is set to database, but the application has no database: set DATABASE_URL, or use QUEUE_CONNECTION=sync'
+		}
+	}
+	if cfg.queue.failed.connection != '' && cfg.queue.failed.connection !in settings.connections {
+		problems << 'laravel: DB_QUEUE_FAILED_CONNECTION is set to "${cfg.queue.failed.connection}", which isn\'t a connection in config.database.connections'
+	}
+	failed := if has_db && !cfg.queue.failed.discard {
+		?&queue.FailedJobs(queue.new_failed_jobs(cfg.queue.failed.connection, cfg.queue.failed.table))
+	} else {
+		none
+	}
+	q, queue_problems := queue.new(
+		default:     cfg.queue.default
+		connections: connections
+		testing:     cfg.app.env == config.testing
+		jobs:        jobs
+		cache:       c
+		failed:      failed
+		logger:      logger
+		processed:   fn [logger] (ctx context.Context, e queue.JobProcessed) {
+			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.JobProcessed')) }
+		}
+		failed_job:  fn [logger] (ctx context.Context, e queue.JobFailed) {
+			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.JobFailed')) }
+		}
+		unit:        fn (ctx context.Context) context.Context {
+			return cache.with_memos(ctx)
+		}
+	)
+	problems << queue_problems
+	if cfg.queue.default in connections {
+		q.check_connection(cfg.queue.default) or { problems << err.msg() }
+	}
+	if cfg.mail.queue_connection != '' {
+		q.check_connection(cfg.mail.queue_connection) or {
+			problems << 'laravel: MAIL_QUEUE_CONNECTION is set to "${cfg.mail.queue_connection}", so email can\'t be queued: ${err.msg()}'
+		}
+	}
+	return q, problems
+}

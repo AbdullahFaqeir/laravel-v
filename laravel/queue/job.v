@@ -1,0 +1,367 @@
+// Module queue runs jobs in the background, after the Go port's queue
+// package: a job is a struct with a handle(ctx) ! method, which the
+// application lists in Options.jobs with queue.job[T](), dispatches with
+// queue.dispatch, and a worker (`v run . queue:work`) runs.
+module queue
+
+import context
+import json2
+import time
+import laravel.jsontext
+import laravel.str
+
+// new_id returns a new job ID, a UUIDv7.
+pub fn new_id() string {
+	return str.uuid7()
+}
+
+// Options are a job's queue settings, which its job_options method
+// returns:
+//
+//	fn (j ProcessPodcast) job_options() queue.Options {
+//		return queue.Options{tries: 3, backoff: [10 * time.second, time.minute]}
+//	}
+pub struct Options {
+pub:
+	// queue is the queue the job goes to when the dispatch names none.
+	queue string
+	// tries is how many times a worker runs the job before it fails for
+	// good: 1 when it's zero. A job with retry_for retries until then.
+	tries int
+	// backoff is how long the job waits before each retry: the first wait,
+	// the second, and the last for the rest. None waits nothing.
+	backoff []time.Duration
+	// timeout is how long one attempt may run before its context is
+	// cancelled: 60 seconds when it's zero.
+	timeout time.Duration
+	// retry_for keeps retrying the job until this long after its dispatch,
+	// in place of tries.
+	retry_for time.Duration
+	// max_errors fails the job for good after this many attempts end in an
+	// error, while tries counts releases too.
+	max_errors int
+	// debounce_for runs only the last of the job's dispatches within this
+	// long of each other.
+	debounce_for time.Duration
+	// max_wait runs a debounced job at the latest this long after its
+	// first dispatch.
+	max_wait time.Duration
+	// fail_when_missing_models fails a job whose models are gone, which is
+	// otherwise deleted quietly.
+	fail_when_missing_models bool
+}
+
+const default_timeout = 60 * time.second
+
+const payload_version = 1
+
+fn (o Options) tries() int {
+	return if o.tries > 1 { o.tries } else { 1 }
+}
+
+fn (o Options) timeout() time.Duration {
+	return if o.timeout > 0 { o.timeout } else { default_timeout }
+}
+
+fn (o Options) backoff(attempt int) time.Duration {
+	if o.backoff.len == 0 {
+		return 0
+	}
+	mut i := attempt - 1
+	if i < 0 {
+		i = 0
+	}
+	if i > o.backoff.len - 1 {
+		i = o.backoff.len - 1
+	}
+	return o.backoff[i]
+}
+
+// Middleware wraps a job's handle, such as to limit how often it runs. A
+// job's middleware method returns its middleware, the first outermost.
+pub type Middleware = fn (ctx context.Context, next fn (ctx context.Context) !) !
+
+// Named is a job that names itself: the name its payloads carry, so a
+// renamed type can keep reading the jobs queued under its old name.
+pub interface Named {
+	job_name() string
+}
+
+// WithOptions is a job with queue settings of its own.
+pub interface WithOptions {
+	job_options() Options
+}
+
+// Failing is a job with a failed method, which a worker calls once the
+// job fails for good.
+pub interface Failing {
+	failed(ctx context.Context, err IError) !
+}
+
+// WithMiddleware is a job with middleware around its handle.
+pub interface WithMiddleware {
+	middleware() []Middleware
+}
+
+// Debounced is a debounced job that says which of its dispatches replace
+// each other, such as those of one user.
+pub interface Debounced {
+	debounce_id() string
+}
+
+// Definition is a job type the application knows, which queue.job[T]()
+// makes for Options.jobs.
+pub struct Definition {
+pub:
+	// name is the name the job's payloads carry: its type's name with its
+	// module, such as jobs.ProcessPodcast, or what its job_name returns.
+	name string
+	// type_name is V's name of the type.
+	type_name string
+mut:
+	decode      fn (data string) !Decoded = unsafe { nil }
+	has_options bool
+	problem     string
+}
+
+// Decoded is a job read back from its payload, ready to run.
+struct Decoded {
+	handle     fn (ctx context.Context) ! = unsafe { nil }
+	failed     fn (ctx context.Context, err IError) ! = unsafe { nil }
+	options    Options
+	middleware []Middleware
+}
+
+// job defines a job type for Options.jobs: a struct with a method
+// handle(ctx context.Context) !, whose fields json2 can read back from what
+// jsontext writes. A job may also have job_name, job_options, failed,
+// middleware and debounce_id methods.
+pub fn job[T]() Definition {
+	sample := zero[T]()
+	mut name := typeof[T]().name
+	$if T is Named {
+		name = sample.job_name()
+	}
+	mut problem := ''
+	if name == '' {
+		problem = 'the job ${typeof[T]().name} has an empty job_name'
+	}
+	mut has_options := false
+	$if T is WithOptions {
+		has_options = true
+		options := sample.job_options()
+		if options.debounce_for > 0 && options.max_wait > 0 && options.max_wait < options.debounce_for {
+			problem = 'the job ${typeof[T]().name} waits at most ${options.max_wait}, less than it debounces for'
+		}
+	}
+	return Definition{
+		name:        name
+		type_name:   typeof[T]().name
+		decode:      decode_job[T]
+		has_options: has_options
+		problem:     problem
+	}
+}
+
+fn zero[T]() T {
+	return []T{len: 1}[0]
+}
+
+fn decode_job[T](data string) !Decoded {
+	job := json2.decode[T](data) or {
+		return UndecodableError{
+			job:   typeof[T]().name
+			cause: err
+		}
+	}
+	return decoded_of[T](job)
+}
+
+fn decoded_of[T](job T) Decoded {
+	mut d := Decoded{
+		handle:  fn [job] [T](ctx context.Context) ! {
+			job.handle(ctx)!
+		}
+		options: options_of(job)
+	}
+	$if T is Failing {
+		d = Decoded{
+			...d
+			failed: fn [job] [T](ctx context.Context, err IError) ! {
+				job.failed(ctx, err)!
+			}
+		}
+	}
+	$if T is WithMiddleware {
+		d = Decoded{
+			...d
+			middleware: job.middleware()
+		}
+	}
+	return d
+}
+
+fn options_of[T](job T) Options {
+	$if T is WithOptions {
+		return job.job_options()
+	}
+	return Options{}
+}
+
+fn debounce_id_of[T](name string, job T) string {
+	$if T is Debounced {
+		return job.debounce_id()
+	}
+	return name
+}
+
+// encode_job writes a job's fields as JSON.
+fn encode_job[T](job T) !string {
+	return jsontext.encode(job)
+}
+
+// release ends a job's attempt and puts it back on its queue, to run again
+// after delay: return queue.release(time.minute) from handle.
+pub fn release(delay time.Duration) IError {
+	return Released{
+		delay: if delay > 0 { delay } else { 0 }
+	}
+}
+
+// delete ends a job without running it again or calling it failed.
+pub fn delete() IError {
+	return Deleted{}
+}
+
+// fail fails a job for good, without the retries it has left.
+pub fn fail(err IError) IError {
+	return FailedForGood{
+		cause: err
+	}
+}
+
+// fail_with fails a job for good with a message.
+pub fn fail_with(message string) IError {
+	return FailedForGood{
+		cause: error(message)
+	}
+}
+
+struct Released {
+	Error
+	delay time.Duration
+}
+
+fn (r Released) msg() string {
+	return 'queue: the job released itself for ${duration_text(r.delay)}'
+}
+
+struct Deleted {
+	Error
+}
+
+fn (d Deleted) msg() string {
+	return 'queue: the job deleted itself'
+}
+
+struct FailedForGood {
+	Error
+	cause IError
+}
+
+fn (f FailedForGood) msg() string {
+	return f.cause.msg()
+}
+
+// TimeoutError is a job's attempt that ran past its timeout.
+pub struct TimeoutError {
+	Error
+pub:
+	timeout time.Duration
+}
+
+pub fn (e TimeoutError) msg() string {
+	return 'queue: the job ran longer than its ${duration_text(e.timeout)} timeout'
+}
+
+// PanicError is a job that panicked.
+pub struct PanicError {
+	Error
+pub:
+	value string
+}
+
+pub fn (e PanicError) msg() string {
+	return 'queue: the job panicked: ${e.value}'
+}
+
+// UndecodableError is a job whose fields couldn't be read back from its
+// payload, such as after its type changed.
+pub struct UndecodableError {
+	Error
+pub:
+	job   string
+	cause IError
+}
+
+pub fn (e UndecodableError) msg() string {
+	return "queue: the job ${e.job} couldn't be read back: ${e.cause.msg()}"
+}
+
+// UnknownJobError is a payload whose job no type is named.
+pub struct UnknownJobError {
+	Error
+pub:
+	job string
+}
+
+pub fn (e UnknownJobError) msg() string {
+	return 'queue: no job type is named ${e.job}: list it in laravel.Options.jobs, or give the renamed type a job_name method that returns its old name'
+}
+
+// duration_text writes a duration as Go's Duration.String does, such as
+// 1m30s or 1.5s.
+fn duration_text(d time.Duration) string {
+	if d == 0 {
+		return '0s'
+	}
+	mut n := i64(d)
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	mut out := ''
+	if n < i64(time.second) {
+		out = if n < i64(time.microsecond) {
+			'${n}ns'
+		} else if n < i64(time.millisecond) {
+			fraction(n, i64(time.microsecond)) + 'µs'
+		} else {
+			fraction(n, i64(time.millisecond)) + 'ms'
+		}
+	} else {
+		hours := n / i64(time.hour)
+		minutes := (n % i64(time.hour)) / i64(time.minute)
+		seconds := fraction(n % i64(time.minute), i64(time.second)) + 's'
+		if hours > 0 {
+			out = '${hours}h${minutes}m${seconds}'
+		} else if minutes > 0 {
+			out = '${minutes}m${seconds}'
+		} else {
+			out = seconds
+		}
+	}
+	return if neg { '-' + out } else { out }
+}
+
+fn fraction(n i64, unit i64) string {
+	whole := n / unit
+	rest := n % unit
+	if rest == 0 {
+		return whole.str()
+	}
+	mut digits := '${rest:019}'
+	width := unit.str().len - 1
+	digits = digits[digits.len - width..].trim_right('0')
+	return '${whole}.${digits}'
+}

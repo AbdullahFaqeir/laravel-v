@@ -2,6 +2,7 @@ module laravel
 
 import laravel.cache
 import laravel.mail
+import laravel.queue
 import laravel.config
 import laravel.console
 import laravel.container
@@ -64,6 +65,8 @@ mut:
 	views      []fn (mut v view.Config, cfg &config.Config)
 	caches     map[string]cache.Store
 	mailers    map[string]mail.Transport
+	jobs       []queue.Definition
+	queue_connections map[string]queue.Connection
 }
 
 // config is the application's final configuration, after every provider's
@@ -195,6 +198,17 @@ pub fn (mut r Registrar) cache_store(name string, store cache.Store) {
 // MAIL_MAILER, config.mail.failover and mail.use to name.
 pub fn (mut r Registrar) mailer(name string, transport mail.Transport) {
 	r.mailers[name] = transport
+}
+
+// jobs adds job types a package dispatches: [queue.job[SyncInvoices]()].
+pub fn (mut r Registrar) jobs(definitions ...queue.Definition) {
+	r.jobs << definitions
+}
+
+// queue_connection registers a queue connection with a driver of its own,
+// for QUEUE_CONNECTION and queue.on_connection to name.
+pub fn (mut r Registrar) queue_connection(name string, connection queue.Connection) {
+	r.queue_connections[name] = connection
 }
 
 pub fn (mut r Registrar) listeners(listeners ...event.Listener) {
