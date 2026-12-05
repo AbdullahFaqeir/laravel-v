@@ -103,3 +103,10 @@ fn test_constraints() {
 	slug := matches('[a-z0-9-]+')
 	assert slug('hello-world-2') && !slug('Hello') && !slug('hello world') && !slug('')
 }
+
+fn test_fields_name_the_columns_that_find_models() {
+	assert fields_of('/posts/{post:slug}/comments/{comment}') == {
+		'post': 'slug'
+	}
+	assert fields_of('/users/{user}').len == 0
+}

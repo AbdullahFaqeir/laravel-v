@@ -277,7 +277,21 @@ pub fn (route &Route) info() web.Route {
 		methods:    route.answered()
 		middleware: route.stack().map(web.type_name_of(it))
 		json:       route.scope.json
+		fields:     fields_of(route.uri)
 	}
+}
+
+// fields_of maps each parameter of a route's path to the field it names
+// after a colon, as {post:slug} names slug.
+fn fields_of(uri string) map[string]string {
+	mut named := map[string]string{}
+	for segment in uri.split('/') {
+		name, field, _ := parse_segment(segment) or { continue }
+		if field != '' {
+			named[name] = field
+		}
+	}
+	return named
 }
 
 // group_name is the middleware group (web or api) the route file ran in.

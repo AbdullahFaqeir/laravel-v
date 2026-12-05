@@ -693,32 +693,7 @@ pub fn insert_many[T](ctx context.Context, models []T) ! {
 // parse_key reads a key that arrived as text, from a URL, as the type of
 // the model's id field. It returns none for text that field can't hold.
 fn parse_key[T](text string) ?db.Value {
-	$for field in T.fields {
-		$if field.typ is string {
-			if field.name == key_column {
-				return db.Value(text)
-			}
-		} $else $if field.typ is i64 {
-			if field.name == key_column {
-				return whole_key(text, 64)
-			}
-		} $else $if field.typ is int {
-			if field.name == key_column {
-				return whole_key(text, 32)
-			}
-		} $else $if field.typ is u64 {
-			if field.name == key_column {
-				n := strconv.parse_uint(text, 10, 64) or { return none }
-				return db.Value(n)
-			}
-		} $else $if field.typ is u32 {
-			if field.name == key_column {
-				n := strconv.parse_uint(text, 10, 32) or { return none }
-				return db.Value(i64(n))
-			}
-		}
-	}
-	return db.Value(text)
+	return parse_column[T](key_column, text)
 }
 
 fn whole_key(text string, bits int) ?db.Value {
