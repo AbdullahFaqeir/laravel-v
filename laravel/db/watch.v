@@ -54,10 +54,13 @@ fn watch(ctx context.Context, conn Conn) u64 {
 fn unwatch(id u64) bool {
 	mut w := unsafe { watcher }
 	w.mu.lock()
-	item := w.items[id] or { Watched{} }
+	mut fired := false
+	if item := w.items[id] {
+		fired = item.fired
+	}
 	w.items.delete(id)
 	w.mu.unlock()
-	return item.fired
+	return fired
 }
 
 fn (mut w Watcher) run() {

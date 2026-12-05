@@ -3,6 +3,8 @@ module db
 import context
 import sync
 import time
+import laravel.log
+import laravel.tracing
 import laravel.container
 
 // Connection describes one named connection.
@@ -39,6 +41,11 @@ pub mut:
 	// listener is called after every query that completes without an
 	// error, with what ran and how long it took.
 	listener Listener = unsafe { nil }
+	// logger logs every statement at the debug level, the ones that fail
+	// too, with its SQL as written, how long it took and the dialect:
+	// `msg=query sql="select ..." duration_ms=0.25 dialect=sqlite`.
+	// db.quiet(ctx) leaves a context's statements out.
+	logger &log.Logger = unsafe { nil }
 	// statement_savepoints sets a savepoint before each statement of a
 	// PostgreSQL transaction, so a statement that fails leaves the
 	// transaction usable, as it is on MySQL and SQLite, at the cost of
@@ -107,6 +114,7 @@ struct Pool {
 	readers  []&Pool
 	sticky   bool
 	listener Listener = unsafe { nil }
+	logger   &log.Logger = unsafe { nil }
 	// guard_statements sets a savepoint before each statement of a
 	// transaction.
 	guard_statements bool
@@ -231,6 +239,7 @@ fn new_pool(name string, url string, driver Driver, conn Connection, settings Se
 		idle_timeout: if conn.idle_timeout > 0 { conn.idle_timeout } else { 5 * time.minute }
 		digits:       conn.time_precision
 		listener:     conn.listener
+		logger:       conn.logger
 		slots:        chan bool{cap: size}
 	}
 }
@@ -256,6 +265,7 @@ pub fn (mut d Database) close() {
 
 // listen tells the connection's listener about a statement that ran.
 fn (p &Pool) listen(ctx context.Context, stmt string, start time.Time) {
+	p.finish(ctx, stmt, start, none)
 	if p.listener != unsafe { nil } {
 		p.listener(ctx, ExecutedQuery{
 			statement:  stmt
@@ -264,6 +274,57 @@ fn (p &Pool) listen(ctx context.Context, stmt string, start time.Time) {
 			connection: p.name
 		})
 	}
+}
+
+// finish traces and logs a statement that ran, whether it failed or not,
+// as the Go port's finish does. The span holds the statement's SQL with
+// its literals replaced by ?, never its values.
+fn (p &Pool) finish(ctx context.Context, stmt string, start time.Time, failed ?IError) {
+	if mut tracer := tracing.tracer_of(ctx) {
+		operation, collection := statement_target(stmt)
+		system := p.dialect.system()
+		mut attrs := [tracing.Attr{'db.system.name', system}]
+		if operation != '' {
+			attrs << tracing.Attr{'db.operation.name', operation}
+		}
+		if collection != '' {
+			attrs << tracing.Attr{'db.collection.name', collection}
+		}
+		text, ok := sanitize_sql(stmt, p.dialect.double_quoted_strings())
+		if ok {
+			attrs << tracing.Attr{'db.query.text', text}
+		}
+		_, mut span := tracer.start(ctx, span_name(operation, collection, system), .client,
+			start, attrs)
+		if problem := failed {
+			if problem is DriverError && problem.code != '' {
+				span.set(tracing.Attr{'db.response.status_code', problem.code})
+			} else if problem is QueryError && problem.code != '' {
+				span.set(tracing.Attr{'db.response.status_code', problem.code})
+			}
+		}
+		span.end(failed)
+	}
+	if p.logger == unsafe { nil } || is_quiet(ctx) || !p.logger.enabled(.debug) {
+		return
+	}
+	elapsed := f64(time.since(start).microseconds()) / 1000
+	mut logger := unsafe { p.logger }
+	logger.debug(ctx, 'query', log.attr('sql', stmt), log.attr('duration_ms', elapsed),
+		log.attr('dialect', p.dialect.str()))
+}
+
+const quiet_key = 'laravel.db.quiet'
+
+// quiet returns a copy of ctx whose statements the connection's logger
+// leaves out, for work that polls the database, such as a queue worker.
+pub fn quiet(ctx context.Context) context.Context {
+	return context.with_value(ctx, quiet_key, context.Any(true))
+}
+
+fn is_quiet(ctx context.Context) bool {
+	v := ctx.value(quiet_key) or { return false }
+	return v is bool && v
 }
 
 fn (d &Database) pool(name string) !&Pool {
