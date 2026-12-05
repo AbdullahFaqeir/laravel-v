@@ -9,6 +9,7 @@ import laravel.config
 import laravel.container
 import laravel.crypt
 import laravel.event
+import laravel.vite
 
 pub const version = '0.1.0'
 
@@ -39,6 +40,9 @@ pub mut:
 	// users holds the application's auth.Users by user type name, each
 	// behind an auth.UsersBox pointer, as Options.users registers them.
 	users map[string]voidptr
+	// assets finds the Vite build's tags and URLs, for the public
+	// directory: vite.from(ctx).
+	assets &vite.Vite = unsafe { nil }
 }
 
 // encrypter returns the application's encrypter, made from APP_KEY,
@@ -71,6 +75,9 @@ pub fn with_app(parent context.Context, app &App) context.Context {
 	}
 	if app.container != unsafe { nil } {
 		ctx = container.with(ctx, app.container)
+	}
+	if app.assets != unsafe { nil } {
+		ctx = vite.with(ctx, app.assets)
 	}
 	return ctx
 }

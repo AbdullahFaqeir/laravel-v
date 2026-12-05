@@ -150,10 +150,10 @@ fn options() laravel.Options {
 fn test_routes_groups_and_json() {
 	c := new(options())
 	c.get('/').assert_ok().assert_see('home').assert_header('X-Stamp', 'web')
-	c.get_json('/api/version').assert_ok().assert_json({
+	c.get_json('/api/version').assert_ok().assert_exact_json({
 		'laravel': laravel.version
 	}).assert_header('X-Stamp', 'api')
-	c.get('/posts/7').assert_ok().assert_json({
+	c.get('/posts/7').assert_ok().assert_exact_json({
 		'id': 7
 	})
 	c.get('/posts/7/').assert_ok()
@@ -161,7 +161,7 @@ fn test_routes_groups_and_json() {
 	assert head.body() == ''
 	c.post_json('/api/echo', {
 		'name': 'Taylor'
-	}).assert_ok().assert_json({
+	}).assert_ok().assert_exact_json({
 		'name': 'Taylor'
 	})
 }
@@ -204,7 +204,7 @@ fn test_request_ids() {
 fn test_not_found_method_not_allowed_and_bad_params() {
 	c := new(options())
 	c.get('/missing').assert_not_found().assert_see('Not Found')
-	c.get_json('/missing').assert_not_found().assert_json({
+	c.get_json('/missing').assert_not_found().assert_exact_json({
 		'message': 'Not Found'
 	})
 	c.request('DELETE', '/posts/1').assert_status(405).assert_header('Allow', 'GET, HEAD, PUT')
@@ -214,7 +214,7 @@ fn test_not_found_method_not_allowed_and_bad_params() {
 
 fn test_api_routes_answer_errors_as_json_without_an_accept_header() {
 	c := new(options())
-	c.request('DELETE', '/api/version').assert_status(405).assert_json({
+	c.request('DELETE', '/api/version').assert_status(405).assert_exact_json({
 		'message': 'Method Not Allowed'
 	})
 	c.request('POST', '/api/echo',
@@ -222,7 +222,7 @@ fn test_api_routes_answer_errors_as_json_without_an_accept_header() {
 			'Content-Type': 'application/json'
 		}
 		body:    '{"name":'
-	).assert_status(400).assert_json({
+	).assert_status(400).assert_exact_json({
 		'message': 'The request body is not valid JSON.'
 	})
 }
@@ -231,7 +231,7 @@ fn test_request_limits() {
 	c := new(options())
 	big := 'x'.repeat(3 << 20)
 	// the default body limit is 2 MiB
-	c.request('POST', '/api/echo', body: big).assert_status(413).assert_json({
+	c.request('POST', '/api/echo', body: big).assert_status(413).assert_exact_json({
 		'message': 'The POST data is too large.'
 	})
 	c.request('POST', '/small', body: 'x'.repeat(16)).assert_ok().assert_see('ok 16')
@@ -260,7 +260,7 @@ fn test_method_spoofing() {
 fn test_errors_hide_details_unless_debug() {
 	c := new(options())
 	c.get('/boom').assert_status(500).assert_see('Server Error').assert_dont_see('index')
-	c.get_json('/broken').assert_status(500).assert_json({
+	c.get_json('/broken').assert_status(500).assert_exact_json({
 		'message': 'Server Error'
 	})
 	c.get('/forbidden').assert_status(403).assert_see('Not your &lt;post&gt;')
@@ -268,7 +268,7 @@ fn test_errors_hide_details_unless_debug() {
 	debug := new(options(), env: {
 		'APP_DEBUG': 'true'
 	})
-	debug.get_json('/broken').assert_status(500).assert_json({
+	debug.get_json('/broken').assert_status(500).assert_exact_json({
 		'message': 'database password is hunter2'
 		'error':   'MessageError'
 	})

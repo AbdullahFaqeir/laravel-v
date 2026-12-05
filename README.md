@@ -23,7 +23,7 @@ builds them; see "The service container" below.
 | --- | --- | --- |
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
-| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests waits for sessions: see "What Phase 2 doesn't have yet" |
+| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth and authorization are done |
 | - | Service container and service providers | Done, in the Rust port's shape |
@@ -231,13 +231,16 @@ MariaDB's client library.
 ### What Phase 2 doesn't have yet
 
 Measured against the Go port's database layer, method by method, two
-things wait for later packages:
+things waited for later packages, and Phase 4 brought both:
 
-- A person's reads don't yet stay on the writer across requests after a
-  write (the Go port's session middleware): this waits for sessions.
-- The application's logger is the `logger` option. Logging to the
-  channels that `LOG_CHANNEL` lists, request logs and reported errors come
-  with the application logging package.
+- A person's reads stay on the writer across requests after a write with
+  `middleware.PreventStaleDatabaseReads` (after StartSession): for two
+  seconds after a request that wrote, by default, the session's requests
+  read the default connection from its writer. A write in a transaction
+  counts once it commits.
+- The application logs to the channels that `LOG_CHANNEL` lists, with
+  request logs and reported errors (see "Phase 4: logging"); the `logger`
+  option still replaces it.
 
 Not tested: TLS to a database server, PostgreSQL through PgBouncer,
 PostGIS's spatial columns (checked by their SQL only) and vectors on

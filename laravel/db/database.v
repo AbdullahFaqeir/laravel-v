@@ -272,6 +272,7 @@ pub fn (mut d Database) close() {
 // listen tells the connection's listener about a statement that ran.
 fn (p &Pool) listen(ctx context.Context, stmt string, start time.Time) {
 	p.finish(ctx, stmt, start, none)
+	record_write(ctx, p.name, stmt)
 	if p.listener != unsafe { nil } {
 		p.listener(ctx, ExecutedQuery{
 			statement:  stmt
