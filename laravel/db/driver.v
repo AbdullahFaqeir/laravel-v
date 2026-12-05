@@ -33,9 +33,42 @@ mut:
 	// script runs several statements separated by semicolons, without
 	// binding values.
 	script(stmt string) !
+	// stream runs a query and reads its rows one at a time, holding the
+	// connection until the rows are closed.
+	stream(stmt string, args []Value) !Rows
+	// query_sets runs a statement that may return several result sets,
+	// such as a call of a MySQL procedure, and returns each of them.
+	query_sets(stmt string, args []Value) ![]RowSet
+	// prepare readies a statement to run many times with other values.
+	prepare(stmt string) !Statement
+	// interrupt asks the statement that runs now to stop, which fails it.
+	// Another thread calls it, so it must be safe to call at any time.
+	interrupt()
 	// alive reports whether an idle connection can still be used: false
 	// when the server has closed it.
 	alive() bool
+	close()
+}
+
+// Rows are a query's rows, read one at a time: see Conn.stream.
+pub interface Rows {
+mut:
+	columns() []string
+	// next reads the next row, which row then returns. It returns false
+	// when no row is left.
+	next() !bool
+	row() Row
+	// close ends the rows before the last one, and frees the connection.
+	close()
+}
+
+// Statement is a statement prepared once and run many times: see
+// Conn.prepare.
+pub interface Statement {
+mut:
+	query(args []Value) !RowSet
+	exec(args []Value) !Result
+	stream(args []Value) !Rows
 	close()
 }
 

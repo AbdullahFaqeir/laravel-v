@@ -8,6 +8,7 @@
 module sqlite
 
 import os
+import sync
 import time
 import laravel.db
 
@@ -31,6 +32,9 @@ fn C.sqlite3_exec(&C.sqlite3, &char, voidptr, voidptr, &&char) int
 fn C.sqlite3_free(voidptr)
 fn C.sqlite3_prepare_v2(&C.sqlite3, &char, int, &&C.sqlite3_stmt, &&char) int
 fn C.sqlite3_finalize(&C.sqlite3_stmt) int
+fn C.sqlite3_reset(&C.sqlite3_stmt) int
+fn C.sqlite3_clear_bindings(&C.sqlite3_stmt) int
+fn C.sqlite3_interrupt(&C.sqlite3)
 fn C.sqlite3_step(&C.sqlite3_stmt) int
 fn C.sqlite3_bind_null(&C.sqlite3_stmt, int) int
 fn C.sqlite3_bind_int64(&C.sqlite3_stmt, int, i64) int
@@ -101,6 +105,9 @@ fn is_memory(path string) bool {
 struct Conn {
 mut:
 	handle &C.sqlite3 = unsafe { nil }
+	// live guards the handle against interrupt, which another thread
+	// calls, while close frees it.
+	live &sync.Mutex = sync.new_mutex()
 }
 
 fn open(options db.Options) !db.Conn {
@@ -138,10 +145,22 @@ pub fn (c &Conn) alive() bool {
 }
 
 pub fn (mut c Conn) close() {
+	c.live.lock()
 	if c.handle != unsafe { nil } {
 		C.sqlite3_close(c.handle)
 		c.handle = unsafe { nil }
 	}
+	c.live.unlock()
+}
+
+// interrupt stops the statement that runs now: SQLite's own call for
+// another thread.
+pub fn (mut c Conn) interrupt() {
+	c.live.lock()
+	if c.handle != unsafe { nil } {
+		C.sqlite3_interrupt(c.handle)
+	}
+	c.live.unlock()
 }
 
 fn (c &Conn) message() string {
@@ -172,11 +191,25 @@ fn (c &Conn) failure() db.DriverError {
 	}
 }
 
-fn (c &Conn) prepare(stmt string, args []db.Value) !&C.sqlite3_stmt {
+fn (c &Conn) compile(stmt string) !&C.sqlite3_stmt {
 	mut prepared := &C.sqlite3_stmt(unsafe { nil })
 	if C.sqlite3_prepare_v2(c.handle, &char(stmt.str), stmt.len, &prepared, unsafe { nil }) != sqlite_ok {
 		return c.failure()
 	}
+	return prepared
+}
+
+fn (c &Conn) start(stmt string, args []db.Value) !&C.sqlite3_stmt {
+	prepared := c.compile(stmt)!
+	c.bind(prepared, args) or {
+		C.sqlite3_finalize(prepared)
+		return err
+	}
+	return prepared
+}
+
+// bind sets a compiled statement's values.
+fn (c &Conn) bind(prepared &C.sqlite3_stmt, args []db.Value) ! {
 	for i, arg in args {
 		idx := i + 1
 		rc := match arg {
@@ -209,31 +242,58 @@ fn (c &Conn) prepare(stmt string, args []db.Value) !&C.sqlite3_stmt {
 				C.sqlite3_bind_text(prepared, idx, &char(text.str), text.len, sqlite_transient)
 			}
 			else {
-				C.sqlite3_finalize(prepared)
 				return db.DriverError{
 					message: 'sqlite: a list, an expression or a subquery reached the driver as a value: the query builder and db.prepare write those into the statement'
 				}
 			}
 		}
 		if rc != sqlite_ok {
-			failure := c.failure()
-			C.sqlite3_finalize(prepared)
-			return failure
+			return c.failure()
 		}
 	}
-	return prepared
 }
 
-pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
-	prepared := c.prepare(stmt, args)!
-	defer {
-		C.sqlite3_finalize(prepared)
-	}
+fn columns_of(prepared &C.sqlite3_stmt) []string {
 	n := C.sqlite3_column_count(prepared)
 	mut columns := []string{cap: n}
 	for i in 0 .. n {
 		columns << unsafe { cstring_to_vstring(C.sqlite3_column_name(prepared, i)) }
 	}
+	return columns
+}
+
+// values_of reads the row a statement stepped to.
+fn values_of(prepared &C.sqlite3_stmt, n int) []db.Value {
+	mut values := []db.Value{cap: n}
+	for i in 0 .. n {
+		values << match C.sqlite3_column_type(prepared, i) {
+			sqlite_integer {
+				db.Value(C.sqlite3_column_int64(prepared, i))
+			}
+			sqlite_float {
+				db.Value(C.sqlite3_column_double(prepared, i))
+			}
+			sqlite_text {
+				size := C.sqlite3_column_bytes(prepared, i)
+				text := C.sqlite3_column_text(prepared, i)
+				db.Value(unsafe { text.vstring_with_len(size).clone() })
+			}
+			sqlite_blob {
+				size := C.sqlite3_column_bytes(prepared, i)
+				blob := C.sqlite3_column_blob(prepared, i)
+				db.Value(if size > 0 { unsafe { (&u8(blob)).vbytes(size).clone() } } else { []u8{} })
+			}
+			else {
+				db.Value(db.Null{})
+			}
+		}
+	}
+	return values
+}
+
+// read_all steps through every row of a bound statement.
+fn (c &Conn) read_all(prepared &C.sqlite3_stmt) !db.RowSet {
+	columns := columns_of(prepared)
 	mut found := []db.Row{}
 	for {
 		rc := C.sqlite3_step(prepared)
@@ -243,33 +303,9 @@ pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
 		if rc != sqlite_row {
 			return c.failure()
 		}
-		mut values := []db.Value{cap: n}
-		for i in 0 .. n {
-			values << match C.sqlite3_column_type(prepared, i) {
-				sqlite_integer {
-					db.Value(C.sqlite3_column_int64(prepared, i))
-				}
-				sqlite_float {
-					db.Value(C.sqlite3_column_double(prepared, i))
-				}
-				sqlite_text {
-					size := C.sqlite3_column_bytes(prepared, i)
-					text := C.sqlite3_column_text(prepared, i)
-					db.Value(unsafe { text.vstring_with_len(size).clone() })
-				}
-				sqlite_blob {
-					size := C.sqlite3_column_bytes(prepared, i)
-					blob := C.sqlite3_column_blob(prepared, i)
-					db.Value(if size > 0 { unsafe { (&u8(blob)).vbytes(size).clone() } } else { []u8{} })
-				}
-				else {
-					db.Value(db.Null{})
-				}
-			}
-		}
 		found << db.Row{
 			columns: columns
-			values:  values
+			values:  values_of(prepared, columns.len)
 		}
 	}
 	return db.RowSet{
@@ -278,11 +314,8 @@ pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
 	}
 }
 
-pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {
-	prepared := c.prepare(stmt, args)!
-	defer {
-		C.sqlite3_finalize(prepared)
-	}
+// run_to_end steps a bound statement to its end and reports its changes.
+fn (c &Conn) run_to_end(prepared &C.sqlite3_stmt) !db.Result {
 	for {
 		rc := C.sqlite3_step(prepared)
 		if rc == sqlite_done {
@@ -295,6 +328,147 @@ pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {
 	return db.Result{
 		rows_affected:  C.sqlite3_changes(c.handle)
 		last_insert_id: C.sqlite3_last_insert_rowid(c.handle)
+	}
+}
+
+pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
+	prepared := c.start(stmt, args)!
+	defer {
+		C.sqlite3_finalize(prepared)
+	}
+	return c.read_all(prepared)
+}
+
+pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {
+	prepared := c.start(stmt, args)!
+	defer {
+		C.sqlite3_finalize(prepared)
+	}
+	return c.run_to_end(prepared)
+}
+
+// query_sets returns the one result set a SQLite statement has.
+pub fn (mut c Conn) query_sets(stmt string, args []db.Value) ![]db.RowSet {
+	return [c.query(stmt, args)!]
+}
+
+pub fn (mut c Conn) stream(stmt string, args []db.Value) !db.Rows {
+	prepared := c.start(stmt, args)!
+	return &Rows{
+		conn:     c
+		prepared: prepared
+		names:    columns_of(prepared)
+		owned:    true
+	}
+}
+
+// Rows steps through a statement's rows as they are read.
+@[heap]
+struct Rows {
+mut:
+	conn     &Conn = unsafe { nil }
+	prepared &C.sqlite3_stmt = unsafe { nil }
+	names    []string
+	current  db.Row
+	// owned rows finalize their statement; a prepared statement's rows
+	// only reset it.
+	owned bool
+	done  bool
+}
+
+pub fn (r &Rows) columns() []string {
+	return r.names
+}
+
+pub fn (mut r Rows) next() !bool {
+	if r.done {
+		return false
+	}
+	rc := C.sqlite3_step(r.prepared)
+	if rc == sqlite_done {
+		r.close()
+		return false
+	}
+	if rc != sqlite_row {
+		failure := r.conn.failure()
+		r.close()
+		return failure
+	}
+	r.current = db.Row{
+		columns: r.names
+		values:  values_of(r.prepared, r.names.len)
+	}
+	return true
+}
+
+pub fn (r &Rows) row() db.Row {
+	return r.current
+}
+
+pub fn (mut r Rows) close() {
+	if r.done {
+		return
+	}
+	r.done = true
+	if r.owned {
+		C.sqlite3_finalize(r.prepared)
+	} else {
+		C.sqlite3_reset(r.prepared)
+		C.sqlite3_clear_bindings(r.prepared)
+	}
+}
+
+pub fn (mut c Conn) prepare(stmt string) !db.Statement {
+	return &Statement{
+		conn:     c
+		prepared: c.compile(stmt)!
+	}
+}
+
+// Statement is a statement SQLite compiled once, which runs again with
+// other values.
+@[heap]
+struct Statement {
+mut:
+	conn     &Conn = unsafe { nil }
+	prepared &C.sqlite3_stmt = unsafe { nil }
+}
+
+fn (mut s Statement) ready(args []db.Value) ! {
+	C.sqlite3_reset(s.prepared)
+	C.sqlite3_clear_bindings(s.prepared)
+	s.conn.bind(s.prepared, args)!
+}
+
+pub fn (mut s Statement) query(args []db.Value) !db.RowSet {
+	s.ready(args)!
+	defer {
+		C.sqlite3_reset(s.prepared)
+	}
+	return s.conn.read_all(s.prepared)
+}
+
+pub fn (mut s Statement) exec(args []db.Value) !db.Result {
+	s.ready(args)!
+	defer {
+		C.sqlite3_reset(s.prepared)
+	}
+	return s.conn.run_to_end(s.prepared)
+}
+
+pub fn (mut s Statement) stream(args []db.Value) !db.Rows {
+	s.ready(args)!
+	return &Rows{
+		conn:     s.conn
+		prepared: s.prepared
+		names:    columns_of(s.prepared)
+	}
+}
+
+pub fn (mut s Statement) close() {
+	if s.prepared != unsafe { nil } {
+		C.sqlite3_finalize(s.prepared)
+		s.prepared = unsafe { nil }
 	}
 }
 

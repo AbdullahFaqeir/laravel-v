@@ -162,7 +162,12 @@ static inline laravel_columns *laravel_columns_bind(MYSQL_STMT *stmt, MYSQL_RES 
 		return NULL;
 	}
 	for (i = 0; i < count; i++) {
-		unsigned long size = fields[i].max_length + 1;
+		// A stored result knows its longest value. Rows read as they come
+		// start from the column's declared length, at most 4 KiB, and
+		// laravel_column_refetch grows a buffer a longer value overflows.
+		unsigned long size = fields[i].max_length;
+		if (size == 0) size = fields[i].length < 4096 ? fields[i].length : 4096;
+		size += 1;
 		c->buffers[i] = (char *)malloc(size);
 		if (!c->buffers[i]) {
 			laravel_columns_free(c);
@@ -180,6 +185,27 @@ static inline laravel_columns *laravel_columns_bind(MYSQL_STMT *stmt, MYSQL_RES 
 		return NULL;
 	}
 	return c;
+}
+
+// laravel_column_refetch reads again a column that its buffer cut short,
+// into a buffer that holds all of it. It returns 0 when it did.
+static inline int laravel_column_refetch(MYSQL_STMT *stmt, laravel_columns *c, unsigned int i) {
+	unsigned long size = c->lengths[i] + 1;
+	char *grown = (char *)realloc(c->buffers[i], size);
+	if (!grown) return 1;
+	c->buffers[i] = grown;
+	c->binds[i].buffer = grown;
+	c->binds[i].buffer_length = size;
+	c->errors[i] = 0;
+	if (mysql_stmt_fetch_column(stmt, &c->binds[i], i, 0) != 0) return 1;
+	return mysql_stmt_bind_result(stmt, c->binds) != 0;
+}
+
+// laravel_socket_shutdown ends a connection's socket from another thread,
+// which fails the statement that waits on it.
+#include <sys/socket.h>
+static inline void laravel_socket_shutdown(long long fd) {
+	if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
 }
 
 static inline int laravel_stmt_update_max_length(MYSQL_STMT *stmt) {
