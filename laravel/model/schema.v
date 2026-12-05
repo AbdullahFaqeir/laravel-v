@@ -102,6 +102,8 @@ pub:
 	// morph is the name that a polymorphic relationship's type column
 	// holds for this model: see morph_name.
 	morph string
+	// route_key is the column a route parameter finds the model by.
+	route_key string
 }
 
 // shown is the name of the type a schema describes, for a message.
@@ -285,14 +287,16 @@ fn build_schema[T]() !&Schema {
 	for a in tagged {
 		attach_aggregate(name, a, mut relations)!
 	}
+	columns := columns_of[T]()
 	return &Schema{
 		name:      name
 		table:     table_of[T]()
 		key:       key_column
-		columns:   columns_of[T]()
+		columns:   columns
 		relations: relations
 		scopes:    scope_source[T]()
 		morph:     morph_name[T]()
+		route_key: route_key_of[T](columns)!
 	}
 }
 

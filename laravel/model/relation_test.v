@@ -1936,3 +1936,73 @@ fn test_refresh_reloads_the_relationships_the_model_holds() {
 		assert taylor.profile == none
 	}
 }
+
+struct RouteRequestOf {
+	ctx    context.Context
+	params map[string]string
+}
+
+fn (r &RouteRequestOf) deadline() ?time.Time {
+	return r.ctx.deadline()
+}
+
+fn (r &RouteRequestOf) value(key context.Key) ?context.Any {
+	return r.ctx.value(key)
+}
+
+fn (mut r RouteRequestOf) done() chan int {
+	mut c := r.ctx
+	return c.done()
+}
+
+fn (mut r RouteRequestOf) err() IError {
+	mut c := r.ctx
+	return c.err()
+}
+
+fn (r &RouteRequestOf) path_value(name string) string {
+	return r.params[name] or { '' }
+}
+
+fn (r &RouteRequestOf) route_field(_ string) string {
+	return ''
+}
+
+fn test_nested_routes_find_the_parents_own_child() {
+	for b in blogs() {
+		ctx := b.ctx
+		mine := &RouteRequestOf{
+			ctx:    ctx
+			params: {
+				'article': b.hello.id.str()
+			}
+		}
+		assert related[Article, User](b.taylor, 'articles').from_route(mine, 'article')!.id == b.hello.id
+		theirs := &RouteRequestOf{
+			ctx:    ctx
+			params: {
+				'article': b.guest.id.str()
+			}
+		}
+		taylor := b.taylor
+		related[Article, User](taylor, 'articles').from_route(theirs, 'article') or {
+			assert db.is_not_found(err)
+			continue
+		}
+		assert false, "Taylor's article route found Abigail's article"
+	}
+}
+
+fn test_route_key_of_a_model_with_its_join_row_is_its_models() {
+	tagging := ArticleTag{
+		Tag:  Tag{
+			id:   7
+			name: 'go'
+		}
+		join: Tagging{
+			pinned: true
+		}
+	}
+	assert route_key(tagging, '')! == db.Value(i64(7))
+	assert route_key(tagging, 'name')! == db.Value('go')
+}

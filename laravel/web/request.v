@@ -19,6 +19,9 @@ pub:
 	methods    []string
 	middleware []string // the route's middleware, outermost first
 	json       bool     // the route always answers errors as JSON
+	// fields are the columns that route parameters name after a colon, as
+	// /posts/{post:slug} maps post to slug, for finding models.
+	fields map[string]string
 }
 
 // no_limit removes a limit, for a route that reads a large body itself.
@@ -143,6 +146,12 @@ pub fn (mut r Request) set_path_values(values map[string]string) {
 // route returns the route that matched the request.
 pub fn (r &Request) route() Route {
 	return r.route_info
+}
+
+// route_field returns the column a route parameter names after a colon,
+// slug for {post:slug}, or '' when it names none.
+pub fn (r &Request) route_field(param string) string {
+	return r.route_info.fields[param] or { '' }
 }
 
 pub fn (mut r Request) set_route(route Route) {

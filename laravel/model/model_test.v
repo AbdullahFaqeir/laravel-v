@@ -9,6 +9,7 @@ import laravel.db.postgres
 import laravel.db.sqlite
 import laravel.pagination
 import laravel.schema
+import laravel.web
 
 // These are the Go port's model_test.go tests of single models.
 
@@ -1563,5 +1564,207 @@ fn test_first_or_create_and_update_or_create_read_from_the_writer() {
 	}) or { assert err.msg() == 'rollback' }
 	for slug in ['in-tx', 'tx-created'] {
 		assert !query[Post]().where('slug', '=', slug).exists(writer)!
+	}
+}
+
+// These are the Go port's route_test.go tests. FakeRequest is a route's
+// request with its parameters, as web.Request is.
+struct FakeRequest {
+	ctx    context.Context
+	params map[string]string
+	fields map[string]string
+}
+
+fn (r &FakeRequest) deadline() ?time.Time {
+	return r.ctx.deadline()
+}
+
+fn (r &FakeRequest) value(key context.Key) ?context.Any {
+	return r.ctx.value(key)
+}
+
+fn (mut r FakeRequest) done() chan int {
+	mut c := r.ctx
+	return c.done()
+}
+
+fn (mut r FakeRequest) err() IError {
+	mut c := r.ctx
+	return c.err()
+}
+
+fn (r &FakeRequest) path_value(name string) string {
+	return r.params[name] or { '' }
+}
+
+fn (r &FakeRequest) route_field(param string) string {
+	return r.fields[param] or { '' }
+}
+
+fn request_of(ctx context.Context, params map[string]string) &FakeRequest {
+	return &FakeRequest{
+		ctx:    ctx
+		params: params
+	}
+}
+
+// SluggedPost is a post whose route key is its slug.
+struct SluggedPost {
+	id    i64
+	title string
+	slug  string
+	votes i64
+}
+
+fn (s SluggedPost) table_name() string {
+	return 'modeltest_posts'
+}
+
+fn (s SluggedPost) route_key_name() string {
+	return 'slug'
+}
+
+fn not_found(work fn () !) bool {
+	work() or { return db.is_not_found(err) }
+	return false
+}
+
+fn test_from_route_finds_the_model_by_its_route_key() {
+	for ctx in contexts() {
+		hello := find_post(ctx, 'hello')
+		by_id := from_route[Post](request_of(ctx, {
+			'post': hello.id.str()
+		}), 'post')!
+		assert by_id.id == hello.id
+		by_slug := from_route[SluggedPost](request_of(ctx, {
+			'post': 'hello'
+		}), 'post')!
+		assert by_slug.id == hello.id
+		// A slugged post's route key is its slug, so its id doesn't find it.
+		assert not_found(fn [ctx, hello] () ! {
+			from_route[SluggedPost](request_of(ctx, {
+				'post': hello.id.str()
+			}), 'post')!
+		})
+		// from_route_by picks another column for one route, and reads the
+		// parameter as the column's type.
+		by_votes := from_route_by[Post](request_of(ctx, {
+			'votes': '99'
+		}), 'votes', 'votes')!
+		assert by_votes.title == 'Popular'
+		assert not_found(fn [ctx] () ! {
+			from_route_by[Post](request_of(ctx, {
+				'votes': 'many'
+			}), 'votes', 'votes')!
+		})
+		// A route that names its column, as {post:slug} does.
+		slugged := &FakeRequest{
+			ctx:    ctx
+			params: {
+				'post': 'popular'
+			}
+			fields: {
+				'post': 'slug'
+			}
+		}
+		assert from_route[Post](slugged, 'post')!.title == 'Popular'
+		// A query's clauses apply, so a public route finds only published
+		// posts.
+		assert not_found(fn [ctx] () ! {
+			query[Post]().scope(only_published).from_route_by(request_of(ctx, {
+				'post': 'draft'
+			}), 'post', 'slug')!
+		})
+	}
+}
+
+struct OptionalRoutePost {
+	id    i64
+	code  ?string
+	votes ?i64
+}
+
+fn (o OptionalRoutePost) table_name() string {
+	return 'modeltest_pointer_route_posts'
+}
+
+fn test_from_route_by_reads_optional_columns() {
+	for ctx in contexts() {
+		schema.drop_if_exists(ctx, 'modeltest_pointer_route_posts')!
+		schema.create(ctx, 'modeltest_pointer_route_posts', fn (mut table schema.Blueprint) {
+			table.id()
+			table.string('code').nullable()
+			table.big_integer('votes').nullable()
+		})!
+		mut post := OptionalRoutePost{
+			code:  'SAVE'
+			votes: 42
+		}
+		create(ctx, mut post)!
+		by_code := from_route_by[OptionalRoutePost](request_of(ctx, {
+			'code': 'SAVE'
+		}), 'code', 'code')!
+		assert by_code.id == post.id
+		by_votes := from_route_by[OptionalRoutePost](request_of(ctx, {
+			'votes': '42'
+		}), 'votes', 'votes')!
+		assert by_votes.id == post.id
+		assert not_found(fn [ctx] () ! {
+			from_route_by[OptionalRoutePost](request_of(ctx, {
+				'votes': 'many'
+			}), 'votes', 'votes')!
+		})
+	}
+}
+
+struct MisroutedPost {
+	id    i64
+	title string
+}
+
+fn (m MisroutedPost) table_name() string {
+	return 'modeltest_posts'
+}
+
+fn (m MisroutedPost) route_key_name() string {
+	return 'permalink'
+}
+
+fn test_a_route_key_name_that_is_no_column_is_an_error() {
+	ctx := contexts()[0]
+	assert message(fn [ctx] () ! {
+		query[MisroutedPost]().get(ctx)!
+	}) == 'model: MisroutedPost\'s route_key_name names "permalink", which isn\'t one of its columns'
+}
+
+fn test_route_key_is_what_a_link_to_the_model_holds() {
+	post := SluggedPost{
+		id:   3
+		slug: 'hello'
+	}
+	assert route_key(Post{ id: 3 }, '')! == db.Value(i64(3))
+	assert route_key(post, '')! == db.Value('hello')
+	assert route_key(post, 'id')! == db.Value(i64(3))
+	assert message(fn [post] () ! {
+		route_key(post, 'permalink')!
+	}) == 'model: SluggedPost has no permalink column'
+}
+
+// A web.Request is a RouteRequest.
+fn test_a_web_request_finds_a_model() {
+	for ctx in contexts() {
+		hello := find_post(ctx, 'hello')
+		mut r := &web.Request{
+			ctx: ctx
+		}
+		r.set_path_value('post', hello.id.str())
+		assert from_route[Post](r, 'post')!.title == 'Hello'
+		r.set_route(web.Route{
+			fields: {
+				'post': 'slug'
+			}
+		})
+		r.set_path_value('post', 'draft')
+		assert from_route[Post](r, 'post')!.title == 'Draft'
 	}
 }
