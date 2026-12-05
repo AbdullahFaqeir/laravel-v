@@ -95,6 +95,7 @@ fn (a Article) scope(name string, q Builder[Article]) ?Builder[Article] {
 		'popular' { q.where('votes', '>', 20) }
 		'unpopular' { q.where('votes', '<=', 20) }
 		'highlighted' { q.where('votes', '>', 20).or_where('title', '=', 'Hello') }
+		'recent' { q.latest('id') }
 		else { none }
 	}
 }
@@ -1592,4 +1593,282 @@ struct AvgBroken {
 	id       i64
 	articles ?[]Article @[laravel.model.HasMany]
 	average  string     @[laravel.model.WithAvg(of: 'articles.votes')]
+}
+
+struct Section {
+pub mut:
+	id        i64
+	parent_id ?i64
+	name      string
+
+	parent   ?&Section  @[laravel.model.BelongsTo(foreign_key: 'parent_id')]
+	children ?[]Section @[laravel.model.HasMany(foreign_key: 'parent_id')]
+}
+
+fn (s Section) table_name() string {
+	return 'modeltest_sections'
+}
+
+// sections creates the sections table and fills it: Books and Music are
+// at the top, Jazz and Rock in Music, Poetry in Books, and with bebop,
+// Bebop in Jazz.
+fn sections(ctx context.Context, bebop bool) ! {
+	db.exec(ctx, 'drop table if exists modeltest_sections')!
+	db.exec(ctx, 'create table modeltest_sections (id bigint primary key, parent_id bigint null, name varchar(255) not null)')!
+	mut all := [Section{
+		id:   1
+		name: 'Books'
+	}, Section{
+		id:   2
+		name: 'Music'
+	}, Section{
+		id:        3
+		parent_id: 2
+		name:      'Jazz'
+	}, Section{
+		id:        4
+		parent_id: 2
+		name:      'Rock'
+	}, Section{
+		id:        5
+		parent_id: 1
+		name:      'Poetry'
+	}]
+	if bebop {
+		all << Section{
+			id:        6
+			parent_id: 3
+			name:      'Bebop'
+		}
+	}
+	for mut one in all {
+		create(ctx, mut one)!
+	}
+}
+
+fn section_names(q Builder[Section], ctx context.Context) []string {
+	found := q.order_by('name').get(ctx) or { panic(err) }
+	return found.map(it.name)
+}
+
+fn in_query_order(q Builder[User], ctx context.Context) []string {
+	found := q.get(ctx) or { panic(err) }
+	return found.map(it.name)
+}
+
+fn test_order_by_sorts_by_a_subquery_or_a_relationship_count() {
+	for b in blogs() {
+		ctx := b.ctx
+		assert in_query_order(query[User]().order_by_count_desc('articles').order_by('name'), ctx) == ['Taylor', 'Abigail', 'Nuno']
+		articles := query[Article]().order_by_count('tags').limit(2).get(ctx)!
+		assert articles.map(it.title) == ['Second', 'Guest']
+		// The scope counts only the popular articles.
+		assert in_query_order(query[User]().order_by_count_desc('popular_articles').order_by_desc('name'), ctx) == ['Taylor', 'Nuno', 'Abigail']
+
+		top_votes := db.table('modeltest_articles').select_raw('max(votes)').where_column('modeltest_articles.user_id', '=', 'modeltest_users.id')
+		writers := query[User]().has('articles')
+		assert in_query_order(writers.order_by_sub(top_votes), ctx) == ['Abigail', 'Taylor']
+		assert in_query_order(writers.order_by_sub_desc(top_votes), ctx) == ['Taylor', 'Abigail']
+
+		// A section's children are sections too, in the same table.
+		sections(ctx, false)!
+		found := query[Section]().order_by_count_desc('children').order_by('name').get(ctx)!
+		assert found.map(it.name) == ['Music', 'Books', 'Jazz', 'Poetry', 'Rock']
+	}
+}
+
+fn test_where_relation_filters_by_single_related_condition() {
+	for b in blogs() {
+		ctx := b.ctx
+		users := query[User]()
+		assert user_names(users.where_relation('articles', 'votes', '>', 20), ctx) == ['Taylor']
+		assert user_names(users.where_relation_eq('articles', 'title', 'Guest'), ctx) == ['Abigail']
+		assert user_names(users.where_relation_eq('articles.tags', 'name', 'rust'), ctx) == ['Taylor']
+		assert user_names(users.where_eq('name', 'Nuno').or_where_relation('articles', 'votes', '>', 20), ctx) == ['Nuno', 'Taylor']
+		assert user_names(users.where_eq('name', 'Nuno').or_where_relation_eq('articles', 'title', 'Guest'), ctx) == ['Abigail', 'Nuno']
+		assert user_names(users.where_doesnt_have_relation('articles', 'votes', '>', 20), ctx) == ['Abigail', 'Nuno']
+		assert user_names(users.where_doesnt_have_relation_eq('articles', 'title', 'Guest'), ctx) == ['Nuno', 'Taylor']
+		assert user_names(users.where_eq('name', 'Taylor').or_where_doesnt_have_relation('articles', 'votes', '>', 20), ctx) == ['Abigail', 'Nuno', 'Taylor']
+		assert user_names(users.where_eq('name', 'Abigail').or_where_doesnt_have_relation_eq('articles', 'title', 'Guest'), ctx) == ['Abigail', 'Nuno', 'Taylor']
+		// The join table's columns don't make the related column ambiguous.
+		assert article_titles(query[Article]().where_relation_eq('tags', 'name', 'rust'), ctx) == ['Hello']
+	}
+}
+
+struct OrderedArticlesUser {
+pub mut:
+	id   i64
+	name string
+
+	recent_articles       ?[]Article @[laravel.model.HasMany(foreign_key: 'user_id', scope: 'recent')]
+	recent_articles_count int        @[laravel.model.WithCount]
+}
+
+fn (o OrderedArticlesUser) table_name() string {
+	return 'modeltest_users'
+}
+
+fn voted_latest(q Builder[Article]) Builder[Article] {
+	return q.where('votes', '>', 0).latest('id')
+}
+
+fn distinct_articles(q Builder[Article]) Builder[Article] {
+	return q.distinct()
+}
+
+fn test_grouped_relation_queries_ignore_order_by() {
+	for b in blogs() {
+		ctx := b.ctx
+		counted := with_count_query(query[User](), 'articles', voted_latest).order_by('id').get(ctx)!
+		assert counted.map('${it.name} ${it.articles_count}') == ['Taylor 2', 'Abigail 1', 'Nuno 0']
+
+		assert user_names(where_has_count(query[User](), 'articles', '>=', 1, voted_latest), ctx) == ['Abigail', 'Taylor']
+		none_recent := where_has_count(query[OrderedArticlesUser](), 'recent_articles', '=', 0, distinct_articles).order_by('name').get(ctx)!
+		assert none_recent.map(it.name) == ['Nuno']
+
+		ordered := query[OrderedArticlesUser]().order_by_count_desc('recent_articles').order_by('name').get(ctx)!
+		assert ordered.map(it.name) == ['Taylor', 'Abigail', 'Nuno']
+		with_recent := query[OrderedArticlesUser]().with_count(['recent_articles']).order_by('id').get(ctx)!
+		assert with_recent.map(it.recent_articles_count) == [2, 1, 0]
+	}
+}
+
+fn named(name string) fn (Builder[Section]) Builder[Section] {
+	return fn [name] (q Builder[Section]) Builder[Section] {
+		return q.where('name', '=', name)
+	}
+}
+
+fn leaves(q Builder[Section]) Builder[Section] {
+	return q.doesnt_have('children')
+}
+
+fn second_title(q Builder[Article]) Builder[Article] {
+	return q.where('title', '=', 'Second')
+}
+
+fn pinned_only(q Builder[Tag]) Builder[Tag] {
+	return q.where('article_tag.pinned', '=', true)
+}
+
+struct SectionCase {
+	name   string
+	query  Builder[Section]
+	want   []string
+	no_agg bool
+}
+
+fn test_doesnt_have_and_zero_has_count_handle_self_references_and_relations() {
+	for b in blogs() {
+		ctx := b.ctx
+		sections(ctx, true)!
+		cases := [
+			SectionCase{"self doesn't have children", query[Section]().doesnt_have('children'), ['Bebop', 'Poetry', 'Rock'], true},
+			SectionCase{"self doesn't have parent (null key)", query[Section]().doesnt_have('parent'), ['Books', 'Music'], true},
+			SectionCase{"self where doesn't have child named Jazz", where_doesnt_have(query[Section](), 'children', named('Jazz')), ['Bebop', 'Books', 'Jazz', 'Poetry', 'Rock'], true},
+			SectionCase{"nested self where doesn't have leaf child", where_doesnt_have(query[Section](), 'children', leaves), ['Bebop', 'Poetry', 'Rock'], true},
+			SectionCase{'self has count = 0', query[Section]().has_count('children', '=', 0), ['Bebop', 'Poetry', 'Rock'], true},
+			SectionCase{'self has count <= 0', query[Section]().has_count('children', '<=', 0), ['Bebop', 'Poetry', 'Rock'], true},
+			SectionCase{'self has count < 1', query[Section]().has_count('children', '<', 1), ['Bebop', 'Poetry', 'Rock'], true},
+			SectionCase{'self has count < 2', query[Section]().has_count('children', '<', 2), ['Bebop', 'Books', 'Jazz', 'Poetry', 'Rock'], false},
+			SectionCase{'self has count <> 1', query[Section]().has_count('children', '<>', 1), ['Bebop', 'Music', 'Poetry', 'Rock'], false},
+			SectionCase{'self has count >= 0', query[Section]().has_count('children', '>=', 0), ['Bebop', 'Books', 'Jazz', 'Music', 'Poetry', 'Rock'], false},
+		]
+		dialect := db.dialect_of(ctx)!
+		for c in cases {
+			assert section_names(c.query, ctx) == c.want, c.name
+			if c.no_agg {
+				statement, _ := c.query.to_sql(dialect)!
+				lower := statement.to_lower()
+				assert !lower.contains('group by') && !lower.contains('having'), '${c.name}: ${statement}'
+			}
+		}
+
+		assert user_names(where_doesnt_have(query[User](), 'latest_article', second_title), ctx) == ['Abigail', 'Nuno']
+		assert user_names(query[User]().doesnt_have('article_comments'), ctx) == ['Nuno']
+		db.table('article_tag').where('article_id', '=', b.hello.id).where('tag_id', '=', b.rust.id).update(ctx, {
+			'pinned': true
+		})!
+		assert article_titles(where_doesnt_have(query[Article](), 'tags', pinned_only), ctx) == ['Guest', 'Second']
+	}
+}
+
+// question_marks writes a PostgreSQL statement's $1, $2 placeholders as
+// the ? that a raw statement takes.
+fn question_marks(statement string) string {
+	mut out := []u8{}
+	mut i := 0
+	for i < statement.len {
+		if statement[i] == `$` && i + 1 < statement.len && statement[i + 1].is_digit() {
+			out << `?`
+			i++
+			for i < statement.len && statement[i].is_digit() {
+				i++
+			}
+			continue
+		}
+		out << statement[i]
+		i++
+	}
+	return out.bytestr()
+}
+
+fn popular_votes(q Builder[Article]) Builder[Article] {
+	return q.where('votes', '>', 20)
+}
+
+struct PlanCase {
+	name   string
+	query  Builder[User]
+	no_agg bool
+}
+
+fn test_doesnt_have_and_has_count_plan_anti_join_on_postgres() {
+	for b in blogs() {
+		ctx := b.ctx
+		if db.dialect_of(ctx)! != .postgres {
+			continue
+		}
+		db.exec(ctx, 'create index modeltest_articles_user_id_idx on modeltest_articles (user_id)')!
+		db.exec(ctx, "insert into modeltest_users (name, email) select 'User ' || g, 'user' || g || '@example.com' from generate_series(1, 2000) g")!
+		// 10,000 articles go to 4 of every 5 users, skipping multiples of
+		// 5, so users without articles appear throughout the key order.
+		db.exec(ctx, "insert into modeltest_articles (user_id, author_email, title, votes) select ((g - 1) % 1600) + 1 + (((g - 1) % 1600) / 4), 'user' || (((g - 1) % 1600) + 1 + (((g - 1) % 1600) / 4)) || '@example.com', 'Post ' || g, g % 50 from generate_series(1, 10000) g")!
+		db.exec(ctx, 'analyze modeltest_users')!
+		db.exec(ctx, 'analyze modeltest_articles')!
+
+		db.transaction(ctx, fn (tx context.Context) ! {
+			// A tight work_mem makes a not in subquery an unhashed SubPlan,
+			// while not exists stays an Anti Join.
+			db.exec(tx, "set local work_mem = '64kB'")!
+
+			// A limit stops early instead of scanning every article,
+			// for an ordered relationship's zero count too.
+			page := query[User]().doesnt_have('articles').order_by('id').limit(15).get(tx)!
+			assert page.len == 15 && page[0].id == 5 && page[14].id == 75
+			ordered := query[OrderedArticlesUser]().has_count('recent_articles', '=', 0).order_by('id').limit(15).get(tx)!
+			assert ordered.len == 15 && ordered[0].id == 5 && ordered[14].id == 75
+			read := db.select[i64](tx, 'select seq_tup_read + idx_tup_fetch from pg_stat_xact_user_tables where relname = ?', 'modeltest_articles')!
+			assert read.len == 1 && read[0] < 1000, 'read ${read} article rows'
+
+			cases := [
+				PlanCase{"doesn't have", query[User]().doesnt_have('articles'), true},
+				PlanCase{"doesn't have, limit 15", query[User]().doesnt_have('articles').order_by('id').limit(15), true},
+				PlanCase{"where doesn't have", where_doesnt_have(query[User](), 'articles', popular_votes), true},
+				PlanCase{'has count = 0', query[User]().has_count('articles', '=', 0), true},
+				PlanCase{'has count <= 0', query[User]().has_count('articles', '<=', 0), true},
+				PlanCase{'has count < 1', query[User]().has_count('articles', '<', 1), true},
+				PlanCase{'has count < 2', query[User]().has_count('articles', '<', 2), false},
+			]
+			for c in cases {
+				statement, args := c.query.to_sql(.postgres)!
+				lines := db.select[string](tx, 'explain ' + question_marks(statement), ...args)!
+				plan := lines.join('\n')
+				assert plan.contains('Anti Join') && !plan.contains('SubPlan'), '${c.name}:\n${plan}'
+				if c.no_agg {
+					assert !statement.to_lower().contains('group by') && !plan.contains('Aggregate'), '${c.name}:\n${statement}\n${plan}'
+				}
+			}
+		})!
+	}
 }
