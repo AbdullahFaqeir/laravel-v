@@ -222,12 +222,14 @@ pub fn (q Query) chunk[T](ctx context.Context, size int) Pages[T] {
 	}
 }
 
-// Cursor reads the rows of one query one at a time: see cursor.
+// Cursor reads the rows of one query one at a time, as the database sends
+// them: see cursor. It holds a connection, and in a transaction the
+// transaction's turn, until its last row is read or it is closed, so
+// close a cursor that a loop leaves early.
 pub struct Cursor[T] {
 mut:
-	found  []Row
+	stream &Stream = unsafe { nil }
 	source Source
-	at     int
 pub mut:
 	// row is the row that the last call of next read.
 	row T
@@ -235,18 +237,21 @@ pub mut:
 
 // next reads the next row into row, and reports whether there was one.
 pub fn (mut c Cursor[T]) next() !bool {
-	if c.at >= c.found.len {
+	if c.stream == unsafe { nil } || !c.stream.next()! {
 		return false
 	}
-	c.row = read[T](c.found[c.at], c.source)!
-	c.at++
+	c.row = read[T](c.stream.row(), c.source) or {
+		c.close()
+		return err
+	}
 	return true
 }
 
 // close ends the cursor before its last row.
 pub fn (mut c Cursor[T]) close() {
-	c.found = []Row{}
-	c.at = 0
+	if c.stream != unsafe { nil } {
+		c.stream.close()
+	}
 }
 
 // cursor runs the query once and reads its rows one at a time, building
@@ -257,8 +262,10 @@ pub fn (mut c Cursor[T]) close() {
 //		println(users.row.email)
 //	}
 pub fn (q Query) cursor[T](ctx context.Context) !Cursor[T] {
+	scoped := q.scoped(ctx)
+	stmt, args := q.select_sql(dialect_of(scoped)!)!
 	return Cursor[T]{
-		found:  q.fetch(ctx)!
+		stream: run_stream(scoped, stmt, args)!
 		source: q.origin()
 	}
 }
@@ -272,6 +279,6 @@ pub fn (q Query) cursor[T](ctx context.Context) !Cursor[T] {
 //	}
 pub fn cursor[T](ctx context.Context, stmt string, args ...Value) !Cursor[T] {
 	return Cursor[T]{
-		found: run_query(ctx, stmt, args)!
+		stream: run_stream(ctx, stmt, args)!
 	}
 }

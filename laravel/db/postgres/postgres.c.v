@@ -253,7 +253,7 @@ fn (c &Conn) check(res &C.PGresult) ! {
 		}
 	}
 	status := C.PQresultStatus(res)
-	if status == command_ok || status == tuples_ok {
+	if status == command_ok || status == tuples_ok || status == single_tuple {
 		return
 	}
 	state_ptr := C.PQresultErrorField(res, diag_sqlstate)
