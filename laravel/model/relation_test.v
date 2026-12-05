@@ -2,10 +2,12 @@ module model
 
 import context
 import os
+import x.json2
 import laravel.db
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
+import laravel.schema
 
 // These are the Go port's relation_test.go tests. A relationship that
 // holds one model is an optional reference here, ?&User, and one that
@@ -782,5 +784,185 @@ fn test_load_loads_into_models_you_have() {
 		mut nuno := b.nuno
 		load_sum(ctx, mut nuno, 'articles', 'votes')!
 		assert nuno.articles_votes == 0
+	}
+}
+
+// The Go port writes a null for an empty optional column, and V's json2
+// leaves an empty optional field out, as it does a relationship that
+// isn't loaded.
+fn test_unloaded_relationships_are_left_out_of_json() {
+	for b in blogs() {
+		ctx := b.ctx
+		plain := query[Article]().where('title', '=', 'Second').first(ctx)!
+		assert json2.encode(plain) == '{"id":${plain.id},"user_id":${plain.user_id},"author_email":"abigail@laravel.com","title":"Second","votes":50}'
+
+		loaded := query[Article]().with(['comments', 'tags']).with_count(['comments']).with_exists(['pinned_tags']).where('title', '=', 'Second').first(ctx)!
+		assert json2.encode(loaded).ends_with('"votes":50,"comments":[],"comments_count":0,"tags":[],"has_pinned":false}'), json2.encode(loaded)
+	}
+}
+
+fn test_select_makes_a_model_query_a_subquery() {
+	for b in blogs() {
+		ctx := b.ctx
+		voted := query[Article]().where('votes', '>', 20).select(['user_id'])
+		users := query[User]().where_in_sub('id', voted).get(ctx)!
+		assert users.map(it.name) == ['Taylor']
+		authors := query[Article]().select(['user_id'])
+		names := db.table('modeltest_users').where_not_in_sub('id', authors).pluck[string](ctx, 'name')!
+		assert names == ['Nuno']
+	}
+}
+
+fn test_chunk_reads_pages_in_the_querys_order() {
+	for b in blogs() {
+		ctx := b.ctx
+		mut pages := [][]string{}
+		mut loaded := []int{}
+		mut reader := query[Article]().with(['comments']).order_by_desc('user_id').chunk(ctx, 2)
+		for {
+			articles := reader.next()!
+			if articles.len == 0 {
+				break
+			}
+			pages << articles.map(it.title)
+			for article in articles {
+				loaded << (article.comments or { []Comment{} }).len
+			}
+		}
+		assert pages == [['Guest', 'Hello'], ['Second']]
+		assert loaded == [1, 3, 0]
+
+		pages = [][]string{}
+		mut whole := query[Article]().chunk(ctx, 3)
+		for {
+			articles := whole.next()!
+			if articles.len == 0 {
+				break
+			}
+			pages << articles.map(it.title)
+		}
+		assert pages.len == 1 && pages[0].len == 3
+
+		pages = [][]string{}
+		mut limited := query[Article]().latest('id').offset(1).limit(2).chunk(ctx, 1)
+		for {
+			articles := limited.next()!
+			if articles.len == 0 {
+				break
+			}
+			pages << articles.map(it.title)
+		}
+		assert pages == [['Second'], ['Hello']]
+	}
+}
+
+fn test_replicate_leaves_out_relationships_and_counts() {
+	for b in blogs() {
+		ctx := b.ctx
+		hello := query[Article]().with(['user', 'comments']).with_count(['comments']).where('title', '=', 'Hello').first(ctx)!
+		copied := replicate(hello)
+		assert copied.user == none && copied.comments == none && copied.comments_count == none
+		assert copied.user_id == hello.user_id && copied.id == 0
+		assert hello.user != none && bodies(hello.comments).len == 3
+	}
+}
+
+fn test_related_queries_one_models_related_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		assert related[Comment, Article](b.hello, 'comments').where('approved', '=', true).count(ctx)! == 2
+		newest := related[Comment, Article](b.hello, 'comments').with(['user']).latest('id').get(ctx)!
+		assert newest.len == 3 && newest[0].body == 'Thanks' && name_of_user(newest[0].user) == 'Taylor'
+
+		tags := related[Tag, Article](b.hello, 'tags').order_by_desc('name').to_query().pluck[string](ctx, 'name')!
+		assert tags == ['rust', 'go']
+		author := related[User, Article](b.guest, 'user').first(ctx)!
+		assert author.name == 'Abigail'
+		// A null editor_id has no editor, and Abigail no profile.
+		second := b.second
+		abigail := b.abigail
+		assert failure(fn [ctx, second] () ! {
+			related[User, Article](second, 'editor').first(ctx)!
+		}).starts_with('No query results')
+		assert failure(fn [ctx, abigail] () ! {
+			related[Profile, User](abigail, 'profile').first(ctx)!
+		}).starts_with('No query results')
+	}
+}
+
+struct NullableAuthor {
+pub mut:
+	id     i64
+	handle ?string
+	notes  ?[]NullableNote @[laravel.model.HasMany(foreign_key: 'author_handle', local_key: 'handle')]
+}
+
+fn (a NullableAuthor) table_name() string {
+	return 'modeltest_nullable_authors'
+}
+
+struct NullableNote {
+pub mut:
+	id            i64
+	author_handle ?string
+	body          string
+	author        ?&NullableAuthor @[laravel.model.BelongsTo(foreign_key: 'author_handle', owner_key: 'handle')]
+}
+
+fn (n NullableNote) table_name() string {
+	return 'modeltest_nullable_notes'
+}
+
+fn test_related_and_where_belongs_to_never_match_null_keys() {
+	for ctx in connections() {
+		schema.drop_if_exists(ctx, 'modeltest_nullable_notes')!
+		schema.drop_if_exists(ctx, 'modeltest_nullable_authors')!
+		schema.create(ctx, 'modeltest_nullable_authors', fn (mut table schema.Blueprint) {
+			table.id()
+			table.string('handle').nullable()
+		})!
+		schema.create(ctx, 'modeltest_nullable_notes', fn (mut table schema.Blueprint) {
+			table.id()
+			table.string('author_handle').nullable()
+			table.string('body')
+		})!
+		mut anonymous := NullableAuthor{}
+		mut taylor := NullableAuthor{
+			handle: 'taylor'
+		}
+		mut orphan := NullableNote{
+			body: 'Orphan'
+		}
+		mut signed := NullableNote{
+			author_handle: 'taylor'
+			body:          'Signed'
+		}
+		create(ctx, mut anonymous)!
+		create(ctx, mut taylor)!
+		create(ctx, mut orphan)!
+		create(ctx, mut signed)!
+
+		assert related[NullableNote, NullableAuthor](anonymous, 'notes').get(ctx)!.len == 0
+		assert related[NullableNote, NullableAuthor](anonymous, 'notes').delete(ctx)! == 0
+		assert failure(fn [ctx, orphan] () ! {
+			related[NullableAuthor, NullableNote](orphan, 'author').first(ctx)!
+		}).starts_with('No query results')
+		assert where_belongs_to(query[NullableNote](), 'author', anonymous).get(ctx)!.len == 0
+
+		taylors := related[NullableNote, NullableAuthor](taylor, 'notes').get(ctx)!
+		assert taylors.map(it.body) == ['Signed']
+		assert related[NullableAuthor, NullableNote](signed, 'author').first(ctx)!.id == taylor.id
+		by_taylor := where_belongs_to(query[NullableNote](), 'author', taylor).get(ctx)!
+		assert by_taylor.map(it.body) == ['Signed']
+		assert query[NullableNote]().count(ctx)! == 2
+
+		assert failure(fn [ctx, signed] () ! {
+			where_belongs_to(query[NullableNote](), 'author', signed).get(ctx)!
+		}) == "model: NullableNote's author refers to a NullableAuthor, not a NullableNote"
+		assert failure(fn [ctx, signed] () ! {
+			where_belongs_to(query[NullableAuthor](), 'notes', signed).get(ctx)!
+		}) == "model: where_belongs_to keeps models by a BelongsTo or MorphTo relationship, but NullableAuthor's notes is HasMany: query the related models with model.related"
+		schema.drop_if_exists(ctx, 'modeltest_nullable_notes')!
+		schema.drop_if_exists(ctx, 'modeltest_nullable_authors')!
 	}
 }

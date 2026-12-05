@@ -475,13 +475,15 @@ pub fn replicate[T](m T) T {
 	return copied
 }
 
-// clear sets a model's id and timestamps to those of a zero model.
+// clear sets a model's id and timestamps to those of a zero model, and
+// empties its relationships and their counts, which belong to the row
+// it was copied from.
 fn clear[T](mut m T, zero T) {
 	$for field in T.fields {
 		$if field.is_embed {
 			clear(mut m.$(field.name), zero.$(field.name))
 		} $else {
-			if field.name in [key_column, 'created_at', 'updated_at'] {
+			if field.name in [key_column, 'created_at', 'updated_at'] || db.is_relation(field.attrs) {
 				m.$(field.name) = zero.$(field.name)
 			}
 		}
