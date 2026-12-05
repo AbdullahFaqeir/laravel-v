@@ -1,6 +1,7 @@
 module model
 
 import context
+import time
 import laravel.db
 
 // Changes are the keys that sync, sync_with and toggle attached,
@@ -145,6 +146,27 @@ fn as_values[K](keys []K) []db.Value {
 	return out
 }
 
+// related_key is the key of a related model, or a key as it is.
+fn related_key[K](key K, operation string) !db.Value {
+	$if K is time.Time {
+		return db.Value(key)
+	} $else $if K is $struct {
+		require_id(key, operation)!
+		return key_of(key)
+	} $else {
+		return db.Value(key)
+	}
+}
+
+// related_keys are the keys of related models, or keys as they are.
+fn related_keys[K](keys []K, operation string) ![]db.Value {
+	mut out := []db.Value{cap: keys.len}
+	for key in keys {
+		out << related_key(key, operation)!
+	}
+	return out
+}
+
 fn text_of[K](key K) string {
 	text, _ := key_string(db.Value(key))
 	return text
@@ -173,15 +195,16 @@ fn key_set[K](keys []K) map[string]bool {
 }
 
 // attach links a model to related models through its join table, by
-// their keys:
+// their keys or the models themselves:
 //
 //	model.attach(r, post, 'tags', [tag.id, other.id])!
+//	model.attach(r, post, 'tags', [tag, other])!
 //
 // A key that is linked already breaks the join table's unique index, if
 // it has one: sync and toggle link only the keys that aren't.
 pub fn attach[T, K](ctx context.Context, m T, relation string, keys []K) ! {
 	j := join_of(m, relation, 'attach')!
-	j.insert(ctx, as_values(keys), []db.Values{})!
+	j.insert(ctx, related_keys(keys, 'attach')!, []db.Values{})!
 }
 
 // attach_with links a model to related models, each with values for the
@@ -194,30 +217,31 @@ pub fn attach_with[T, K](ctx context.Context, m T, relation string, links map[K]
 	keys.sort()
 	mut values := []db.Values{cap: keys.len}
 	for key in keys {
-		values << links[key] or { db.Values{} }
+		values << db.resolve_values(links[key] or { db.Values{} })
 	}
 	j.insert(ctx, as_values(keys), values)!
 }
 
 // update_join_row sets columns of the join row that links a model to one
-// related model.
-pub fn update_join_row[T, K](ctx context.Context, m T, relation string, key K, values db.Values) ! {
+// related model, given by its key or itself.
+pub fn update_join_row[T, K](ctx context.Context, m T, relation string, key K, given db.Values) ! {
 	j := join_of(m, relation, 'update_join_row')!
+	values := db.resolve_values(given)
 	if values.len == 0 {
 		return
 	}
-	j.update(ctx, db.Value(key), values)!
+	j.update(ctx, related_key(key, 'update_join_row')!, values)!
 }
 
-// detach removes the links between a model and the related models with
-// the keys given, and returns how many it removed.
+// detach removes the links between a model and the related models given
+// by their keys or themselves, and returns how many it removed.
 pub fn detach[T, K](ctx context.Context, m T, relation string, keys []K) !i64 {
 	j := join_of(m, relation, 'detach')!
 	if keys.len == 0 {
 		return 0
 	}
 	rows := j.held(ctx)!
-	return rows.where_in(j.related_column, as_values(keys)).delete(ctx)
+	return rows.where_in(j.related_column, related_keys(keys, 'detach')!).delete(ctx)
 }
 
 // sync makes the keys given the only related models a model is linked
@@ -234,7 +258,7 @@ pub fn sync_with[T, K](ctx context.Context, m T, relation string, links map[K]db
 	keys.sort()
 	mut values := map[string]db.Values{}
 	for key in keys {
-		values[text_of(key)] = links[key] or { db.Values{} }
+		values[text_of(key)] = db.resolve_values(links[key] or { db.Values{} })
 	}
 	return relink(ctx, m, relation, 'sync_with', keys, values, true, false)
 }

@@ -79,8 +79,9 @@ pub struct Omitted {}
 // port's writes leave out an absent validation.Sometimes.
 pub const omitted = Value(Omitted{})
 
-// resolve_values returns values without the columns a write leaves out.
-fn resolve_values(values Values) Values {
+// resolve_values returns values without the columns a write leaves out:
+// those that hold db.omitted, such as an absent validation.Sometimes.
+pub fn resolve_values(values Values) Values {
 	mut any_omitted := false
 	for _, value in values {
 		if value is Omitted {

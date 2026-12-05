@@ -819,7 +819,8 @@ pub fn (b Builder[T]) cursor(ctx context.Context) !db.Cursor[T] {
 
 // update changes every row that matches, and sets updated_at. It returns
 // how many rows it changed.
-pub fn (b Builder[T]) update(ctx context.Context, values db.Values) !i64 {
+pub fn (b Builder[T]) update(ctx context.Context, given db.Values) !i64 {
+	values := db.resolve_values(given)
 	if values.len == 0 {
 		return 0
 	}
@@ -830,7 +831,7 @@ pub fn (b Builder[T]) update(ctx context.Context, values db.Values) !i64 {
 	if 'updated_at' in columns_of[T]() && 'updated_at' !in touched {
 		touched['updated_at'] = db.Value(stamp_time(ctx)!)
 	}
-	return b.q.update(ctx, touched)
+	return b.q.update(ctx, db.seal_plain[T](touched, name_of[T]())!)
 }
 
 // increment adds to a column of every row that matches, and sets

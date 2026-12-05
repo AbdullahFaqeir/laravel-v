@@ -9,6 +9,8 @@ import laravel.db.postgres
 import laravel.db.sqlite
 import laravel.pagination
 import laravel.schema
+import laravel.validation
+import laravel.validation.rule
 import laravel.web
 
 // These are the Go port's model_test.go tests of single models.
@@ -1766,5 +1768,298 @@ fn test_a_web_request_finds_a_model() {
 		})
 		r.set_path_value('post', 'draft')
 		assert from_route[Post](r, 'post')!.title == 'Draft'
+	}
+}
+
+// These are the Go port's model/rule_test.go tests. Go's subtest of a
+// custom id column isn't ported: a V model's key is its id column. Go's
+// panics are checked through the errors that the panics carry, since V
+// can't recover from one.
+
+struct NestedSlugEntry {
+pub mut:
+	slug string
+}
+
+fn (e &NestedSlugEntry) rules() validation.Rules {
+	return validation.rules_for(e, rule.field(&e.slug, unique[Post]()))
+}
+
+struct NestedSlugBatch {
+pub mut:
+	items []NestedSlugEntry
+}
+
+struct SlugPostForm {
+pub mut:
+	slug    string
+	post_id i64
+}
+
+struct NamedSlugForm {
+pub mut:
+	url_slug    string
+	parent_slug string
+}
+
+struct SlugForm {
+pub mut:
+	slug string
+}
+
+fn test_model_unique_and_exists_rules() {
+	for ctx in contexts() {
+		hello := query[Post]().where_eq('slug', 'hello').first(ctx)!
+		popular := query[Post]().where_eq('slug', 'popular').first(ctx)!
+		draft := query[Post]().where_eq('slug', 'draft').first(ctx)!
+
+		// default columns infer the field's name for unique, and id for exists
+		mut f := SlugPostForm{
+			slug:    'hello'
+			post_id: 9999
+		}
+		mut errs := validation.validate(ctx, &f, rule.field(&f.slug, rule.required, unique[Post]()),
+			rule.field(&f.post_id, rule.required, exists[Post]()))!
+		assert errs.messages('slug') == ['The slug has already been taken.']
+		assert errs.messages('post_id') == ['The selected post id is invalid.']
+		f.slug, f.post_id = 'brand-new', hello.id
+		errs = validation.validate(ctx, &f, rule.field(&f.slug, rule.required, unique[Post]()),
+			rule.field(&f.post_id, rule.required, exists[Post]()))!
+		assert errs.len == 0, 'unexpected errors: ${errs}'
+
+		// explicit column names and custom messages
+		mut named := NamedSlugForm{
+			url_slug:    'hello'
+			parent_slug: 'missing'
+		}
+		errs = validation.validate(ctx, &named, rule.field(&named.url_slug, unique_on[Post]('slug').message('That slug is taken.')),
+			rule.field(&named.parent_slug, exists_on[Post]('slug').message('Pick an existing post.')))!
+		assert errs.messages('url_slug') == ['That slug is taken.']
+		assert errs.messages('parent_slug') == ['Pick an existing post.']
+		named.url_slug, named.parent_slug = 'fresh', 'popular'
+		errs = validation.validate(ctx, &named, rule.field(&named.url_slug, unique_on[Post]('slug').message('That slug is taken.')),
+			rule.field(&named.parent_slug, exists_on[Post]('slug').message('Pick an existing post.')))!
+		assert errs.len == 0, 'unexpected errors: ${errs}'
+
+		// a nested struct's field infers the column from the last part of its path
+		batch := NestedSlugBatch{
+			items: [NestedSlugEntry{
+				slug: 'hello'
+			}, NestedSlugEntry{
+				slug: 'fresh'
+			}]
+		}
+		errs = validation.validate(ctx, &batch)!
+		assert errs.messages('items.0.slug') == ['The items.0.slug has already been taken.']
+		assert errs.messages('items.1.slug').len == 0
+
+		// ignore takes the model, and ignore_key its id or db.null
+		check := fn [ctx] (name string, r UniqueRule[Post], slug string, want_pass bool) ! {
+			form := SlugForm{
+				slug: slug
+			}
+			found := validation.validate(ctx, &form, rule.field(&form.slug, r))!
+			assert (found.len == 0) == want_pass, '${name}: ${found}'
+		}
+		check('model same row', unique[Post]().ignore(hello), 'hello', true)!
+		check('model other row', unique[Post]().ignore(hello), 'popular', false)!
+		check('id same row', unique[Post]().ignore_key(hello.id), 'hello', true)!
+		check('id other row', unique[Post]().ignore_key(hello.id), 'popular', false)!
+		check('null', unique[Post]().ignore_key(db.null), 'hello', false)!
+
+		// where with db.null matches NULL rather than skipping the check
+		mut g := SlugPostForm{
+			slug: 'hello'
+		}
+		errs = validation.validate(ctx, &g, rule.field(&g.slug, rule.unique('modeltest_posts',
+			'slug').ignore(db.null)))!
+		assert errs.messages('slug').len == 1, 'rule.unique.ignore(db.null) skipped the check: ${errs}'
+		g.slug = 'draft'
+		errs = validation.validate(ctx, &g, rule.field(&g.slug, rule.unique('modeltest_posts',
+			'slug').where('published_at', db.null)))!
+		assert errs.messages('slug').len == 1, 'rule.unique.where(db.null) skipped the check: ${errs}'
+		errs = validation.validate(ctx, &g, rule.field(&g.slug, unique[Post]().where('published_at',
+			db.null)))!
+		assert errs.messages('slug').len == 1, 'model.unique.where(db.null) skipped the check: ${errs}'
+		g.post_id = draft.id
+		errs = validation.validate(ctx, &g, rule.field(&g.post_id, rule.exists('modeltest_posts',
+			'id').where('published_at', db.null)))!
+		assert errs.len == 0, 'rule.exists.where(db.null) failed for a NULL row: ${errs}'
+		errs = validation.validate(ctx, &g, rule.field(&g.post_id, exists[Post]().where('published_at',
+			db.null)))!
+		assert errs.len == 0, 'model.exists.where(db.null) failed for a NULL row: ${errs}'
+		g.post_id = popular.id
+		errs = validation.validate(ctx, &g, rule.field(&g.post_id, exists[Post]().where('published_at',
+			db.null)))!
+		assert errs.messages('post_id').len == 1, 'model.exists.where(db.null) passed a row that isn\'t NULL: ${errs}'
+
+		// where and where_group scope the query with a model builder
+		base_unique := unique[Post]()
+		base_exists := exists[Post]()
+		scoped_unique := base_unique.where_group(fn (q Builder[Post]) Builder[Post] {
+			return q.where_eq('votes', 99).or_where_eq('votes', 500)
+		})
+		scoped_exists := base_exists.where('published_at', db.null)
+		mut s := SlugPostForm{
+			slug:    'hello'
+			post_id: draft.id
+		}
+		errs = validation.validate(ctx, &s, rule.field(&s.slug, scoped_unique), rule.field(&s.post_id,
+			scoped_exists))!
+		assert errs.len == 0, 'unexpected errors: ${errs}'
+		s.slug, s.post_id = 'popular', popular.id
+		errs = validation.validate(ctx, &s, rule.field(&s.slug, scoped_unique), rule.field(&s.post_id,
+			scoped_exists))!
+		assert errs.messages('slug').len == 1 && errs.messages('post_id').len == 1, 'expected both fields to fail, got ${errs}'
+		// the base rules weren't changed by the calls on them
+		s.slug, s.post_id = 'hello', popular.id
+		errs = validation.validate(ctx, &s, rule.field(&s.slug, base_unique), rule.field(&s.post_id,
+			base_exists))!
+		assert errs.messages('slug').len == 1 && errs.messages('post_id').len == 0, 'the base rules changed: ${errs}'
+
+		// a list or an object fails without a query
+		if _ := unique_on[Post]('slug').validate(ctx, validation.Field{
+			path:    'slug'
+			value:   [validation.Value('a')]
+			present: true
+		})
+		{
+			assert false, 'unique passed a list'
+		} else {
+			assert err is validation.Failure && (err as validation.Failure).rule == 'unique', err.msg()
+		}
+		if _ := exists[Post]().validate(ctx, validation.Field{
+			path:    'post_id'
+			value:   {
+				'id': validation.Value(i64(1))
+			}
+			present: true
+		})
+		{
+			assert false, 'exists passed an object'
+		} else {
+			assert err is validation.Failure && (err as validation.Failure).rule == 'exists', err.msg()
+		}
+	}
+}
+
+struct NoIdRow {
+	name string
+}
+
+struct JoinPost {
+	Post
+	join PinnedRow @[laravel.model.Join]
+}
+
+struct PinnedRow {
+	pinned bool
+}
+
+fn test_model_rule_mistakes() {
+	// an unknown column (V's unique_on and exists_on take one column, so
+	// Go's check of two is the compiler's)
+	if _ := rule_column[Post]('unique', 'bogus') {
+		assert false
+	} else {
+		assert err.msg().contains('has no column "bogus"'), err.msg()
+	}
+	if _ := RuleLookup[Post]{}.where('bogus', 1) {
+		assert false
+	} else {
+		assert err.msg().contains('has no column "bogus"'), err.msg()
+	}
+	// a column inferred from a field that the model doesn't have
+	if _ := inferred_rule_column[Post]('new_slug') {
+		assert false
+	} else {
+		assert err.msg().contains('inferred the column "new_slug" from the field "new_slug"'), err.msg()
+	}
+	// a struct that isn't a model, and a join-row type
+	if _ := rule_column[NoIdRow]('unique', '') {
+		assert false
+	} else {
+		assert err.msg().contains('has no id column'), err.msg()
+	}
+	if _ := rule_column[JoinPost]('exists', '') {
+		assert false
+	} else {
+		assert err.msg().contains('not a join-row wrapper'), err.msg()
+	}
+}
+
+struct HighBitForm {
+pub mut:
+	exists_id u64
+	unique_id u64
+}
+
+fn test_model_unique_and_exists_reject_a_high_bit_u64_without_a_database_error() {
+	for ctx in contexts() {
+		f := HighBitForm{
+			exists_id: max_u64
+			unique_id: max_u64
+		}
+		errs := validation.validate(ctx, &f, rule.field(&f.exists_id, exists[Post]()),
+			rule.field(&f.unique_id, unique_on[Post]('id')))!
+		assert errs.messages('exists_id').len > 0 && errs.messages('unique_id').len > 0, 'expected both to fail, got ${errs}'
+	}
+}
+
+struct BoundIdsForm {
+pub mut:
+	rule_unique_id  i64
+	rule_exists_id  i64
+	model_unique_id i64
+	model_exists_id i64
+	slug            string
+}
+
+fn test_direct_struct_unique_and_exists_validate_bound_values() {
+	for ctx in contexts() {
+		hello := query[Post]().where_eq('slug', 'hello').first(ctx)!
+		f := BoundIdsForm{
+			rule_unique_id:  hello.id
+			rule_exists_id:  hello.id
+			model_unique_id: 999999
+			model_exists_id: hello.id
+			slug:            'brand-new-slug'
+		}
+		errs := validation.validate(ctx, &f, rule.field(&f.rule_unique_id, rule.unique('modeltest_posts',
+			'id')), rule.field(&f.rule_exists_id, rule.exists('modeltest_posts', 'id')),
+			rule.field(&f.model_unique_id, unique_on[Post]('id')), rule.field(&f.model_exists_id,
+			exists[Post]()), rule.field(&f.slug, rule.unique('modeltest_posts', 'slug')))!
+		assert errs.messages('rule_unique_id').len == 1, 'expected rule_unique_id ${hello.id} to fail, got ${errs}'
+		for field in ['rule_exists_id', 'model_unique_id', 'model_exists_id', 'slug'] {
+			assert errs.messages(field).len == 0, 'expected ${field} to pass, got ${errs.messages(field)}'
+		}
+	}
+}
+
+struct CaseSlugForm {
+pub mut:
+	model_slug   string
+	rule_slug    string
+	ignored_slug string
+	fresh_slug   string
+}
+
+fn test_unique_ignore_case_across_dialects() {
+	for ctx in contexts() {
+		hello := query[Post]().where_eq('slug', 'hello').first(ctx)!
+		f := CaseSlugForm{
+			model_slug:   'HELLO'
+			rule_slug:    'Hello'
+			ignored_slug: 'HELLO'
+			fresh_slug:   'Different-Slug'
+		}
+		errs := validation.validate(ctx, &f, rule.field(&f.model_slug, unique_on[Post]('slug').ignore_case()),
+			rule.field(&f.rule_slug, rule.unique('modeltest_posts', 'slug').ignore_case()),
+			rule.field(&f.ignored_slug, unique_on[Post]('slug').ignore_case().ignore(hello)),
+			rule.field(&f.fresh_slug, unique_on[Post]('slug').ignore_case()))!
+		assert errs.messages('model_slug').len == 1, 'model_slug: ${errs}'
+		assert errs.messages('rule_slug').len == 1, 'rule_slug: ${errs}'
+		assert errs.messages('ignored_slug').len == 0, 'ignored_slug: ${errs}'
+		assert errs.messages('fresh_slug').len == 0, 'fresh_slug: ${errs}'
 	}
 }
