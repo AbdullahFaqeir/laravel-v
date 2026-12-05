@@ -48,6 +48,8 @@ fn join_of[T](m T, relation string, operation string) !Join {
 		scoped = r.rows(s, target, none)!.where(r.keys(s, target)!.remote, '=', key)
 	}
 	return Join{
+		created_at:     if 'created_at' in target.join_columns { 'created_at' } else { '' }
+		updated_at:     if 'updated_at' in target.join_columns { 'updated_at' } else { '' }
 		table:          r.join_table(s, target)
 		parent_column:  r.parent_column_for(s)
 		related_column: r.related_column_for(target)

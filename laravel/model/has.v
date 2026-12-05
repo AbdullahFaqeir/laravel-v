@@ -145,7 +145,10 @@ fn check_related[R](s &Schema, name string, method string) ! {
 	target := last.related()!
 	given := schema_of[R]()!
 	if given.name != target.name || given.table != target.table {
-		return error('model: ${s.name}\'s ${name} are ${target.name} models, but ${method} was given a function of a model.Builder[${given.name}]')
+		return error('model: ${s.name}\'s ${name} are ${target.shown()} models, but ${method} was given a function of a model.Builder[${given.shown()}]')
+	}
+	if given.holder != '' && !last.kind.joined() {
+		return error('model: ${given.holder} holds a join row, but ${s.name}\'s ${name} is a ${last.kind.mark()} relationship, which has none')
 	}
 }
 

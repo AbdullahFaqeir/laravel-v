@@ -169,6 +169,7 @@ pub fn find_many[T](ctx context.Context, keys []db.Value) ![]T {
 // database stored: its new key, its timestamps, and the defaults of the
 // columns it left out.
 pub fn create[T](ctx context.Context, mut m T) ! {
+	refuse_join_row[T]('create')!
 	if !has_hook[T]('creating') {
 		create_row(ctx, mut m)!
 		return
@@ -216,6 +217,7 @@ fn create_row[T](ctx context.Context, mut m T) ! {
 // create_many inserts several models in one transaction: every one of
 // them, or none. The list is left as it was when one fails.
 pub fn create_many[T](ctx context.Context, mut models []T) ! {
+	refuse_join_row[T]('create_many')!
 	if models.len == 0 {
 		return
 	}
@@ -284,6 +286,7 @@ fn read_back[T](ctx context.Context, mut m T, key db.Value) ! {
 // save writes every column of a model to its row, and sets updated_at.
 // update writes only the columns you name.
 pub fn save[T](ctx context.Context, mut m T) ! {
+	refuse_join_row[T]('save')!
 	require_id(m, 'save')!
 	stamp(mut m, stamp_time(ctx)!, false, false)
 	mut values := db.values_of(m)
@@ -298,6 +301,7 @@ pub fn save[T](ctx context.Context, mut m T) ! {
 //
 //	model.update(r, mut post, {'title': 'A better title'})!
 pub fn update[T](ctx context.Context, mut m T, values db.Values) ! {
+	refuse_join_row[T]('update')!
 	require_id(m, 'update')!
 	current := db.values_of(m)
 	mut dirty := db.Values{}
@@ -407,6 +411,7 @@ pub fn decrement[T](ctx context.Context, mut m T, column string, by i64) ! {
 // delete removes a model's row. A row that is gone already is a
 // NotFoundError.
 pub fn delete[T](ctx context.Context, m T) ! {
+	refuse_join_row[T]('delete')!
 	if !has_hook[T]('deleting') {
 		remove(ctx, m)!
 		return
@@ -432,6 +437,7 @@ fn remove[T](ctx context.Context, m T) ! {
 // destroy deletes the models with the keys given, one at a time in a
 // transaction, and returns how many it deleted.
 pub fn destroy[T](ctx context.Context, keys ...db.Value) !i64 {
+	refuse_join_row[T]('destroy')!
 	if keys.len == 0 {
 		return 0
 	}
@@ -622,6 +628,7 @@ fn rows_of[T](ctx context.Context, models []T) !([]string, []db.Values) {
 // Name the columns to overwrite; without any, every column is, except the
 // id, created_at and the unique columns.
 pub fn upsert[T](ctx context.Context, models []T, unique []string, update ...string) !i64 {
+	refuse_join_row[T]('upsert')!
 	for column in unique {
 		check_column[T](column)!
 	}
@@ -653,6 +660,7 @@ const max_bindings = 30_000
 // transaction: the way to insert thousands of rows. It leaves the models
 // as they are, so their ids stay zero.
 pub fn insert_many[T](ctx context.Context, models []T) ! {
+	refuse_join_row[T]('insert_many')!
 	if models.len == 0 {
 		return
 	}
@@ -705,4 +713,16 @@ fn whole_key(text string, bits int) ?db.Value {
 	}
 	n := strconv.parse_int(text, 10, bits) or { return none }
 	return db.Value(n)
+}
+
+// refuse_join_row refuses a write of a type that holds a model with its
+// join row: the write is the model's own.
+fn refuse_join_row[T](operation string) ! {
+	holder := []T{len: 1}
+	join_field, _ := join_row_of(holder[0])
+	if join_field == '' {
+		return
+	}
+	s := schema_of[T]()!
+	return error('model: ${operation} takes a model, but ${s.holder} holds a ${s.name} with its join row: pass the ${s.name} it embeds, such as x.${s.name}')
 }

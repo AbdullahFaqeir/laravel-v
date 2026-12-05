@@ -2,7 +2,9 @@ module model
 
 import context
 import os
+import time
 import x.json2
+import laravel.pagination
 import laravel.db
 import laravel.db.mysql
 import laravel.db.postgres
@@ -78,6 +80,8 @@ pub mut:
 	comments_count ?int       @[laravel.model.WithCount]
 	tags           ?[]Tag     @[laravel.model.BelongsToMany]
 	labels         ?[]Tag     @[laravel.model.BelongsToMany(table: 'modeltest_labels', parent_column: 'post_id', related_column: 'label_id')]
+	taggings       ?[]ArticleTag @[laravel.model.BelongsToMany]
+	stamped        ?[]StampedTag @[laravel.model.BelongsToMany]
 	pinned_tags    ?[]Tag     @[laravel.model.BelongsToMany(scope: 'pinned')]
 	has_pinned     ?bool      @[laravel.model.WithExists(of: 'pinned_tags')]
 }
@@ -120,6 +124,35 @@ pub mut:
 
 fn (t Tag) table_name() string {
 	return 'modeltest_tags'
+}
+
+// ArticleTag is a tag of an article, with its row of article_tag.
+struct ArticleTag {
+	Tag
+	join Tagging @[laravel.model.Join]
+}
+
+struct Tagging {
+	pinned bool
+	note   ?string
+}
+
+// StampedTag is a tag of an article, with the timestamps of its row of
+// article_tag.
+struct StampedTag {
+	Tag
+	join Stamps @[laravel.model.Join]
+}
+
+struct Stamps {
+	created_at time.Time
+	updated_at ?time.Time
+}
+
+// JoinedComments wrongly holds join rows through a HasMany relationship.
+struct JoinedComments {
+	id       i64
+	taggings ?[]ArticleTag @[laravel.model.HasMany]
 }
 
 fn (t Tag) scope(name string, q Builder[Tag]) ?Builder[Tag] {
@@ -448,7 +481,7 @@ fn test_a_relationship_that_isnt_one_is_an_error() {
 	for ctx in connections() {
 		assert failure(fn [ctx] () ! {
 			query[Article]().with(['coments']).get(ctx)!
-		}) == 'model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels, pinned_tags'
+		}) == 'model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels, taggings, stamped, pinned_tags'
 		assert failure(fn [ctx] () ! {
 			query[Article]().with(['comments.users']).get(ctx)!
 		}) == 'model: Comment has no relationship "users": its relationships are user'
@@ -1157,4 +1190,177 @@ fn test_load_missing_loads_only_what_models_dont_hold() {
 	load_many_missing(ctx, mut comments, ['user.profile', 'user.articles'])!
 	user := comments[0].user or { &User{} }
 	assert user.name == 'Abigail' && user.profile == none && titles(user.articles) == ['Guest']
+}
+
+// tagging is a tag as a join-row model reads it, without the
+// relationships it loads.
+fn tagging(tag Tag, join Tagging) string {
+	return '${tag.id} ${tag.name} ${join.pinned} ${join.note or { '-' }}'
+}
+
+fn shown_taggings(taggings ?[]ArticleTag) []string {
+	mut out := (taggings or { []ArticleTag{} }).map(tagging(it.Tag, it.join))
+	out.sort()
+	return out
+}
+
+fn rust_pinned(q Builder[ArticleTag]) Builder[ArticleTag] {
+	return q.where('article_tag.pinned', '=', true)
+}
+
+fn pinned_tag(q Builder[Tag]) Builder[Tag] {
+	return q.where('article_tag.pinned', '=', true)
+}
+
+fn test_join_rows_load_with_their_related_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		update_join_row(ctx, b.hello, 'tags', b.rust.id, {
+			'pinned': db.Value(true)
+			'note':   'Fast'
+		})!
+		golang := tagging(b.golang, Tagging{})
+		rust := tagging(b.rust, Tagging{
+			pinned: true
+			note:   'Fast'
+		})
+
+		articles := query[Article]().with(['taggings.articles']).order_by('id').get(ctx)!
+		hello := articles[0]
+		second := articles[1]
+		assert shown_taggings(hello.taggings) == [golang, rust]
+		assert second.taggings != none && shown_taggings(second.taggings) == []
+		// The tags' own relationships load into each element.
+		for one in hello.taggings or { []ArticleTag{} } {
+			if one.name == 'go' {
+				assert titles(one.articles) == ['Guest', 'Hello']
+			}
+		}
+
+		pinned := with_query(query[Article](), 'taggings', rust_pinned).find(ctx, b.hello.id)!
+		assert shown_taggings(pinned.taggings) == [rust]
+
+		// related reads join rows through any BelongsToMany relationship,
+		// including one whose field holds plain tags.
+		for relation in ['taggings', 'tags'] {
+			got := related[ArticleTag, Article](b.hello, relation).order_by_desc('article_tag.pinned').get(ctx)!
+			assert got.map(tagging(it.Tag, it.join)) == [rust, golang], relation
+		}
+		found := related[ArticleTag, Article](b.hello, 'tags').find(ctx, b.rust.id)!
+		assert tagging(found.Tag, found.join) == rust
+		second_article := b.second
+		assert failure(fn [ctx, second_article] () ! {
+			related[ArticleTag, Article](second_article, 'tags').first(ctx)!
+		}).starts_with('No query results')
+		mut chunks := [][]string{}
+		mut pages := related[ArticleTag, Article](b.hello, 'tags').chunk_by_id(ctx, 1)
+		for {
+			page := pages.next()!
+			if page.len == 0 {
+				break
+			}
+			chunks << page.map(tagging(it.Tag, it.join))
+		}
+		assert chunks == [[golang], [rust]]
+
+		paged := related[ArticleTag, Article](b.hello, 'tags').order_by('name').paginate(ctx, pagination.Page{
+			number: 2
+			size:   1
+		})!
+		assert paged.total() == 2 && paged.items().map(tagging(it.Tag, it.join)) == [rust]
+
+		// A plain query of the related models filters and orders by the
+		// join table's columns too.
+		order := related[Tag, Article](b.hello, 'tags').order_by_desc('article_tag.pinned').to_query().pluck[string](ctx, 'name')!
+		assert order == ['rust', 'go']
+		with_pinned := where_has(query[Article](), 'tags', pinned_tag).to_query().pluck[string](ctx, 'title')!
+		assert with_pinned == ['Hello']
+
+		encoded := json2.encode(ArticleTag{
+			Tag:  Tag{
+				id:   b.rust.id
+				name: 'rust'
+			}
+			join: Tagging{
+				pinned: true
+				note:   'Fast'
+			}
+		})
+		// The embedded tag's fields are the tagging's own, as in the Go port.
+		assert encoded == '{"id":${b.rust.id},"name":"rust","join":{"pinned":true,"note":"Fast"}}'
+	}
+}
+
+fn test_join_row_timestamps_are_set_when_the_join_row_declares_them() {
+	for b in blogs() {
+		ctx := b.ctx
+		start := time.unix(time.utc().unix())
+		is_now := fn [start] (at ?time.Time) bool {
+			t := at or { return false }
+			return t.unix() >= start.unix() && t.unix() < time.utc().unix() + 2
+		}
+		past := time.new(year: 2020, month: 1, day: 2, hour: 3, minute: 4, second: 5)
+		stamps_of := fn [ctx] (article Article, tag i64) Stamps {
+			return db.table('article_tag').select('created_at', 'updated_at').where('article_id', '=', article.id).where('tag_id', '=', tag).first[OptionalStamps](ctx) or {
+				panic(err)
+			}.stamps()
+		}
+
+		// A relationship whose field holds plain tags declares no timestamps.
+		attach(ctx, b.second, 'tags', [b.golang.id])!
+		mut got := db.table('article_tag').select('created_at', 'updated_at').where('article_id', '=', b.second.id).where('tag_id', '=', b.golang.id).first[OptionalStamps](ctx)!
+		assert got.created_at == none && got.updated_at == none
+
+		attach(ctx, b.second, 'stamped', [b.rust.id])!
+		mut stamps := stamps_of(b.second, b.rust.id)
+		assert is_now(stamps.created_at) && is_now(stamps.updated_at)
+
+		// A value the write is given wins over the current time.
+		attach_with(ctx, b.second, 'stamped', {
+			b.php.id: db.Values({
+				'created_at': db.Value(past)
+				'updated_at': past
+			})
+		})!
+		stamps = stamps_of(b.second, b.php.id)
+		assert stamps.created_at.unix() == past.unix() && (stamps.updated_at or { time.Time{} }).unix() == past.unix()
+
+		update_join_row(ctx, b.second, 'stamped', b.php.id, {
+			'pinned': db.Value(true)
+		})!
+		stamps = stamps_of(b.second, b.php.id)
+		assert stamps.created_at.unix() == past.unix() && is_now(stamps.updated_at)
+
+		// sync_with stamps the row it keeps and changes, and the row it
+		// inserts.
+		sync_with(ctx, b.hello, 'stamped', {
+			b.golang.id: db.Values({
+				'note': db.Value('Kept')
+			})
+			b.php.id:    db.Values{}
+		})!
+		got = db.table('article_tag').select('created_at', 'updated_at').where('article_id', '=', b.hello.id).where('tag_id', '=', b.golang.id).first[OptionalStamps](ctx)!
+		assert got.created_at == none && is_now(got.updated_at)
+		stamps = stamps_of(b.hello, b.php.id)
+		assert is_now(stamps.created_at) && is_now(stamps.updated_at)
+
+		toggle(ctx, b.guest, 'stamped', [b.rust.id])!
+		stamps = stamps_of(b.guest, b.rust.id)
+		assert is_now(stamps.created_at) && is_now(stamps.updated_at)
+
+		found := related[StampedTag, Article](b.guest, 'stamped').find(ctx, b.rust.id)!
+		assert is_now(found.join.created_at) && is_now(found.join.updated_at)
+	}
+}
+
+struct OptionalStamps {
+	created_at ?time.Time
+	updated_at ?time.Time
+}
+
+fn (o OptionalStamps) stamps() Stamps {
+	return Stamps{
+		created_at: o.created_at or { time.Time{} }
+		updated_at: o.updated_at
+	}
 }

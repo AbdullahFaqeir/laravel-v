@@ -625,7 +625,7 @@ fn column_name(attrs []string, field string) string {
 fn is_relation(attrs []string) bool {
 	for name in ['BelongsTo', 'HasOne', 'HasMany', 'BelongsToMany', 'HasOneThrough', 'HasManyThrough',
 		'MorphTo', 'MorphOne', 'MorphMany', 'MorphToMany', 'MorphedByMany', 'WithCount', 'WithSum',
-		'WithAvg', 'WithMin', 'WithMax', 'WithExists'] {
+		'WithAvg', 'WithMin', 'WithMax', 'WithExists', 'Join'] {
 		if meta.has(attrs, name) {
 			return true
 		}

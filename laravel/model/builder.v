@@ -27,9 +27,15 @@ mut:
 // query starts a query for models of type T.
 pub fn query[T]() Builder[T] {
 	table := table_of[T]()
-	return Builder[T]{
+	b := Builder[T]{
 		q: db.table(table).select(table + '.*')
 	}
+	// A mistake in the model's relationships is the query's to report.
+	s := schema_of[T]() or { return b.failed(err.msg()) }
+	if s.holder != '' {
+		return b.failed('model: ${s.holder} holds a ${s.name} with its join row, so it\'s read through the relationship that joins them, with model.related[${s.holder}, ...] or with')
+	}
+	return b
 }
 
 // using returns the builder with another query in place of its own.
@@ -680,7 +686,13 @@ pub fn (b Builder[T]) for_page(page int, per_page int) Builder[T] {
 
 // get returns the models that match, and an empty list when none does.
 pub fn (b Builder[T]) get(ctx context.Context) ![]T {
-	mut models := b.q.get[T](ctx)!
+	return b.read(ctx, b.q.row_set(ctx)!)
+}
+
+// read builds models from a query's rows, with their join rows, and
+// loads what the query asked for into them.
+fn (b Builder[T]) read(ctx context.Context, set db.RowSet) ![]T {
+	mut models := read_set[T](set, b.source())!
 	load_models(ctx, mut models, b.loading)!
 	return models
 }
@@ -841,15 +853,21 @@ pub fn (b Builder[T]) delete(ctx context.Context) !i64 {
 
 // paginate reads one page of the models that match, and counts them all.
 pub fn (b Builder[T]) paginate(ctx context.Context, page pagination.Page) !pagination.Paginator[T] {
-	return b.q.paginate[T](ctx, page)
+	return b.q.paginate_with[T](ctx, page, fn [b] [T](c context.Context, set db.RowSet) ![]T {
+		return b.read(c, set)
+	})
 }
 
 // simple_paginate reads one page without counting the rest.
 pub fn (b Builder[T]) simple_paginate(ctx context.Context, page pagination.Page) !pagination.SimplePaginator[T] {
-	return b.q.simple_paginate[T](ctx, page)
+	return b.q.simple_paginate_with[T](ctx, page, fn [b] [T](c context.Context, set db.RowSet) ![]T {
+		return b.read(c, set)
+	})
 }
 
 // cursor_paginate reads the page after, or before, a cursor.
 pub fn (b Builder[T]) cursor_paginate(ctx context.Context, page pagination.Page) !pagination.CursorPaginator[T] {
-	return b.q.cursor_paginate[T](ctx, page)
+	return b.q.cursor_paginate_with[T](ctx, page, fn [b] [T](c context.Context, set db.RowSet) ![]T {
+		return b.read(c, set)
+	})
 }

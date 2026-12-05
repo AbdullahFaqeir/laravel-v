@@ -19,6 +19,12 @@ fn (q &Query) every_column() bool {
 	return q.picks.all(it.wildcard())
 }
 
+// row_set runs the query and returns its rows with its columns' names,
+// which say what it read even when no row matched.
+pub fn (q Query) row_set(ctx context.Context) !RowSet {
+	return q.fetch_set(ctx)
+}
+
 // fetch_set runs the query and returns its rows with its columns' names.
 fn (q &Query) fetch_set(ctx context.Context) !RowSet {
 	scoped := q.scoped(ctx)
@@ -564,6 +570,30 @@ pub fn (q Query) paginate[T](ctx context.Context, page pagination.Page) !paginat
 		items = q.offset(clamp(offset)).limit(if page.size < 1 { 1 } else { page.size }).get[T](ctx)!
 	}
 	return pagination.new[T](items, total, page)
+}
+
+
+// paginate_with is paginate, with a function that builds the values from
+// the page's rows, as the model package's queries load relationships.
+pub fn (q Query) paginate_with[T](ctx context.Context, page pagination.Page, read fn (context.Context, RowSet) ![]T) !pagination.Paginator[T] {
+	mut counted := q.fork()
+	counted.max_rows = -1
+	counted.skip = 0
+	total := counted.count(ctx)!
+	mut items := []T{}
+	offset := page.offset()
+	if offset < total {
+		items = read(ctx, q.offset(clamp(offset)).limit(if page.size < 1 { 1 } else { page.size }).fetch_set(ctx)!)!
+	}
+	return pagination.new[T](items, total, page)
+}
+
+// simple_paginate_with is simple_paginate, with a function that builds
+// the values from the page's rows.
+pub fn (q Query) simple_paginate_with[T](ctx context.Context, page pagination.Page, read fn (context.Context, RowSet) ![]T) !pagination.SimplePaginator[T] {
+	size := if page.size < 1 { 1 } else { page.size }
+	items := read(ctx, q.offset(clamp(page.offset())).limit(size + 1).fetch_set(ctx)!)!
+	return pagination.simple[T](items, page)
 }
 
 // simple_paginate returns one page of rows without counting them all, for
