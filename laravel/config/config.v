@@ -1,6 +1,7 @@
 module config
 
 import context
+import laravel.crypt
 
 // The environments Laravel knows by name. APP_ENV may hold any name, such
 // as staging; these three change the framework's own behavior.
@@ -15,6 +16,12 @@ pub mut:
 	debug bool
 	url   string
 	key   string
+	// previous_keys lists older encryption keys, read from the
+	// comma-separated APP_PREVIOUS_KEYS. They decrypt existing payloads
+	// while the key rotates, but never encrypt new ones.
+	previous_keys []string
+	// cipher is the encryption algorithm, read from APP_CIPHER.
+	cipher crypt.Cipher
 }
 
 pub struct Server {
@@ -118,15 +125,23 @@ fn parse_count(s string) !int {
 	return n
 }
 
+fn parse_cipher(s string) !crypt.Cipher {
+	return crypt.parse_cipher(s) or {
+		return error("isn't a supported cipher: aes-128-cbc, aes-256-cbc, aes-128-gcm, or aes-256-gcm")
+	}
+}
+
 // from_env builds the configuration, recording invalid values on env.
 pub fn from_env(mut env Env) Config {
 	return Config{
 		app:    App{
-			name:  env.string('APP_NAME', 'Laravel')
-			env:   env.string('APP_ENV', production)
-			debug: env.bool('APP_DEBUG', false)
-			url:   env.string('APP_URL', 'http://localhost').trim_right('/')
-			key:   env.string('APP_KEY', '')
+			name:          env.string('APP_NAME', 'Laravel')
+			env:           env.string('APP_ENV', production)
+			debug:         env.bool('APP_DEBUG', false)
+			url:           env.string('APP_URL', 'http://localhost').trim_right('/')
+			key:           env.string('APP_KEY', '')
+			previous_keys: env.list('APP_PREVIOUS_KEYS')
+			cipher:        env.value('APP_CIPHER', crypt.Cipher.aes_256_cbc, parse_cipher)
 		}
 		server: Server{
 			host:             env.string('SERVER_HOST', '127.0.0.1')

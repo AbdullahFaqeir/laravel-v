@@ -8,6 +8,7 @@ import net
 import sync.stdatomic
 import net.http
 import laravel.console
+import laravel.crypt
 import laravel.db
 import laravel.web
 
@@ -68,6 +69,7 @@ fn builtin_commands() []console.Command {
 		Builtin{'db:seed', 'Run the seeders, or the one you name'},
 		Builtin{'db:wipe', 'Drop all tables'},
 		Builtin{'make:migration', 'Create a migration (--create=table, --table=table)'},
+		Builtin{'key:generate', 'Generate an application key (--show, --force)'},
 	]
 }
 
@@ -108,6 +110,12 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 				['URL', cfg.app.url],
 			])
 		}
+		'key:generate' {
+			a.generate_key(mut c) or {
+				c.error(err.msg())
+				return 1
+			}
+		}
 		'serve' {
 			host := c.option('host', a.app.config.server.host)
 			port_text := c.option('port', a.app.config.server.port.str())
@@ -124,6 +132,60 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 		else {}
 	}
 	return 0
+}
+
+// generate_key sets APP_KEY in .env to a new random key for APP_CIPHER,
+// starting from .env.example when there is no .env. With --show it only
+// prints the key; an existing key stays unless --force replaces it.
+fn (a &Application) generate_key(mut c console.Console) ! {
+	app := a.app.config.app
+	key := crypt.generate_key(app.cipher)
+	if c.has_option('show') {
+		c.line(key)
+		return
+	}
+	if app.key != '' && !c.has_option('force') {
+		return error('an application key is already set; pass `--force` to replace it, which signs out every visitor and makes existing encrypted data unreadable unless the old key is in `APP_PREVIOUS_KEYS`')
+	}
+	path := os.join_path(a.app.root, '.env')
+	mut contents := ''
+	if os.exists(path) {
+		contents = os.read_file(path)!
+	} else if os.exists(os.join_path(a.app.root, '.env.example')) {
+		contents = os.read_file(os.join_path(a.app.root, '.env.example'))!
+	}
+	line := 'APP_KEY=' + key
+	mut lines := contents.split('\n')
+	mut replaced := false
+	for i, text in lines {
+		if is_key_line(text) {
+			lines[i] = line
+			replaced = true
+		}
+	}
+	mut updated := lines.join('\n')
+	if !replaced {
+		if updated != '' && !updated.ends_with('\n') {
+			updated += '\n'
+		}
+		updated += line + '\n'
+	}
+	os.write_file(path, updated)!
+	os.chmod(path, 0o600) or {}
+	c.success('Application key set.')
+}
+
+// is_key_line reports whether a line of .env sets APP_KEY, as the Go
+// port's `^[ \t]*(?:export[ \t]+)?APP_KEY[ \t]*=` matches it.
+fn is_key_line(text string) bool {
+	mut rest := text.trim_left(' \t')
+	if rest.starts_with('export') && rest.len > 6 && rest[6] in [` `, `\t`] {
+		rest = rest[6..].trim_left(' \t')
+	}
+	if !rest.starts_with('APP_KEY') {
+		return false
+	}
+	return rest[7..].trim_left(' \t').starts_with('=')
 }
 
 // serve runs the HTTP server until SIGINT or SIGTERM, then drains in-flight
