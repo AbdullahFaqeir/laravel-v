@@ -123,8 +123,8 @@ pub fn child_of(v Value, key string) (Value, bool) {
 	return null, false
 }
 
-// lookup returns the value at a dot path in data, and whether it's there.
-pub fn lookup(data Value, path string) (Value, bool) {
+// value_at returns the value at a dot path in data, and whether it's there.
+pub fn value_at(data Value, path string) (Value, bool) {
 	return lookup_segments(data, path.split('.'))
 }
 

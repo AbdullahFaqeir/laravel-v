@@ -1019,7 +1019,7 @@ struct InvoiceLine {
 
 fn (l &InvoiceLine) rules() validation.Rules {
 	return validation.rules_for(l, field(&l.currency, func(fn (ctx context.Context, f validation.Field) ! {
-		currency, _ := validation.lookup(f.input(), 'currency')
+		currency, _ := validation.value_at(f.input(), 'currency')
 		if currency.text() != f.str() {
 			return f.fail('The :attribute must be ' + currency.text() + '.')
 		}

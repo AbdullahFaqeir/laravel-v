@@ -27,9 +27,81 @@ pub fn decode_json_numbers(text string, mut numbers map[string]string) !Value {
 }
 
 struct JsonReader {
-	s string
+	s      string
+	limits JsonLimits
 mut:
-	i int
+	i         int
+	fields    int
+	key_bytes i64
+}
+
+// JsonLimits bounds a request's JSON body as the Go port's web package
+// does: its nesting, its members and elements, and the bytes of its keys
+// with their parents' keys. A negative limit is none; a zero depth is none.
+pub struct JsonLimits {
+pub:
+	max_depth     int = -1
+	max_fields    int = -1
+	max_key_bytes i64 = -1
+}
+
+// JsonLimitError reports JSON that goes over a limit.
+pub struct JsonLimitError {
+	Error
+pub:
+	// kind is depth, fields or key_bytes.
+	kind string
+}
+
+pub fn (e JsonLimitError) msg() string {
+	return 'validation: JSON over its ${e.kind} limit'
+}
+
+// decode_request_json reads a JSON body as decode_json_numbers does,
+// checking limits in the order Go's tokenizer meets them.
+pub fn decode_request_json(text string, limits JsonLimits, mut numbers map[string]string) !Value {
+	mut p := JsonReader{
+		s:      text
+		limits: limits
+	}
+	p.space()
+	value := p.value('', 0, mut numbers)!
+	p.space()
+	if p.i != text.len {
+		return p.fail('text after the JSON value')
+	}
+	return value
+}
+
+fn decimal_digits(n_in i64) i64 {
+	mut n := n_in
+	mut digits := i64(1)
+	for n >= 10 {
+		n /= 10
+		digits++
+	}
+	return digits
+}
+
+// counted records one member or element and its key's bytes.
+fn (mut p JsonReader) counted(key_len i64, parent_prefix i64) !i64 {
+	if p.limits.max_fields >= 0 {
+		p.fields++
+		if p.fields > p.limits.max_fields {
+			return JsonLimitError{
+				kind: 'fields'
+			}
+		}
+	}
+	if p.limits.max_key_bytes >= 0 {
+		p.key_bytes += parent_prefix + key_len
+		if p.key_bytes > p.limits.max_key_bytes {
+			return JsonLimitError{
+				kind: 'key_bytes'
+			}
+		}
+	}
+	return parent_prefix + key_len + 1
 }
 
 const max_json_depth = 10000
@@ -45,6 +117,12 @@ fn (mut p JsonReader) space() {
 }
 
 fn (mut p JsonReader) value(ptr string, depth int, mut numbers map[string]string) !Value {
+	return p.value_in(ptr, depth, 0, -1, mut numbers)
+}
+
+// value_in reads a value. element is the value's index in its array, or
+// -1; prefix is the bytes of the keys above it, with their separators.
+fn (mut p JsonReader) value_in(ptr string, depth int, prefix i64, element int, mut numbers map[string]string) !Value {
 	if depth > max_json_depth {
 		return p.fail('too deep')
 	}
@@ -52,6 +130,17 @@ fn (mut p JsonReader) value(ptr string, depth int, mut numbers map[string]string
 		return p.fail('unexpected end')
 	}
 	c := p.s[p.i]
+	mut own_prefix := prefix
+	if c == `{` || c == `[` {
+		if p.limits.max_depth > 0 && depth + 1 > p.limits.max_depth {
+			return JsonLimitError{
+				kind: 'depth'
+			}
+		}
+		if element >= 0 {
+			own_prefix = p.counted(decimal_digits(element), prefix)!
+		}
+	}
 	match c {
 		`{` {
 			p.i++
@@ -70,13 +159,15 @@ fn (mut p JsonReader) value(ptr string, depth int, mut numbers map[string]string
 				if name in out {
 					return p.fail('duplicate name ${name}')
 				}
+				member_prefix := p.counted(name.len, own_prefix)!
 				p.space()
 				if p.i >= p.s.len || p.s[p.i] != `:` {
 					return p.fail('expected a colon')
 				}
 				p.i++
 				p.space()
-				out[name] = p.value(append_token(ptr, name), depth + 1, mut numbers)!
+				out[name] = p.value_in(append_token(ptr, name), depth + 1, member_prefix, -1, mut
+					numbers)!
 				p.space()
 				if p.i < p.s.len && p.s[p.i] == `,` {
 					p.i++
@@ -99,7 +190,8 @@ fn (mut p JsonReader) value(ptr string, depth int, mut numbers map[string]string
 			}
 			for {
 				p.space()
-				out << p.value(append_token(ptr, out.len.str()), depth + 1, mut numbers)!
+				out << p.value_in(append_token(ptr, out.len.str()), depth + 1, own_prefix, out.len, mut
+					numbers)!
 				p.space()
 				if p.i < p.s.len && p.s[p.i] == `,` {
 					p.i++
@@ -112,6 +204,18 @@ fn (mut p JsonReader) value(ptr string, depth int, mut numbers map[string]string
 				return p.fail('expected a comma or a closing bracket')
 			}
 		}
+		else {}
+	}
+	scalar := p.scalar(ptr, mut numbers)!
+	if element >= 0 {
+		p.counted(decimal_digits(element), prefix)!
+	}
+	return scalar
+}
+
+fn (mut p JsonReader) scalar(ptr string, mut numbers map[string]string) !Value {
+	c := p.s[p.i]
+	match c {
 		`"` {
 			return p.text()!
 		}

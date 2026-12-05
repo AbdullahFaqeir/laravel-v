@@ -231,7 +231,7 @@ fn test_request_limits() {
 	big := 'x'.repeat(3 << 20)
 	// the default body limit is 2 MiB
 	c.request('POST', '/api/echo', body: big).assert_status(413).assert_json({
-		'message': 'Content Too Large'
+		'message': 'The POST data is too large.'
 	})
 	c.request('POST', '/small', body: 'x'.repeat(16)).assert_ok().assert_see('ok 16')
 	c.request('POST', '/small', body: 'x'.repeat(17)).assert_status(413)

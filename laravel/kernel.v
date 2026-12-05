@@ -19,6 +19,11 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	// reads see those writes while read replicas catch up.
 	r.ctx = db.track_writes(a.base)
 	r.id = request_id(r.header_value(request_id_header))
+	r.set_limits(web.Limits{
+		...web.default_limits
+		fields: a.app.config.server.max_input_vars
+		files:  a.app.config.server.max_file_uploads
+	})
 	a.trim_trailing_slashes(mut r)
 
 	mut res := if a.health != '' && r.path == a.health && r.method in ['GET', 'HEAD'] {
