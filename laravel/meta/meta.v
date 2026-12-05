@@ -35,3 +35,20 @@ pub fn value(attrs []string, name string, key string) ?string {
 	}
 	return none
 }
+
+// keys returns the names of an attribute's arguments: foreign_key and
+// local_key for @[model.HasMany(foreign_key: 'a', local_key: 'b')].
+pub fn keys(attrs []string, name string) []string {
+	mut out := []string{}
+	for piece in attrs {
+		if !piece.contains(':') {
+			continue
+		}
+		head := piece.all_before(':').trim_space()
+		last := head.all_after_last('.')
+		if last.starts_with(name + '_') {
+			out << last[name.len + 1..]
+		}
+	}
+	return out
+}

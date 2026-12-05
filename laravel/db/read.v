@@ -45,7 +45,7 @@ fn read_all[T](found []Row, source Source) ![]T {
 }
 
 // origin says where the query's rows come from, for reading them.
-fn (q &Query) origin() Source {
+pub fn (q &Query) origin() Source {
 	return Source{
 		table:        q.from
 		every_column: q.every_column()
