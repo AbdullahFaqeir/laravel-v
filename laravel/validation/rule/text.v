@@ -3,6 +3,7 @@ module rule
 import time
 import laravel.date as civil
 import laravel.numeric as num
+import laravel.unicode
 import laravel.validation
 
 // text needs the field's value to be text, for a Value field.
@@ -16,18 +17,18 @@ pub const text = Check{
 
 // alpha needs text made of Unicode letters and marks only.
 pub const alpha = matching('alpha', fn (r rune) bool {
-	return validation.is_letter(r) || validation.is_mark(r)
+	return unicode.is_letter(r) || unicode.is_mark(r)
 })
 
 // alpha_num needs text made of Unicode letters, marks and numbers only.
 pub const alpha_num = matching('alpha_num', fn (r rune) bool {
-	return validation.is_letter(r) || validation.is_mark(r) || validation.is_number(r)
+	return unicode.is_letter(r) || unicode.is_mark(r) || unicode.is_number(r)
 })
 
 // alpha_dash needs text made of Unicode letters, marks, numbers, dashes and
 // underscores only.
 pub const alpha_dash = matching('alpha_dash', fn (r rune) bool {
-	return validation.is_letter(r) || validation.is_mark(r) || validation.is_number(r)
+	return unicode.is_letter(r) || unicode.is_mark(r) || unicode.is_number(r)
 		|| r == `_` || r == `-`
 })
 

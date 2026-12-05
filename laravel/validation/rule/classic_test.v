@@ -594,13 +594,18 @@ fn test_shapes_match_classic() {
 	})
 }
 
-fn test_uuid_patterns_match_classic() {
+fn pattern_rule(f Fixture) Check {
+	argument := f.get('argument')
+	return match f.text('rule') {
+		'regex' { regex(argument as string) }
+		'not_regex' { not_regex(argument as string) }
+		else { if argument is validation.Null { uuid } else { uuid_version(integer_arg(argument)) } }
+	}
+}
+
+fn test_patterns_match_classic() {
 	check_fixtures('patterns', fn (f Fixture) ?Classic {
-		if f.text('rule') != 'uuid' {
-			return none
-		}
-		argument := f.get('argument')
-		r := if argument is validation.Null { uuid } else { uuid_version(integer_arg(argument)) }
+		r := pattern_rule(f)
 		s := ValueInput{}
 		return Classic{
 			field: 'value'

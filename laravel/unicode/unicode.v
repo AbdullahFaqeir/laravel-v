@@ -1,8 +1,7 @@
-module validation
-
-// The character classes below match the unicode package of Go 1.27
-// (Unicode 17), whose tables unicode_tables.v holds, so rules read text
-// the way the Go port does.
+// Module unicode classifies characters and changes their case as the
+// unicode package of Go 1.27 does (Unicode 17), whose tables tables.v
+// holds, so the framework reads text the way the Go port does.
+module unicode
 
 struct CaseRange {
 	lo    u32

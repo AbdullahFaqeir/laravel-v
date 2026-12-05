@@ -1,6 +1,7 @@
 module validation
 
 import strings
+import laravel.unicode
 
 fn (mut r Run) message(field Field, failure Failure) string {
 	text := if failure.message != '' {
@@ -91,7 +92,7 @@ fn upper_first(text string) string {
 pub fn go_to_upper(text string) string {
 	mut b := strings.new_builder(text.len)
 	for r in runes_of(text) {
-		b.write_string(encode_rune(to_upper(r)))
+		b.write_string(encode_rune(unicode.to_upper(r)))
 	}
 	return b.str()
 }
@@ -100,7 +101,7 @@ pub fn go_to_upper(text string) string {
 pub fn go_to_lower(text string) string {
 	mut b := strings.new_builder(text.len)
 	for r in runes_of(text) {
-		b.write_string(encode_rune(to_lower(r)))
+		b.write_string(encode_rune(unicode.to_lower(r)))
 	}
 	return b.str()
 }

@@ -2,6 +2,7 @@ module rule
 
 import context
 import laravel.container
+import laravel.unicode
 import laravel.validation
 
 // password checks a password against the application's password policy,
@@ -188,7 +189,7 @@ fn (p PasswordRule) resolve(ctx context.Context) PasswordRule {
 
 fn has_letter(s string) bool {
 	for r in validation.runes_of(s) {
-		if validation.is_letter(r) {
+		if unicode.is_letter(r) {
 			return true
 		}
 	}
@@ -202,9 +203,9 @@ fn has_mixed_case(s string) bool {
 			lower, upper = false, false
 			continue
 		}
-		if validation.is_lower(r) {
+		if unicode.is_lower(r) {
 			lower = true
-		} else if validation.is_upper(r) {
+		} else if unicode.is_upper(r) {
 			upper = true
 		}
 		if lower && upper {
@@ -216,7 +217,7 @@ fn has_mixed_case(s string) bool {
 
 fn has_number(s string) bool {
 	for r in validation.runes_of(s) {
-		if validation.is_number(r) {
+		if unicode.is_number(r) {
 			return true
 		}
 	}
@@ -225,7 +226,7 @@ fn has_number(s string) bool {
 
 fn has_symbol(s string) bool {
 	for r in validation.runes_of(s) {
-		if validation.is_separator(r) || validation.is_symbol(r) || validation.is_punct(r) {
+		if unicode.is_separator(r) || unicode.is_symbol(r) || unicode.is_punct(r) {
 			return true
 		}
 	}
