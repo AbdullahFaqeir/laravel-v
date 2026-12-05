@@ -106,6 +106,23 @@ pub mut:
 	app      App
 	server   Server
 	database Database
+	hashing  Hashing
+}
+
+// Hashing holds the password hashing configuration.
+pub struct Hashing {
+pub mut:
+	// rounds is the bcrypt cost factor, from BCRYPT_ROUNDS, from 4 to 31.
+	// Each one more doubles the time a hash takes.
+	rounds int = 12
+}
+
+fn parse_rounds(s string) !int {
+	n := s.int()
+	if n.str() != s || n < 4 || n > 31 {
+		return error("isn't a whole number from 4 to 31")
+	}
+	return n
 }
 
 fn parse_port(s string) !int {
@@ -165,6 +182,9 @@ pub fn from_env(mut env Env) Config {
 			write_url:       env.string('DB_WRITE_URL', '')
 			read_hosts:      env.list('DB_READ_HOSTS')
 			sticky:          env.bool('DB_STICKY', true)
+		}
+		hashing:  Hashing{
+			rounds: env.value('BCRYPT_ROUNDS', 12, parse_rounds)
 		}
 	}
 }
