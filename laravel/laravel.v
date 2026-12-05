@@ -15,6 +15,7 @@ import laravel.foundation
 import laravel.middleware
 import laravel.routing
 import laravel.session
+import laravel.vite
 import laravel.web
 
 pub const version = foundation.version
@@ -215,6 +216,10 @@ pub fn new(opts Options) !&Application {
 	app.container = container.new(&app.config, env)
 	users_by, users_problems := users_by_type(opts.users)
 	app.users = users_by
+	// The build's manifest is read once in production, and again when it
+	// changes in debug mode, as the Go port's.
+	app.assets = vite.new(os.join_path(root, 'public'))
+	app.assets.cache = !app.config.app.debug
 	mut registrar := &Registrar{
 		services: app.container.registrar()
 	}

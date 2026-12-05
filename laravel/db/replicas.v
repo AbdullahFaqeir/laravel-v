@@ -150,6 +150,95 @@ pub fn read_from_writer(ctx context.Context) context.Context {
 	return tracked
 }
 
+const session_writes_key = 'laravel.db.session_writes'
+
+// SessionWrites watches one request's writes to a connection for the
+// session that sent it, as the Go port's scope.DatabaseWrites: the
+// PreventStaleDatabaseReads middleware reads from the writer while a
+// session's last write is recent, and remembers the write a request
+// makes. A write in a transaction counts once the transaction commits.
+@[heap]
+pub struct SessionWrites {
+pub:
+	connection       string
+	read_from_writer bool
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	written bool
+}
+
+// written reports whether the request wrote to the connection: an insert,
+// update, delete, replace, merge or truncate that succeeded, committed.
+pub fn (w &SessionWrites) written() bool {
+	w.mu.lock()
+	defer {
+		w.mu.unlock()
+	}
+	return w.written
+}
+
+fn (w &SessionWrites) mark() {
+	mut m := unsafe { w }
+	m.mu.lock()
+	m.written = true
+	m.mu.unlock()
+}
+
+// watch_session_writes returns a context that records the writes to the
+// connection, and sends its reads to the writer when read_from_writer is
+// true.
+pub fn watch_session_writes(ctx context.Context, connection string, read_from_writer bool) (context.Context, &SessionWrites) {
+	writes := &SessionWrites{
+		connection:       connection
+		read_from_writer: read_from_writer
+	}
+	return context.with_value(ctx, session_writes_key, context.Any(writes)), writes
+}
+
+// session_writes_for returns the request's watcher when it watches the
+// connection.
+fn session_writes_for(ctx context.Context, connection string) ?&SessionWrites {
+	v := ctx.value(session_writes_key) or { return none }
+	if v is &SessionWrites {
+		if v.connection == connection {
+			return v
+		}
+	}
+	return none
+}
+
+// record_write counts a statement that changed data for the session's
+// later requests, apart from where this request reads: in a transaction,
+// once it commits.
+fn record_write(ctx context.Context, connection string, stmt string) {
+	writes := session_writes_for(ctx, connection) or { return }
+	if writes.written() {
+		return
+	}
+	op, _ := statement_target(stmt)
+	if op !in ['INSERT', 'UPDATE', 'DELETE', 'REPLACE', 'MERGE', 'TRUNCATE'] {
+		return
+	}
+	if tx := tx_from(ctx, connection) {
+		if tx.frame != unsafe { nil } {
+			mut frame := tx.frame
+			frame.note_writes(writes)
+			return
+		}
+	}
+	writes.mark()
+}
+
+// default_connection returns the name of the application's default
+// connection, or none when the context has no database.
+pub fn default_connection(ctx context.Context) ?string {
+	d := from(ctx) or { return none }
+	if d.default == '' {
+		return none
+	}
+	return d.default
+}
+
 // route returns the pool that runs a statement: a read replica for a
 // select outside a transaction, unless the context reads from the writer,
 // and the writer otherwise. A statement that the writer runs counts as a
@@ -161,6 +250,11 @@ fn (mut p Pool) route(ctx context.Context, stmt string) &Pool {
 	}
 	if p.readers.len == 0 || on_writer(ctx) {
 		return p
+	}
+	if session := session_writes_for(ctx, p.name) {
+		if session.read_from_writer {
+			return p
+		}
 	}
 	if mut w := writes_in(ctx) {
 		w.mu.lock()

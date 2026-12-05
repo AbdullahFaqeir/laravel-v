@@ -26,6 +26,31 @@ mut:
 	mu     &sync.Mutex = sync.new_mutex()
 	state  FrameState
 	work   []Work
+	// writes is the session watcher of a write made in the transaction,
+	// published when it commits.
+	writes &SessionWrites = unsafe { nil }
+}
+
+fn (mut f Frame) note_writes(w &SessionWrites) {
+	f.mu.lock()
+	f.writes = w
+	f.mu.unlock()
+}
+
+// publish_writes passes a savepoint's write to its parent before the
+// parent resumes. Only the outermost commit publishes it to the request.
+fn (mut f Frame) publish_writes() {
+	f.mu.lock()
+	w := f.writes
+	f.mu.unlock()
+	if w == unsafe { nil } {
+		return
+	}
+	if f.parent != unsafe { nil } {
+		f.parent.note_writes(w)
+	} else {
+		w.mark()
+	}
 }
 
 // hold keeps work until the commit. It reports whether the work should
@@ -398,6 +423,7 @@ pub fn (mut t Transaction) commit() ! {
 		t.core.give_back()
 	}
 	if t.frame != unsafe { nil } {
+		t.frame.publish_writes()
 		if failed := t.frame.commit() {
 			report_after_commit(failed)
 		}

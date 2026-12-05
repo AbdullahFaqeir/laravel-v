@@ -213,12 +213,12 @@ fn test_each_test_gets_its_own_migrated_database() {
 fn test_handlers_query_through_the_request() {
 	c := new(db_options(), refresh_database: true)
 	c.seed('subscribers')
-	c.get('/api/subscribers/7').assert_ok().assert_json({
+	c.get('/api/subscribers/7').assert_ok().assert_exact_json({
 		'id':    db.Value(7)
 		'email': 'user07@example.com'
 		'plan':  'free'
 	})
-	c.get('/api/subscribers/999').assert_not_found().assert_json({
+	c.get('/api/subscribers/999').assert_not_found().assert_exact_json({
 		'message': 'No query results for `subscribers` with the key `999`.'
 	})
 	c.post('/api/subscribers', {

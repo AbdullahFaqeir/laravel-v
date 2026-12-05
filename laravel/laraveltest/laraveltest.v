@@ -810,9 +810,20 @@ pub fn (t TestResponse) assert_header(name string, value string) TestResponse {
 	return t
 }
 
-// assert_json checks that the body equals the JSON encoding of want, ignoring
-// key order and whitespace.
+// assert_json fails unless the body is JSON that contains want, as the
+// Go port's AssertJSON: an object may have keys want doesn't name, and a
+// list items after want's. Key order and number formatting don't count.
 pub fn (t TestResponse) assert_json[T](want T) TestResponse {
+	return t.assert_json_as(want, false)
+}
+
+// assert_exact_json fails unless the body is JSON equal to want, with no
+// more keys or items, as the Go port's AssertExactJSON.
+pub fn (t TestResponse) assert_exact_json[T](want T) TestResponse {
+	return t.assert_json_as(want, true)
+}
+
+fn (t TestResponse) assert_json_as[T](want T, exact bool) TestResponse {
 	expected := json2.decode[json2.Any](json2.encode(want)) or {
 		t.fail('cannot encode the expected value: ${err}')
 		return t
@@ -821,10 +832,76 @@ pub fn (t TestResponse) assert_json[T](want T) TestResponse {
 		t.fail('the body is not valid JSON: ${err}')
 		return t
 	}
-	if canonical(got) != canonical(expected) {
-		t.fail('expected JSON ${canonical(expected)}, got ${canonical(got)}')
+	diff := json_difference(got, expected, '', exact)
+	if diff != '' {
+		how := if exact { 'be exactly' } else { 'contain' }
+		t.fail('want the JSON body to ${how} ${canonical(expected)}, but ${diff}')
 	}
 	return t
+}
+
+// json_difference returns how got differs from want, or '': as Go's
+// difference, keys in sorted order.
+fn json_difference(got json2.Any, want json2.Any, path string, exact bool) string {
+	if want is map[string]json2.Any {
+		if got is map[string]json2.Any {
+			mut keys := want.keys()
+			keys.sort()
+			for key in keys {
+				value := got[key] or { return '"${json_join(path, key)}" is missing' }
+				diff := json_difference(value, want[key] or { json2.Any(json2.null) }, json_join(path,
+					key), exact)
+				if diff != '' {
+					return diff
+				}
+			}
+			if !exact {
+				return ''
+			}
+			mut own := got.keys()
+			own.sort()
+			for key in own {
+				if key !in want {
+					return 'it has "${json_join(path, key)}" too'
+				}
+			}
+			return ''
+		}
+	} else if want is []json2.Any {
+		if got is []json2.Any {
+			for i, item in want {
+				if i >= got.len {
+					return '"${json_join(path, i.str())}" is missing'
+				}
+				diff := json_difference(got[i], item, json_join(path, i.str()), exact)
+				if diff != '' {
+					return diff
+				}
+			}
+			if exact && got.len > want.len {
+				return '${json_subject(path)} has ${got.len} items, not ${want.len}'
+			}
+			return ''
+		}
+	}
+	if canonical(got) == canonical(want) {
+		return ''
+	}
+	return '${json_subject(path)} is ${canonical(got)}'
+}
+
+fn json_join(path string, key string) string {
+	if path == '' {
+		return key
+	}
+	if key == '' {
+		return path
+	}
+	return path + '.' + key
+}
+
+fn json_subject(path string) string {
+	return if path == '' { 'the JSON' } else { '"${path}"' }
 }
 
 // canonical renders JSON with sorted keys so equal documents compare equal.
