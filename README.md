@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia are done, and the starter's pages are Inertia pages; next are the parts that wait for mail, caching and broadcasting |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata, Inertia, the cache and rate limiting are done, and the starter's pages are Inertia pages; next are mail and the auth parts that need it |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -894,6 +894,40 @@ are ported (`laraveltest/inertia_test.v`), but for live props, which wait
 for broadcasting, and the test of the errors' respond hook, which this
 port doesn't have yet.
 
+## Phase 4: cache and rate limiting
+
+`laravel/cache` ports the Go port's cache: `cache.get[T]`, `many`, `put`,
+`put_many`, `add`, `compare_and_swap`, `touch`, `increment`,
+`increment_or_add`, `pull`, `remember`, `flexible` (stale while it
+refreshes in the background), `forget`, `flush`, `prune`, locks
+(`cache.lock(name, ttl)` with `acquire`, `block`, `run`, `block_run`,
+`refresh`, `refresh_for`, `release`, `force_release`, `restore_lock`),
+and memos (`cache.memo()`) that remember reads for the rest of a request,
+command or test. `CACHE_STORE` picks the memory, database, failover or
+discard store, or one a package registers (`Registrar.cache_store`), and
+`cache.use(name)` reaches another; `Options.cache` replaces the default
+store. `cache.create_tables` makes the database store's tables, and
+`cache:clear` and `cache:prune` are commands. Reads and writes are logged
+at the debug level and traced.
+
+```v
+count := cache.remember(r, 'users:count', 10 * time.minute, fn (ctx context.Context) !i64 {
+	return db.table('users').count(ctx)
+})!
+```
+
+`laravel/rate` ports the Go port's token-bucket limits: `rate.attempt`,
+`check`, `hit` and `clear` with `per_second`, `per_minute`, `per_hour`,
+`per_day` or `per`; a refusal is `rate.TooManyAttempts`, which answers 429
+with Retry-After and X-RateLimit headers, or `.on(field, message)` for a
+form. `middleware.Throttle` limits routes by user, address, key or
+globally, with buckets and several limits.
+
+The Go port's cache, lock, memo, failover, rate, throttle and cache
+command tests are ported (`dbtests/cache_test.v` runs the store tests on
+memory and the four databases; `laravel/rate`, and
+`laraveltest/cache_test.v` and `throttle_test.v`). Not yet: the Redis store.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -907,6 +941,10 @@ A few things differ, because of what V allows:
 - An Inertia page's nested map filters by path on partial reloads when it
   is `inertia.Props`; a struct or a V map given through `inertia.value`
   goes whole, as Go's structs do.
+- A cache store's `get` returns the bytes and whether it found them, and
+  `compare_and_swap` takes `old ?[]u8`, where Go uses nil slices. A
+  background refresh runs in a thread of its own; `cache.wait(ctx)` waits
+  for them, and commands do before they exit.
 - Error pages name a status as the Go port does: "Server Error" for a 500,
   "Unprocessable Content" for a 422.
 
