@@ -341,3 +341,199 @@ pub fn same[T](a T, b T) bool {
 	right := key_of(b)
 	return !db.is_zero(left) && db.same_value(left, right)
 }
+
+// replicate returns a copy of a model to insert as a new row, without its
+// id and its timestamps:
+//
+//	mut billing := model.replicate(shipping)
+//	billing.kind = 'billing'
+//	model.create(r, mut billing)!
+pub fn replicate[T](m T) T {
+	mut copied := m
+	holder := []T{len: 1}
+	clear(mut copied, holder[0])
+	return copied
+}
+
+// clear sets a model's id and timestamps to those of a zero model.
+fn clear[T](mut m T, zero T) {
+	$for field in T.fields {
+		$if field.is_embed {
+			clear(mut m.$(field.name), zero.$(field.name))
+		} $else {
+			if field.name in [key_column, 'created_at', 'updated_at'] {
+				m.$(field.name) = zero.$(field.name)
+			}
+		}
+	}
+}
+
+// first_or_create returns the first model whose columns hold the
+// attributes, or creates one from the attributes and the values when
+// there is none. It also reports whether it created one:
+//
+//	user, created := model.first_or_create[User](r, {'email': email}, {'name': name})!
+//
+// Put a unique index on the attributes' columns, so two requests at once
+// can't both create the row: the one that loses returns the other's row.
+pub fn first_or_create[T](ctx context.Context, attributes db.Values, values db.Values) !(T, bool) {
+	mut found := query[T]()
+	mut names := attributes.keys()
+	names.sort()
+	for column in names {
+		check_column[T](column)!
+		found = found.where(column, '=', attributes[column] or { db.null })
+	}
+	for column, _ in values {
+		check_column[T](column)!
+	}
+	// A read replica may not have the row yet.
+	on_writer := db.writer(ctx)
+	if existing := found.first(on_writer) {
+		return existing, false
+	} else {
+		if !db.is_not_found(err) {
+			return err
+		}
+	}
+
+	mut row := attributes.clone()
+	for column, value in values {
+		row[column] = value
+	}
+	at := db.Value(stamp_time(ctx)!)
+	columns := columns_of[T]()
+	for column in ['created_at', 'updated_at'] {
+		if column in columns && column !in row {
+			row[column] = at
+		}
+	}
+	mut holder := []T{len: 1}
+	mut created := holder[0]
+	if db.in_transaction(ctx) {
+		// On PostgreSQL a statement that fails ends the transaction it is
+		// in, so inside one the insert runs in a savepoint.
+		mut target := &created
+		db.transaction(ctx, fn [mut target, row] [T](tx context.Context) ! {
+			mut one := *target
+			insert(tx, mut one, row)!
+			unsafe {
+				*target = one
+			}
+		}) or { return raced(found, on_writer, err) }
+		return created, true
+	}
+	insert(ctx, mut created, row) or { return raced(found, on_writer, err) }
+	return created, true
+}
+
+// raced returns the row that another request created first, which made
+// this one's insert break a unique index.
+fn raced[T](found Builder[T], ctx context.Context, failure IError) !(T, bool) {
+	if db.is_unique_violation(failure) {
+		// MySQL's plain reads in a transaction see the rows as of its
+		// first read, so only a locking read sees a row that another
+		// request has committed since.
+		if existing := found.shared_lock().first(ctx) {
+			return existing, false
+		}
+	}
+	return failure
+}
+
+// update_or_create updates the first model whose columns hold the
+// attributes with the values, or creates one from both when there is
+// none. It also reports whether it created one.
+pub fn update_or_create[T](ctx context.Context, attributes db.Values, values db.Values) !(T, bool) {
+	mut m, created := first_or_create[T](ctx, attributes, values)!
+	if created || values.len == 0 {
+		return m, created
+	}
+	update(ctx, mut m, values)!
+	return m, false
+}
+
+// rows_of returns the rows that insert models, with their timestamps set
+// unless they are already, and the columns every row has. The id and the
+// columns that have a database default are left out when they are zero
+// in every model.
+fn rows_of[T](ctx context.Context, models []T) !([]string, []db.Values) {
+	at := stamp_time(ctx)!
+	mut all := []db.Values{cap: models.len}
+	for m in models {
+		mut one := m
+		stamp(mut one, at, true, true)
+		all << db.values_of(one)
+	}
+	mut columns := []string{}
+	for column in db.columns_of[T]() {
+		optional := column.fallback || column.name == key_column
+		if !optional || all.any(!db.is_zero(it[column.name] or { db.null })) {
+			columns << column.name
+		}
+	}
+	mut rows := []db.Values{cap: all.len}
+	for values in all {
+		mut row := db.Values{}
+		for column in columns {
+			row[column] = values[column] or { db.null }
+		}
+		rows << row
+	}
+	return columns, rows
+}
+
+// upsert inserts models, and updates the rows that already hold a
+// model's unique columns, which must have a unique index. It returns the
+// number of rows the database reports as affected.
+//
+//	model.upsert(r, flights, ['departure', 'destination'], 'price')!
+//
+// Name the columns to overwrite; without any, every column is, except the
+// id, created_at and the unique columns.
+pub fn upsert[T](ctx context.Context, models []T, unique []string, update ...string) !i64 {
+	for column in unique {
+		check_column[T](column)!
+	}
+	for column in update {
+		check_column[T](column)!
+	}
+	if models.len == 0 {
+		return 0
+	}
+	columns, rows := rows_of(ctx, models)!
+	mut overwritten := []string{}
+	for column in update {
+		overwritten << column
+	}
+	if update.len == 0 {
+		overwritten = columns.filter(it != key_column && it != 'created_at' && it !in unique)
+	}
+	if 'updated_at' in columns_of[T]() && 'updated_at' !in overwritten {
+		overwritten << 'updated_at'
+	}
+	return db.table(table_of[T]()).upsert(ctx, rows, unique, overwritten)
+}
+
+// max_bindings is the most values insert_many binds in one statement.
+// SQLite allows 32,766, and PostgreSQL and MySQL 65,535.
+const max_bindings = 30_000
+
+// insert_many inserts models with statements of many rows each, in one
+// transaction: the way to insert thousands of rows. It leaves the models
+// as they are, so their ids stay zero.
+pub fn insert_many[T](ctx context.Context, models []T) ! {
+	if models.len == 0 {
+		return
+	}
+	columns, rows := rows_of(ctx, models)!
+	width := if columns.len > 0 { columns.len } else { 1 }
+	size := if max_bindings / width > 0 { max_bindings / width } else { 1 }
+	table := table_of[T]()
+	db.transaction(ctx, fn [rows, size, table] (tx context.Context) ! {
+		for start := 0; start < rows.len; start += size {
+			end := if start + size < rows.len { start + size } else { rows.len }
+			db.table(table).insert_many(tx, rows[start..end])!
+		}
+	})!
+}

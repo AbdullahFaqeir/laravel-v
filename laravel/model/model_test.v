@@ -374,3 +374,248 @@ fn test_find_many_and_keys() {
 		assert find_many[Post](ctx, []db.Value{})!.len == 0
 	}
 }
+
+struct Follow {
+pub mut:
+	id          i64
+	user_id     i64
+	followed_id i64
+	created_at  time.Time
+}
+
+fn (f Follow) table_name() string {
+	return 'modeltest_follows'
+}
+
+struct Money {
+	amount   i64
+	currency string
+}
+
+struct Order {
+pub mut:
+	id       i64
+	total    Money @[laravel.db.Embed]
+	refunded Money @[laravel.db.Embed(prefix: 'refund')]
+}
+
+fn (o Order) table_name() string {
+	return 'modeltest_orders'
+}
+
+fn test_replicate_copies_the_columns_into_a_new_model() {
+	for ctx in contexts() {
+		original := find_post(ctx, 'hello')
+		mut copied := replicate(original)
+		assert copied.id == 0 && db.is_zero(copied.created_at) && copied.updated_at == none
+		assert copied.title == 'Hello' && copied.votes == 12
+		copied.slug = 'hello-again'
+		create(ctx, mut copied)!
+		at := copied.published_at or { time.Time{} }
+		assert copied.id != original.id && original.id != 0 && at.unix() == published.unix()
+	}
+}
+
+fn test_embedded_values_span_several_columns() {
+	for ctx in contexts() {
+		db.exec(ctx, 'drop table if exists modeltest_orders')!
+		db.exec(ctx, 'create table modeltest_orders (id integer primary key, total_amount integer not null, total_currency varchar(3) not null, refund_amount integer not null, refund_currency varchar(3) not null)')!
+		mut order := Order{
+			id:       1
+			total:    Money{1500, 'USD'}
+			refunded: Money{0, 'USD'}
+		}
+		create(ctx, mut order)!
+		mut euros := Order{
+			id:       2
+			total:    Money{1500, 'EUR'}
+			refunded: Money{0, 'USD'}
+		}
+		create(ctx, mut euros)!
+		update(ctx, mut order, db.embed('refund', Money{500, 'USD'}))!
+		assert order == Order{
+			id:       1
+			total:    Money{1500, 'USD'}
+			refunded: Money{500, 'USD'}
+		}
+		found := query[Order]().where('total_amount', '=', 1500).where('total_currency', '=', 'USD').sole(ctx)!
+		assert found == order
+		query[Order]().where('id', '=', 2).update(ctx, db.embed('refund', Money{100, 'EUR'}))!
+		rows := db.table('modeltest_orders').order_by('id').get[Order](ctx)!
+		assert rows == [order, Order{
+			id:       2
+			total:    Money{1500, 'EUR'}
+			refunded: Money{100, 'EUR'}
+		}]
+		db.exec(ctx, 'drop table modeltest_orders')!
+	}
+}
+
+fn test_first_or_create_finds_or_creates() {
+	for ctx in contexts() {
+		existing, was_created := first_or_create[Post](ctx, {
+			'slug': 'hello'
+		}, {
+			'title': 'Ignored'
+		})!
+		assert existing.title == 'Hello' && !was_created
+
+		created, is_new := first_or_create[Post](ctx, {
+			'slug': 'fresh'
+		}, {
+			'title': 'Fresh'
+		})!
+		assert is_new
+		assert created.id != 0 && created.title == 'Fresh' && created.status == 'draft'
+			&& !db.is_zero(created.created_at)
+		row := find_post(ctx, 'fresh')
+		assert row.id == created.id && row.created_at.unix_nano() == created.created_at.unix_nano()
+
+		updated, again := update_or_create[Post](ctx, {
+			'slug': 'fresh'
+		}, {
+			'title': 'Updated'
+		})!
+		assert !again && updated.id == created.id && updated.title == 'Updated'
+		assert find_post(ctx, 'fresh').title == 'Updated'
+	}
+}
+
+fn test_first_or_create_keeps_the_transaction_usable_after_a_unique_violation() {
+	for ctx in contexts() {
+		db.transaction(ctx, fn (tx context.Context) ! {
+			// No post has this title, but the slug is taken.
+			first_or_create[Post](tx, {
+				'title': 'Other'
+			}, {
+				'slug': 'hello'
+			}) or {
+				assert db.is_unique_violation(err), err.msg()
+				mut post := Post{
+					title: 'After'
+					slug:  'after'
+				}
+				create(tx, mut post)!
+				return
+			}
+			return error('first_or_create created a post with a slug that is taken')
+		})!
+		assert find_post(ctx, 'after').title == 'After'
+	}
+}
+
+fn test_first_or_create_in_a_transaction_returns_a_row_another_request_committed() {
+	for ctx in contexts() {
+		db.transaction(ctx, fn (tx context.Context) ! {
+			// MySQL's plain reads in a transaction see the rows as of its
+			// first read.
+			query[Post]().count(tx)!
+			mut theirs := Post{
+				title: 'Theirs'
+				slug:  'raced'
+			}
+			create(tx, mut theirs)!
+			post, created := first_or_create[Post](tx, {
+				'slug': 'raced'
+			}, {
+				'title': 'Mine'
+			})!
+			assert !created && post.id == theirs.id && post.title == 'Theirs'
+		})!
+	}
+}
+
+fn follows_table(ctx context.Context) ! {
+	db.exec(ctx, 'drop table if exists modeltest_follows')!
+	id := match db.dialect_of(ctx)! {
+		.postgres { 'bigserial primary key' }
+		.sqlite { 'integer primary key autoincrement' }
+		else { 'bigint unsigned auto_increment primary key' }
+	}
+	stamp := if db.dialect_of(ctx)! == .postgres { 'timestamp(6)' } else { 'datetime(6)' }
+	db.exec(ctx, 'create table modeltest_follows (id ${id}, user_id bigint not null, followed_id bigint not null, created_at ${stamp} null, unique (user_id, followed_id))')!
+}
+
+fn test_upsert_with_nothing_to_update_keeps_the_row() {
+	for ctx in contexts() {
+		follows_table(ctx)!
+		for follow in [Follow{
+			user_id:     1
+			followed_id: 2
+			created_at:  published
+		}, Follow{
+			user_id:     1
+			followed_id: 2
+		}] {
+			upsert(ctx, [follow], ['user_id', 'followed_id'])!
+		}
+		follows := query[Follow]().get(ctx)!
+		assert follows.len == 1 && follows[0].created_at.unix() == published.unix()
+		db.exec(ctx, 'drop table modeltest_follows')!
+	}
+}
+
+fn test_upsert_inserts_and_updates_by_unique_columns() {
+	for ctx in contexts() {
+		hello := find_post(ctx, 'hello')
+		upsert(ctx, [Post{
+			title: 'Hello again'
+			slug:  'hello'
+			votes: 1
+		}, Post{
+			title: 'Brand new'
+			slug:  'brand-new'
+			votes: 2
+		}], ['slug'], 'title')!
+		mut row := find_post(ctx, 'hello')
+		assert row.id == hello.id && row.title == 'Hello again' && row.votes == 12
+			&& row.created_at.unix_nano() == hello.created_at.unix_nano()
+		inserted := find_post(ctx, 'brand-new')
+		assert inserted.title == 'Brand new' && inserted.votes == 2 && inserted.status == 'draft'
+			&& !db.is_zero(inserted.created_at)
+
+		// Without update columns, every column but the id and created_at
+		// is updated.
+		upsert(ctx, [Post{
+			title:      'Hello'
+			slug:       'hello'
+			votes:      3
+			created_at: published
+		}], ['slug'])!
+		row = find_post(ctx, 'hello')
+		assert row.id == hello.id && row.title == 'Hello' && row.votes == 3
+			&& row.created_at.unix_nano() == hello.created_at.unix_nano()
+	}
+}
+
+fn test_insert_many_inserts_in_batches_and_leaves_the_models_alone() {
+	for ctx in contexts() {
+		mut posts := []Post{}
+		for i in 0 .. 250 {
+			posts << Post{
+				title: 'Bulk ${i}'
+				slug:  'bulk-${i}'
+				votes: i
+			}
+		}
+		insert_many(ctx, posts)!
+		assert posts[0].id == 0, 'insert_many leaves the models as they are'
+		assert query[Post]().where_like('slug', 'bulk-%', true).count(ctx)! == 250
+		last := find_post(ctx, 'bulk-249')
+		assert last.votes == 249 && last.status == 'draft' && !db.is_zero(last.created_at)
+
+		// One row that breaks the unique index leaves none of its batch.
+		insert_many(ctx, [Post{
+			title: 'More'
+			slug:  'more'
+		}, Post{
+			title: 'Repeat'
+			slug:  'bulk-1'
+		}]) or {
+			assert db.is_unique_violation(err)
+			assert !query[Post]().where('slug', '=', 'more').exists(ctx)!
+			continue
+		}
+		assert false, 'a repeated slug was inserted'
+	}
+}
