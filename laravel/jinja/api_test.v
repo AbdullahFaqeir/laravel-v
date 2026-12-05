@@ -1,5 +1,8 @@
 module jinja
 
+import math
+import math.big
+
 // Ported from the inline tests of MiniJinja's tests: test_templates.rs,
 // test_undefined.rs and the files named above their sections.
 
@@ -815,4 +818,577 @@ fn test_deep_recursion_is_limited() {
 		assert as_template_error(err).kind == .invalid_operation
 		assert err.msg().contains('recursion limit exceeded')
 	}
+}
+
+// From test_tests.rs.
+
+fn test_tests_basics() {
+	mut env := new_environment()
+	env.add_test('test', fn (mut state State, args []Value) !Value {
+		a := arg_u32(args[0])!
+		b := arg_u32(args[1])!
+		assert a == 23
+		return from_bool(a == b)
+	})
+	mut state := env.empty_state()
+	assert state.perform_test('test', [from_i64(23), from_i64(23)])!
+}
+
+fn arg_u32(v Value) !u32 {
+	i := v.as_i64() or { return unsupported_conversion(v.kind(), 'u32') }
+	if i < 0 || i > max_u32 {
+		return unsupported_conversion(v.kind(), 'u32')
+	}
+	return u32(i)
+}
+
+fn test_dotted_test_name() {
+	mut env := new_environment()
+	env.add_test('foo.bar.baz', fn (mut state State, args []Value) !Value {
+		return from_bool((args[0].as_i64() or { 0 }) == 42)
+	})
+	assert env.template_from_str('{{ 42 is foo.bar.baz }}')!.render(empty_ctx())! == 'True'
+	assert env.template_from_str('{{ 42 is foo . bar . baz }}')!.render(empty_ctx())! == 'True'
+}
+
+// From test_set_unpacking.rs.
+
+fn test_set_unpacking() {
+	env := new_environment()
+	assert env.render_str('{%- set x = 42 -%}x={{ x }}', empty_ctx())! == 'x=42'
+	assert env.render_str('{%- set (a, b) = (1, 2) -%}a={{ a }}, b={{ b }}', empty_ctx())! == 'a=1, b=2'
+	assert env.render_str("{%- set a, b, c, d = '', '', true, \"default\" -%}values: a={{ a }}, b={{ b }}, c={{ c }}, d={{ d }}",
+		empty_ctx())! == 'values: a=, b=, c=True, d=default'
+}
+
+// From test_state.rs.
+
+fn test_state_lookup_global() {
+	mut env := new_environment()
+	env.add_function('lookup_global', fn (mut state State, args []Value) !Value {
+		return state.lookup('the_global') or { undefined }
+	})
+	env.add_global('the_global', from_bool(true))
+	assert env.render_str('[{{ lookup_global() }}]', empty_ctx())! == '[True]'
+}
+
+fn test_state_temps() {
+	mut env := new_environment()
+	env.add_function('inc', fn (mut state State, args []Value) !Value {
+		old := state.get_temp('my_counter') or { from_i64(0) }
+		new := from_i64((old.as_i64() or { 0 }) + 1)
+		state.set_temp('my_counter', new)
+		return new
+	})
+	env.add_template('inc.txt', '{{ inc() }}')!
+	assert env.render_str("{{ inc() }}|{% include 'inc.txt' %}|{% if true %}{{ inc() }}{% endif %}",
+		empty_ctx())! == '1|2|3'
+}
+
+@[heap]
+struct CounterObject {
+	ObjectBase
+mut:
+	n int
+}
+
+fn test_state_object_temps() {
+	mut env := new_environment()
+	env.add_function('inc', fn (mut state State, args []Value) !Value {
+		v := state.get_or_set_temp('my_counter', fn () Value {
+			return from_object(&CounterObject{})
+		})
+		mut o := v.as_object() or { panic('no object') }
+		if mut o is CounterObject {
+			o.n++
+			return from_i64(o.n)
+		}
+		panic('not a counter')
+	})
+	env.add_template('inc.txt', '{{ inc() }}')!
+	assert env.render_str("{{ inc() }}|{% include 'inc.txt' %}|{% if true %}{{ inc() }}{% endif %}",
+		empty_ctx())! == '1|2|3'
+}
+
+fn test_known_variables() {
+	mut env := new_environment()
+	env.add_global('foo', from_i64(42))
+	state := env.empty_state()
+	mut vars := state.known_variables()
+	vars.sort()
+	assert vars == ['debug', 'dict', 'foo', 'namespace', 'range']
+}
+
+// From test_loader.rs.
+
+fn test_loader_basic() {
+	mut env := new_environment()
+	env.add_template('hello', 'Hello World!')!
+	assert env.get_template('hello')!.render(empty_ctx())! == 'Hello World!'
+}
+
+fn test_loader_dynamic() {
+	mut env := new_environment()
+	env.add_template('hello2', 'Hello World 2!')!
+	env.set_loader(fn (name string) !(string, bool) {
+		if name == 'hello' {
+			return 'Hello World!', true
+		}
+		return '', false
+	})
+	assert env.get_template('hello')!.render(empty_ctx())! == 'Hello World!'
+	assert env.get_template('hello2')!.render(empty_ctx())! == 'Hello World 2!'
+	if _ := env.get_template('missing') {
+		assert false, 'expected an error'
+	} else {
+		assert err.msg() == 'template not found: template "missing" does not exist'
+	}
+}
+
+fn test_source_replace() {
+	mut env := new_environment()
+	env.add_template('a', '1')!
+	env.add_template('a', '2')!
+	assert env.get_template('a')!.render(empty_ctx())! == '2'
+	env.set_loader(fn (name string) !(string, bool) {
+		return '', false
+	})
+	assert env.get_template('a')!.render(empty_ctx())! == '2'
+}
+
+// From test_environment.rs.
+
+fn test_environment_basic() {
+	mut env := new_environment()
+	env.add_template('test', '{% for x in seq %}[{{ x }}]{% endfor %}')!
+	assert env.get_template('test')!.render(ctx('{"seq": [0, 1, 2]}'))! == '[0][1][2]'
+}
+
+fn test_expression() {
+	env := new_environment()
+	expr := env.compile_expression('foo + bar')!
+	assert values_equal(expr.eval(ctx('{"foo": 42, "bar": 23}'))!, from_i64(65))
+}
+
+fn test_trailing_garbage_rejected() {
+	env := new_environment()
+	if _ := env.compile_expression('42 blahadsf') {
+		assert false, 'expected an error'
+	}
+}
+
+fn test_int_method_call_compiles() {
+	env := new_environment()
+	expr := env.compile_expression('42.blahadsf()')!
+	if _ := expr.eval(empty_ctx()) {
+		assert false, 'expected an error'
+	}
+}
+
+fn test_expression_lifetimes() {
+	mut env := new_environment()
+	env.add_template('test', '')!
+	expr := env.compile_expression('1 + 1')!
+	assert expr.eval(empty_ctx())!.display() == '2'
+}
+
+fn test_expression_undeclared_variables() {
+	env := new_environment()
+	expr := env.compile_expression('[foo, bar.baz]')!
+	assert sorted_set(expr.undeclared_variables(false)) == ['bar', 'foo']
+	assert sorted_set(expr.undeclared_variables(true)) == ['bar.baz', 'foo']
+}
+
+fn test_clone() {
+	mut env := new_environment()
+	env.add_template('test', 'a')!
+	mut env2 := env.clone()
+	assert env2.get_template('test')!.render(empty_ctx())! == 'a'
+	env2.add_template('test', 'b')!
+	assert env2.get_template('test')!.render(empty_ctx())! == 'b'
+	assert env.get_template('test')!.render(empty_ctx())! == 'a'
+}
+
+fn test_globals() {
+	mut env := new_environment()
+	env.add_global('a', from_i64(42))
+	env.add_template('test', '{{ a }}')!
+	assert env.get_template('test')!.render(empty_ctx())! == '42'
+	assert env.global_names() == ['a', 'debug', 'dict', 'namespace', 'range']
+}
+
+fn test_template_removal() {
+	mut env := new_environment()
+	env.add_template('test', '{{ a }}')!
+	env.remove_template('test')
+	if _ := env.get_template('test') {
+		assert false, 'expected an error'
+	}
+}
+
+fn test_path_join() {
+	mut env := new_environment()
+	env.add_template('x/a/foo.txt', "{% include '../b/bar.txt' %}")!
+	env.add_template('x/b/bar.txt', 'bar.txt')!
+	env.path_join_callback = fn (name string, parent string) string {
+		mut rv := parent.split('/')
+		rv.pop()
+		for segment in name.split('/') {
+			match segment {
+				'.' {}
+				'..' { rv.pop() }
+				else { rv << segment }
+			}
+		}
+		return rv.join('/')
+	}
+	assert env.get_template('x/a/foo.txt')!.render(empty_ctx())! == 'bar.txt'
+}
+
+fn test_keep_trailing_newlines() {
+	mut env := new_environment()
+	env.add_template('foo.txt', 'blub\r\n')!
+	assert env.render_str('blub\r\n', empty_ctx())! == 'blub'
+	env.ws_config.keep_trailing_newline = true
+	env.add_template('foo_keep.txt', 'blub\r\n')!
+	assert env.get_template('foo.txt')!.render(empty_ctx())! == 'blub'
+	assert env.get_template('foo_keep.txt')!.render(empty_ctx())! == 'blub\r\n'
+	assert env.render_str('blub\r\n', empty_ctx())! == 'blub\r\n'
+}
+
+fn test_unknown_method_callback() {
+	mut env := new_environment()
+	env.unknown_method_callback = fn (mut state State, value Value, method string, args []Value) !Value {
+		if value.kind() == .map && method == 'items' {
+			if args.len > 0 {
+				return error_of(.too_many_arguments)
+			}
+			return state.apply_filter('items', [value])
+		}
+		return error_of(.unknown_method)
+	}
+	assert env.render_str("{{ {'x': 42}.items() }}", empty_ctx())! == '[["x", 42]]'
+	assert env.render_str("{{ {'items': 'field', 'x': 42}.items() | length }}", empty_ctx())! == '2'
+	if _ := env.render_str('{{ [].does_not_exist() }}', empty_ctx()) {
+		assert false, 'expected an error'
+	} else {
+		e := as_template_error(err)
+		assert e.kind == .unknown_method
+		assert e.detail or { '' } == 'sequence has no method named does_not_exist'
+	}
+}
+
+fn test_iter_templates() {
+	mut env := new_environment()
+	env.add_template('hello', 'Hello {{ name }}!')!
+	env.add_template('goodbye', 'Goodbye {{ name }}!')!
+	mut renders := []string{}
+	for name in env.templates() {
+		renders << name + ':' + env.get_template(name)!.render(ctx('{"name": "World"}'))!
+	}
+	assert renders.len == 2
+	assert 'hello:Hello World!' in renders
+	assert 'goodbye:Goodbye World!' in renders
+}
+
+// From test_value.rs.
+
+fn sorted_values(values []Value) []Value {
+	mut v := values.clone()
+	v.sort_with_compare(fn (a &Value, b &Value) int {
+		return compare_values(*a, *b)
+	})
+	return v
+}
+
+fn seq_of(items []i64) Value {
+	return from_seq(items.map(from_i64(it)))
+}
+
+fn map_of(key string, v i64) Value {
+	mut m := new_value_map()
+	m.insert(from_str(key), from_i64(v))
+	return from_map(m)
+}
+
+fn test_value_sort() {
+	v := sorted_values([from_u64(100), from_u64(80), from_i64(30), from_bool(true), from_bool(false),
+		from_i128(big.integer_from_int(99)), from_f64(1000)])
+	assert pretty_list(v, 0) == '[
+    False,
+    True,
+    30,
+    80,
+    99,
+    100,
+    1000.0,
+]'
+}
+
+fn test_sort_different_types() {
+	v := sorted_values([from_u64(100), from_str('bar'), from_i64(1), seq_of([1, 2]), from_u64(80),
+		from_i64(30), map_of('a', 3), map_of('a', 2), map_of('b', 0), map_of('b', 3), seq_of([0, 2]),
+		from_bool(true), undefined, from_str('zzz'), from_bool(false), from_i64(-100), from_f64(-50.0),
+		from_f64(-75.0), from_i128(big.integer_from_int(99)), from_f64(1000), seq_of([0, 1]),
+		seq_of([1, 1]), from_str('foo'), none_value, from_i64(0), from_f64(math.inf(-1)),
+		from_f64(math.nan()), from_f64(math.inf(1))])
+	assert pretty_list(v, 0) == '[
+    undefined,
+    None,
+    False,
+    True,
+    -inf,
+    -100,
+    -75.0,
+    -50.0,
+    0,
+    1,
+    30,
+    80,
+    99,
+    100,
+    1000.0,
+    inf,
+    NaN,
+    "bar",
+    "foo",
+    "zzz",
+    [
+        0,
+        1,
+    ],
+    [
+        0,
+        2,
+    ],
+    [
+        1,
+        1,
+    ],
+    [
+        1,
+        2,
+    ],
+    {
+        "a": 2,
+    },
+    {
+        "a": 3,
+    },
+    {
+        "b": 0,
+    },
+    {
+        "b": 3,
+    },
+]'
+}
+
+fn test_float_to_string() {
+	assert from_f64(42.4242).display() == '42.4242'
+	assert from_f64(f64(f32(42.0))).display() == '42.0'
+}
+
+fn test_value_as_bytes() {
+	assert from_str('foo').as_bytes() or { []u8{} } == 'foo'.bytes()
+	assert from_bytes('foo'.bytes()).as_bytes() or { []u8{} } == 'foo'.bytes()
+}
+
+fn test_value_by_index() {
+	val := seq_of([1, 2, 3])
+	assert values_equal(val.get_item_by_index(0)!, from_i64(1))
+	assert val.get_item_by_index(4)!.is_undefined()
+}
+
+fn test_map_eq() {
+	t1 := from_object(&LetterStruct{
+		values: {
+			'a': '1'
+			'b': '2'
+		}
+		order:  ['a', 'b']
+	})
+	t2 := from_object(&LetterStruct{
+		values: {
+			'a': '1'
+			'b': '2'
+		}
+		order:  ['b', 'a']
+	})
+	assert t1.display() == '{"a": "1", "b": "2"}'
+	assert t2.display() == '{"b": "2", "a": "1"}'
+	assert values_equal(t1, t2)
+}
+
+fn test_float_eq() {
+	two53 := big.integer_from_u64(u64(1) << 53)
+	assert values_equal(from_i128(two53), from_f64(math.pow(2.0, 53.0)))
+	assert !values_equal(from_i128(big.integer_from_i64(max_i64)), from_f64(f64(max_i64)))
+}
+
+fn test_eq_regression() {
+	vars := from_map(new_value_map())
+	assert vars.len() or { -1 } == 0
+	// MadMap: a map whose keys come from an iterator of unknown length.
+	mad_map := make_mad_map()
+	assert mad_map.len() == none
+	normal := ctx('{"a": 1, "b": 2}')
+	assert values_equal(mad_map, normal)
+	assert values_equal(normal, mad_map)
+	assert !values_equal(mad_map, ctx('{"a": 1, "b": 2, "c": 3}'))
+	assert !values_equal(mad_map, ctx('{"a": 1}'))
+}
+
+struct MadMap {
+	ObjectBase
+}
+
+fn (o &MadMap) get_value(key Value) ?Value {
+	k := key.as_str()?
+	return match k {
+		'a' { from_i64(1) }
+		'b' { from_i64(2) }
+		else { none }
+	}
+}
+
+fn (o &MadMap) enumerate() Enumerator {
+	mut st := &SliceState{
+		items: [from_str('a'), from_str('b')]
+	}
+	return enumerate_iter(ValueIter{
+		next_fn: fn [mut st] () ?Value {
+			if st.pos >= st.items.len {
+				return none
+			}
+			st.pos++
+			return st.items[st.pos - 1]
+		}
+	})
+}
+
+fn make_mad_map() Value {
+	return from_object(&MadMap{})
+}
+
+fn test_sorting() {
+	v := sorted_values([from_f64(math.inf(-1)), from_f64(1.0), from_f64(math.nan()), from_f64(math.inf(1)),
+		from_f64(42.0), from_i64(41), from_i64(128), from_i64(-2), from_f64(-5.0), from_i64(32),
+		from_bool(true), from_bool(false), seq_of([1, 2, 3]), seq_of([1, 2, 3, 4]), seq_of([1]),
+		from_str('whatever'), from_str('floats'), from_str('the'), from_str('boat'), undefined,
+		none_value, from_error(new_error(.invalid_operation, 'shit hit the fan'))])
+	assert pretty_list(v, 0) == '[
+    undefined,
+    None,
+    False,
+    True,
+    -inf,
+    -5.0,
+    -2,
+    1.0,
+    32,
+    41,
+    42.0,
+    128,
+    inf,
+    NaN,
+    "boat",
+    "floats",
+    "the",
+    "whatever",
+    [
+        1,
+    ],
+    [
+        1,
+        2,
+        3,
+    ],
+    [
+        1,
+        2,
+        3,
+        4,
+    ],
+    <invalid value: invalid operation: shit hit the fan>,
+]'
+}
+
+fn test_value_bytes() {
+	byte_value := from_bytes([u8(1), 2, 3, 4])
+	assert byte_value.kind() == .bytes
+	if _ := byte_value.try_iter() {
+		assert false, 'bytes are not iterable'
+	}
+	assert byte_value.debug() == "b'\\x01\\x02\\x03\\x04'"
+	assert values_equal(byte_value.get_item_by_index(0)!, from_i64(1))
+	assert values_equal(byte_value.reverse()!, from_bytes([u8(4), 3, 2, 1]))
+	mut m := new_value_map()
+	m.insert(from_str('x'), from_bytes([u8(1), 76, 65, 4]))
+	assert rnd('{{ x[1:-1] }}', from_map(m)) == 'LA'
+	not_bytes := seq_of([1, 2, 3, 4])
+	assert not_bytes.kind() == .seq
+	assert not_bytes.debug() == '[1, 2, 3, 4]'
+	assert from_bytes('\'foo"'.bytes()).debug() == 'b\'\\\'foo"\''
+}
+
+// PlainNumber is a plain object that renders as its number; Comparable ones
+// also compare by it.
+struct PlainNumber {
+	ObjectBase
+	n          int
+	comparable bool
+}
+
+fn (o &PlainNumber) repr() ObjectRepr {
+	return .plain
+}
+
+fn (o &PlainNumber) render() ?string {
+	return o.n.str()
+}
+
+fn (o &PlainNumber) custom_cmp(other Object) ?int {
+	if !o.comparable {
+		return none
+	}
+	if other is PlainNumber {
+		return if o.n < other.n {
+			-1
+		} else if o.n > other.n {
+			1
+		} else {
+			0
+		}
+	}
+	return none
+}
+
+fn test_plain_object_compare() {
+	v1 := from_object(&PlainNumber{
+		n: 4
+	})
+	v1_clone := v1
+	v2 := from_object(&PlainNumber{
+		n: 0
+	})
+	assert values_equal(v1, v1_clone)
+	assert compare_values(v1, v1_clone) >= 0
+	assert compare_values(v2, v1) < 0
+	assert !values_equal(v2, v1)
+	assert !values_equal(v1, seq_of([1, 2, 3]))
+	assert compare_values(v1, seq_of([1, 2, 3])) > 0
+}
+
+fn test_custom_object_compare() {
+	mut nums := []Value{}
+	for i := 4; i >= 0; i-- {
+		nums << from_object(&PlainNumber{
+			n:          i
+			comparable: true
+		})
+	}
+	mut m := new_value_map()
+	m.insert(from_str('seq'), from_seq(nums))
+	assert rnd("{{ seq|sort|join('|') }}", from_map(m)) == '0|1|2|3|4'
 }

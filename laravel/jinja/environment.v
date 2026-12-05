@@ -258,3 +258,42 @@ pub fn (x &Expression) eval(ctx Value) !Value {
 pub fn (e &Environment) empty_state() &State {
 	return new_state(new_context(e), .none_, new_instructions('<unknown>', ''), map[string]&BlockStack{})
 }
+
+// undeclared_variables lists the variables the expression reads, with
+// their attribute paths when nested.
+pub fn (x &Expression) undeclared_variables(nested bool) []string {
+	expr := parse_expr(x.instructions.source) or { return [] }
+	return find_undeclared(EmitExprStmt{
+		expr: expr
+	}, nested)
+}
+
+// clone is a copy of the environment that can change without changing
+// this one.
+pub fn (e &Environment) clone() &Environment {
+	return &Environment{
+		filters:                 e.filters.clone()
+		tests:                   e.tests.clone()
+		globals:                 e.globals.clone()
+		undefined_behavior:      e.undefined_behavior
+		debug:                   e.debug
+		recursion_limit:         e.recursion_limit
+		ws_config:               e.ws_config
+		default_auto_escape:     e.default_auto_escape
+		formatter:               e.formatter
+		unknown_method_callback: e.unknown_method_callback
+		path_join_callback:      e.path_join_callback
+		loader:                  e.loader
+		templates:               e.templates.clone()
+	}
+}
+
+// global_names lists the globals' names, sorted.
+pub fn (e &Environment) global_names() []string {
+	return sorted_keys(e.globals)
+}
+
+// templates lists the names of the templates the environment holds.
+pub fn (e &Environment) templates() []string {
+	return e.template_names()
+}

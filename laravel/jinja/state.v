@@ -136,11 +136,27 @@ pub fn (mut s State) format(value Value) !string {
 }
 
 pub fn (s &State) get_temp(name string) ?Value {
-	return s.temps.values[name]
+	return s.temps.values[name] or { return none }
 }
 
 pub fn (mut s State) set_temp(name string, value Value) {
 	s.temps.values[name] = value
+}
+
+// get_or_set_temp returns a temp, setting it to what make returns first if
+// it isn't set (Rust's get_or_set_temp_object).
+pub fn (mut s State) get_or_set_temp(name string, make fn () Value) Value {
+	if v := s.get_temp(name) {
+		return v
+	}
+	v := make()
+	s.set_temp(name, v)
+	return v
+}
+
+// known_variables lists the variables the state can see, globals included.
+pub fn (s &State) known_variables() []string {
+	return s.ctx.known_variables(true)
 }
 
 // make_debug_info records what an error report shows about the state.
