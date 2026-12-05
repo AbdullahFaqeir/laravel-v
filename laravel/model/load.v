@@ -139,8 +139,8 @@ fn load_relation[T](ctx context.Context, mut models []T, g Group) ! {
 	if r.kind == .morph_to {
 		return error('model: ${s.name}.${r.name} is a MorphTo relationship, which this version can\'t load yet')
 	}
-	related := r.related()!
-	k := r.keys(s, related)!
+	target := r.related()!
+	k := r.keys(s, target)!
 	if k.local !in s.columns {
 		return error('model: the ${r.name} relationship reads ${s.name}\'s ${k.local} column, but ${s.name} has no field for it')
 	}
@@ -169,9 +169,9 @@ fn load_relation[T](ctx context.Context, mut models []T, g Group) ! {
 		loads: g.nested
 	}
 	if keys.len > 0 {
-		mut columns := r.selected(s, related)
+		mut columns := r.selected(s, target)
 		columns << k.remote + ' as laravel_parent'
-		mut q := r.rows(s, related, keys)!.select(...columns).where_in(k.remote, keys).limit_per(k.remote)
+		mut q := r.rows(s, target, keys)!.select(...columns).where_in(k.remote, keys).limit_per(k.remote)
 		if g.query != unsafe { nil } {
 			constrained := g.query(q)
 			q = constrained.q
@@ -190,7 +190,7 @@ fn load_relation[T](ctx context.Context, mut models []T, g Group) ! {
 				// The related models get their own relationships before
 				// they're copied into their parents, so each relationship
 				// is one query.
-				found := materialize(ctx, models[0].$(field.name), rows, related.table,
+				found := materialize(ctx, models[0].$(field.name), rows, target.table,
 					nested)!
 				for i in 0 .. models.len {
 					place(mut models[i].$(field.name), found, locals[i], held[i])
