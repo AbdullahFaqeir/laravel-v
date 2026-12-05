@@ -89,6 +89,7 @@ mut:
 	cookies_read  bool
 	plain_cookies []string
 	sess          &session.Session = unsafe { nil }
+	rendered      ?RenderedView
 }
 
 // new_request builds a request for a method and a target such as `/a?b=1`.

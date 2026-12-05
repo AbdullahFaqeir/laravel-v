@@ -181,3 +181,9 @@ fn write_escaped(mut out Output, auto_escape AutoEscape, value Value) ! {
 		}
 	}
 }
+
+// escape_formatter writes a value as templates print it by default:
+// escaped for the state's auto escaping, as MiniJinja's escape_formatter.
+pub fn escape_formatter(mut out Output, state &State, value Value) ! {
+	write_escaped(mut out, state.auto_escape, value)!
+}

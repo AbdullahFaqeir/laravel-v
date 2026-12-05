@@ -199,3 +199,8 @@ fn (s &State) debug() string {
 	lines << '}'
 	return lines.join('\n')
 }
+
+// auto_escape is how the state escapes what it prints.
+pub fn (s &State) current_auto_escape() AutoEscape {
+	return s.auto_escape
+}

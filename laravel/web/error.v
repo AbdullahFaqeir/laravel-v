@@ -179,8 +179,11 @@ fn render_error_page(r &Request, err IError) Response {
 		Response{
 			body: '{' + parts.join(',') + '}'
 		}.with_header('Content-Type', 'application/json')
-	} else {
+	} else if status >= 500 && debug {
 		html(error_page(status, message))
+	} else {
+		page := page_message(status, message)
+		error_view(r, status, page) or { html(error_page(status, page)) }
 	}
 	res.status = status
 	if err is HttpError {
@@ -269,6 +272,15 @@ fn json_string(s string) string {
 
 pub fn escape_html(s string) string {
 	return s.replace_each(['&', '&amp;', '<', '&lt;', '>', '&gt;', '"', '&quot;', "'", '&#39;'])
+}
+
+// page_message is what an error page shows: the status's reason phrase,
+// or for a 403 the error's message, such as a policy's denial.
+fn page_message(status int, message string) string {
+	if status == 403 {
+		return message
+	}
+	return reason(status)
 }
 
 fn error_page(status int, message string) string {

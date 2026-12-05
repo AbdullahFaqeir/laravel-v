@@ -16,6 +16,7 @@ import laravel.middleware
 import laravel.routing
 import laravel.session
 import laravel.vite
+import laravel.view
 import laravel.web
 
 pub const version = foundation.version
@@ -115,6 +116,16 @@ pub:
 	// returns an interface's result here, so a setting it reads is checked
 	// through env as any other.
 	log_handler fn (next log.Handler, env &config.Env) log.Handler = unsafe { nil }
+	// views holds the application's views, by their paths inside
+	// resources/views, such as users/index.html: typically the files that
+	// resources embeds as resources.views. Without them, views are read
+	// from resources/views. In debug mode they are read from disk when it's
+	// there, so an edited view shows without a rebuild.
+	views map[string]string
+	// with_views configures the views: data every view shares, packages'
+	// namespaces, and filters and functions of your own. It runs after the
+	// packages' providers configure theirs.
+	with_views fn (mut v view.Config, cfg &config.Config) = unsafe { nil }
 }
 
 // services_of reads your application's services from a request or context:
@@ -265,6 +276,25 @@ pub fn new(opts Options) !&Application {
 	if opts.register != unsafe { nil } {
 		opts.register(mut registrar)
 	}
+
+	views_dir := os.join_path(root, 'resources', 'views')
+	mut views := view.Config{
+		app: if opts.views.len > 0 {
+			view.Source(view.Embedded{
+				dir:   views_dir
+				files: opts.views
+			})
+		} else {
+			view.Source(views_dir)
+		}
+	}
+	for configure in registrar.views {
+		configure(mut views, &app.config)
+	}
+	if opts.with_views != unsafe { nil } {
+		opts.with_views(mut views, &app.config)
+	}
+	app.views = foundation.Views(view.new(views, &app.config))
 
 	store, store_problem := session_store(&app.config, root, settings)
 	mut m := Middleware{
