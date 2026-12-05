@@ -9,6 +9,7 @@ import time
 import json2
 import laravel
 import laravel.auth
+import laravel.cache
 import laravel.console
 import laravel.cookie
 import laravel.crypt
@@ -297,7 +298,7 @@ pub fn (mut c Client) close() {
 // context returns the application's context, with the client's faker for
 // the factories it runs.
 pub fn (c &Client) context() context.Context {
-	return factory.with_faker(c.app.context(), c.faker)
+	return factory.with_faker(cache.with_memos(c.app.context()), c.faker)
 }
 
 // swap registers a service in place of the application's T, and returns
@@ -331,6 +332,8 @@ pub struct RequestOptions {
 pub:
 	headers map[string]string
 	body    string
+	// ip is the client's address; 127.0.0.1 when empty.
+	ip string
 }
 
 pub fn (c &Client) request(method string, target string, opts RequestOptions) TestResponse {
@@ -344,6 +347,7 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 		}
 	}
 	r.body = opts.body
+	r.ip = if opts.ip != '' { opts.ip } else { '127.0.0.1' }
 	mut jar := c.jar
 	mut sent := jar.all()
 	for name, value in c.plain {

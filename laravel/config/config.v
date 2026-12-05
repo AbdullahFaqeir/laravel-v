@@ -110,7 +110,36 @@ pub mut:
 	log      Log
 	cloud    LaravelCloud
 	session  Session
+	cache    Cache
 	inertia  Inertia
+}
+
+// Cache holds the cache's settings.
+pub struct Cache {
+pub mut:
+	// store names the default cache store, from CACHE_STORE: memory,
+	// database, failover, discard, or a store a package or the application
+	// registers. memory by default.
+	store string = 'memory'
+	// connection names the database store's connection, from
+	// DB_CACHE_CONNECTION; the default connection when empty.
+	connection string
+	// prefix goes before every cache key, from CACHE_PREFIX, so
+	// applications that share a store don't read each other's values. By
+	// default it comes from the application's name, such as laravel_cache_.
+	prefix string = 'laravel_cache_'
+	// table names the database store's table of values, from
+	// DB_CACHE_TABLE.
+	table string = 'cache'
+	// lock_connection names the connection of the database store's locks,
+	// from DB_CACHE_LOCK_CONNECTION; connection when empty.
+	lock_connection string
+	// lock_table names the database store's table of locks, from
+	// DB_CACHE_LOCK_TABLE.
+	lock_table string = 'cache_locks'
+	// failover_stores lists the stores the failover store tries in order,
+	// from CACHE_FAILOVER_STORES, such as database,memory (the default).
+	failover_stores []string = ['database', 'memory']
 }
 
 // Inertia holds the server-side rendering settings of Inertia pages.
@@ -203,6 +232,15 @@ pub fn from_env(mut env Env) Config {
 		}
 		log:      log_from_env(mut env)
 		session:  session_from_env(mut env, name)
+		cache:    Cache{
+			store:           env.string('CACHE_STORE', 'memory').to_lower()
+			connection:      env.string('DB_CACHE_CONNECTION', '')
+			prefix:          env.string('CACHE_PREFIX', slug(name) + '_cache_')
+			table:           env.string('DB_CACHE_TABLE', 'cache')
+			lock_connection: env.string('DB_CACHE_LOCK_CONNECTION', '')
+			lock_table:      env.string('DB_CACHE_LOCK_TABLE', 'cache_locks')
+			failover_stores: failover_stores(mut env)
+		}
 		inertia:  Inertia{
 			ssr:     env.bool('INERTIA_SSR', false)
 			ssr_url: env.string('INERTIA_SSR_URL', 'http://127.0.0.1:13714').trim_right('/')
@@ -248,4 +286,12 @@ pub fn from(ctx context.Context) &Config {
 		return v
 	}
 	panic('config.from: the context holds something other than the configuration')
+}
+
+fn failover_stores(mut env Env) []string {
+	stores := env.list('CACHE_FAILOVER_STORES')
+	if stores.len == 0 {
+		return ['database', 'memory']
+	}
+	return stores.map(it.to_lower())
 }
