@@ -1078,3 +1078,83 @@ fn test_join_row_writes_set_their_columns() {
 		assert join_rows(ctx, b.guest) == ['${golang} false -']
 	}
 }
+
+// Counter counts the statements a connection runs.
+@[heap]
+struct Counter {
+mut:
+	queries int
+}
+
+// counted returns a SQLite context whose statements the counter counts,
+// with the blog's rows.
+fn counted(mut counter Counter) !Blog {
+	database := db.open(
+		drivers:     [sqlite.driver]
+		connections: {
+			'default': db.Connection{
+				url:      'sqlite::memory:'
+				listener: fn [mut counter] (_ context.Context, _ db.ExecutedQuery) {
+					counter.queries++
+				}
+			}
+		}
+	)!
+	mut bg := context.background()
+	return fill_blog(db.with_database(bg, database))
+}
+
+fn test_eager_loading_runs_one_query_per_relationship() {
+	mut counter := &Counter{}
+	b := counted(mut counter)!
+	counter.queries = 0
+	articles := query[Article]().with(['user', 'comments.user', 'tags']).with_count(['comments']).get(b.ctx)!
+	assert articles.len == 3
+	// The articles, their users, their comments, the comments' users,
+	// their tags, and their comment counts.
+	assert counter.queries == 6
+}
+
+fn test_load_missing_loads_only_what_models_dont_hold() {
+	mut counter := &Counter{}
+	b := counted(mut counter)!
+	ctx := b.ctx
+
+	mut articles := [b.hello, b.second, b.guest]
+	articles[0].user = &User{
+		name: 'Held'
+	}
+	counter.queries = 0
+	load_many_missing(ctx, mut articles, ['user'])!
+	assert articles.map(name_of_user(it.user)) == ['Held', 'Taylor', 'Abigail']
+	assert counter.queries == 1
+
+	counter.queries = 0
+	load_many_missing(ctx, mut articles, ['user'])!
+	assert counter.queries == 0
+
+	// A nested load loads the comments of every article, including the
+	// article that Taylor already held.
+	mut users := [b.taylor, b.abigail]
+	users[0].articles = [b.hello]
+	counter.queries = 0
+	load_many_missing(ctx, mut users, ['articles.comments'])!
+	taylors := users[0].articles or { []Article{} }
+	abigails := users[1].articles or { []Article{} }
+	assert taylors.len == 1 && bodies(taylors[0].comments).len == 3
+	assert abigails.len == 1 && bodies(abigails[0].comments) == ['Welcome']
+	assert counter.queries == 2
+
+	mut hello := b.hello
+	hello.tags = [Tag{
+		name: 'held'
+	}]
+	load_missing(ctx, mut hello, ['tags', 'user'])!
+	assert tag_names(hello.tags) == ['held'] && name_of_user(hello.user) == 'Taylor'
+
+	// A nested single model gets its relationship too.
+	mut comments := query[Comment]().with(['user']).where('body', '=', 'Nice').get(ctx)!
+	load_many_missing(ctx, mut comments, ['user.profile', 'user.articles'])!
+	user := comments[0].user or { &User{} }
+	assert user.name == 'Abigail' && user.profile == none && titles(user.articles) == ['Guest']
+}
