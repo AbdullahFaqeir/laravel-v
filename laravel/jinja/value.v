@@ -528,7 +528,7 @@ pub fn (v Value) display() string {
 			v.s
 		}
 		.bytes {
-			v.b.bytestr()
+			utf8_lossy(v.b)
 		}
 		.object {
 			object_render(v.obj or { return '' })
@@ -901,4 +901,9 @@ fn (v Value) get_path_or_default(path string, default Value) Value {
 		return default
 	}
 	return rv
+}
+
+fn (v Value) is_loop_object() bool {
+	o := v.obj or { return false }
+	return o is LoopObject
 }

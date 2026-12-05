@@ -479,7 +479,7 @@ fn join_safe(mut state State, items []Value, joiner string) !string {
 fn arc_str(v Value) !string {
 	return match v.repr {
 		.string { v.s }
-		.bytes { v.b.bytestr() }
+		.bytes { utf8_lossy(v.b) }
 		else { new_error(.invalid_operation, 'value is not a string') }
 	}
 }
