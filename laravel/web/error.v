@@ -131,6 +131,24 @@ pub fn render_error(r &Request, err IError) Response {
 	if is_fault(err) {
 		report_request(r, err)
 	}
+	mut res := render_error_response(r, err)
+	// An error with headers of its own, such as a rate limit's, adds them
+	// to whichever response renders it.
+	if err is HeaderError {
+		for k, v in err.response_headers() {
+			res.header.set_custom(k, v) or {}
+		}
+	}
+	return res
+}
+
+// HeaderError is an error that adds headers to the response that renders
+// it, such as a rate limit's Retry-After.
+pub interface HeaderError {
+	response_headers() map[string]string
+}
+
+fn render_error_response(r &Request, err IError) Response {
 	mut rr := unsafe { r }
 	// An error that renders its own response, such as an unauthenticated
 	// visitor sent to the login page, does; one that fails falls through.
