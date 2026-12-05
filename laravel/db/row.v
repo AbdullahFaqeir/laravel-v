@@ -1,8 +1,11 @@
 module db
 
+import strconv
 import time
 import x.json2
+import laravel.date as civil
 import laravel.meta
+import laravel.numeric
 
 // Row is one row of a result: its columns' names and values, in order.
 pub struct Row {
@@ -229,6 +232,76 @@ fn to_bytes(column string, v Value) ![]u8 {
 	return mismatch(column, v, '[]u8')
 }
 
+// to_decimal reads a NUMERIC or DECIMAL column, or a number SQLite
+// returned, as the Go port's Decimal.Scan does: a float keeps the shortest
+// decimal that reads back as the same float.
+fn to_decimal(column string, v Value) !numeric.Decimal {
+	match v {
+		numeric.Decimal {
+			return v
+		}
+		string {
+			d := numeric.parse(v) or {
+				return error("db: the column ${column} holds ${v}, which isn't a decimal")
+			}
+			return d
+		}
+		[]u8 {
+			d := numeric.parse(v.bytestr()) or {
+				return error("db: the column ${column} holds ${v.bytestr()}, which isn't a decimal")
+			}
+			return d
+		}
+		i64 {
+			return numeric.from_int(v)
+		}
+		int {
+			return numeric.from_int(i64(v))
+		}
+		f64 {
+			d := numeric.parse(shortest_float(v)) or {
+				return error("db: the column ${column} holds ${v}, which isn't a decimal")
+			}
+			return d
+		}
+		else {}
+	}
+	return mismatch(column, v, 'numeric.Decimal')
+}
+
+// shortest_float writes a float as Go's strconv.FormatFloat(f, 'f', -1, 64)
+// does: the fewest digits that read back as the same float, without an
+// exponent.
+fn shortest_float(f f64) string {
+	text := strconv.f64_to_str_l(f)
+	return if text.ends_with('.0') { text[..text.len - 2] } else { text }
+}
+
+// to_date reads a DATE column, or a timestamp's day, as a civil date.
+fn to_date(column string, v Value) !civil.Date {
+	match v {
+		civil.Date {
+			return v
+		}
+		time.Time {
+			return civil.of(v)
+		}
+		string {
+			if v.len >= 10 {
+				if d := civil.parse(v[..10]) {
+					return d
+				}
+			}
+			return error("db: the column ${column} holds ${v}, which isn't a date")
+		}
+		[]u8 {
+			return to_date(column, Value(v.bytestr()))
+		}
+		else {}
+	}
+	return mismatch(column, v, 'date.Date')
+}
+
 fn to_time(column string, v Value) !time.Time {
 	match v {
 		time.Time { return v }
@@ -266,6 +339,22 @@ pub fn scan[F](mut dest F, v Value, column string) ! {
 		dest = to_bytes(column, v)!
 	} $else $if F is time.Time {
 		dest = to_time(column, v)!
+	} $else $if F is numeric.Decimal {
+		dest = to_decimal(column, v)!
+	} $else $if F is civil.Date {
+		dest = to_date(column, v)!
+	} $else $if F is ?numeric.Decimal {
+		if v is Null {
+			dest = ?numeric.Decimal(none)
+		} else {
+			dest = ?numeric.Decimal(to_decimal(column, v)!)
+		}
+	} $else $if F is ?civil.Date {
+		if v is Null {
+			dest = ?civil.Date(none)
+		} else {
+			dest = ?civil.Date(to_date(column, v)!)
+		}
 	} $else $if F is ?i64 {
 		if v is Null {
 			dest = ?i64(none)
@@ -376,7 +465,7 @@ pub fn check_fields[T](columns []string, source Source) ! {
 		return
 	}
 	$if T is $struct {
-		$if T !is time.Time {
+		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
 			row := Row{
 				columns: columns
 				values:  []Value{len: columns.len, init: Value(Null{})}
@@ -420,7 +509,8 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check 
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
 				}
-			} $else $if field.typ is time.Time {
+			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
+				|| field.typ is civil.Date {
 				name := prefix + column
 				if v := row.get(name) {
 					if !only_check {
@@ -461,7 +551,7 @@ fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, only_check
 // (a string, a number, an optional...) from the row's first column.
 pub fn read[T](row Row, source Source) !T {
 	$if T is $struct {
-		$if T !is time.Time {
+		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
 			return fill[T](row, source)!
 		}
 	}
@@ -503,7 +593,8 @@ fn merge_fields[T](mut m T, row Row, prefix string, owner string) ! {
 				if v := row.get(prefix + column) {
 					scan(mut m.$(field.name), v, prefix + column)!
 				}
-			} $else $if field.typ is time.Time {
+			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
+				|| field.typ is civil.Date {
 				if v := row.get(prefix + column) {
 					scan(mut m.$(field.name), v, prefix + column)!
 				}
@@ -569,7 +660,8 @@ fn collect_columns[T](m T, prefix string, path string, mut out []ColumnInfo) {
 					field:    path + field.name
 					fallback: fallback
 				}
-			} $else $if field.typ is time.Time {
+			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
+				|| field.typ is civil.Date {
 				out << ColumnInfo{
 					name:     prefix + column
 					field:    path + field.name
@@ -653,7 +745,8 @@ fn collect_values[T](m T, prefix string, mut out Values) {
 				collect_values(m.$(field.name), prefix, mut out)
 			} $else $if field.typ is $option {
 				out[prefix + column] = optional_field_value(m.$(field.name))
-			} $else $if field.typ is time.Time {
+			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
+				|| field.typ is civil.Date {
 				out[prefix + column] = Value(m.$(field.name))
 			} $else $if field.typ is $struct {
 				if meta.has(field.attrs, 'Embed') {
@@ -696,6 +789,10 @@ fn field_value[F](v F) Value {
 	} $else $if F is []u8 {
 		return Value(v)
 	} $else $if F is time.Time {
+		return Value(v)
+	} $else $if F is numeric.Decimal {
+		return Value(v)
+	} $else $if F is civil.Date {
 		return Value(v)
 	} $else $if F is Value {
 		return v
