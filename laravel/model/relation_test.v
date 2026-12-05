@@ -418,3 +418,107 @@ fn test_a_relationship_that_isnt_one_is_an_error() {
 		}).starts_with('model: Article has no relationship "coments"')
 	}
 }
+
+fn top_voted(q Builder[Article]) Builder[Article] {
+	return q.with(['comments']).latest('votes').limit(1)
+}
+
+fn second_newest_approved(q Builder[Comment]) Builder[Comment] {
+	return q.where('approved', '=', true).order_by_desc('id').offset(1).limit(1)
+}
+
+fn unapproved(q Builder[Comment]) Builder[Comment] {
+	return q.where('approved', '=', false)
+}
+
+fn popular(q Builder[Article]) Builder[Article] {
+	return q.where('votes', '>', 20)
+}
+
+fn rusty(q Builder[Tag]) Builder[Tag] {
+	return q.where('name', '=', 'rust')
+}
+
+fn test_with_query_constrains_and_limits_each_models_related_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		// Each user gets their own most-voted article, not one between them.
+		mut users := with_query(query[User](), 'articles', top_voted).order_by('id').get(ctx)!
+		assert users.map(it.name) == ['Taylor', 'Abigail', 'Nuno']
+		assert users.map(titles(it.articles)) == [['Second'], ['Guest'], []string{}]
+		// The with inside the function loads the comments.
+		abigails := users[1].articles or { []Article{} }
+		assert abigails.len == 1 && bodies(abigails[0].comments) == ['Welcome']
+
+		articles := with_query(query[Article](), 'comments', second_newest_approved).order_by('id').get(ctx)!
+		assert bodies(articles[0].comments) == ['Nice']
+		assert articles[2].comments != none && bodies(articles[2].comments) == []
+
+		// A dotted name constrains the last relationship, and loads the
+		// ones before it whole.
+		users = with_query(query[User](), 'articles.comments', unapproved).order_by('id').get(ctx)!
+		for article in users[0].articles or { []Article{} } {
+			want := if article.title == 'Hello' { 1 } else { 0 }
+			assert (article.comments or { [Comment{}, Comment{}, Comment{}] }).len == want, article.title
+		}
+		assert titles(users[0].articles) == ['Hello', 'Second']
+
+		mut taylor := find[User](ctx, b.taylor.id)!
+		load_query(ctx, mut taylor, 'articles', popular)!
+		assert titles(taylor.articles) == ['Second']
+		assert failure(fn [ctx] () ! {
+			with_query(query[User](), 'articles', unapproved).get(ctx)!
+		}) == "model: User's articles are Article models, but with_query was given a function of a model.Builder[Comment]"
+	}
+}
+
+fn user_names(q Builder[User], ctx context.Context) []string {
+	found := q.get(ctx) or { panic(err) }
+	return in_order(found.map(it.name))
+}
+
+fn article_titles(q Builder[Article], ctx context.Context) []string {
+	found := q.get(ctx) or { panic(err) }
+	return in_order(found.map(it.title))
+}
+
+fn test_has_filters_by_related_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		users := query[User]()
+		assert user_names(users.has('articles'), ctx) == ['Abigail', 'Taylor'], 'has'
+		assert user_names(users.doesnt_have('articles'), ctx) == ['Nuno'], "doesn't have"
+		assert user_names(users.has('profile'), ctx) == ['Taylor'], 'has one'
+		assert user_names(where_has(users, 'articles', popular), ctx) == ['Taylor'], 'where has'
+		assert user_names(users.has('articles.comments'), ctx) == ['Abigail', 'Taylor'], 'nested has'
+		assert user_names(where_has(users, 'articles.comments', unapproved), ctx) == ['Taylor'], 'nested where has'
+		assert user_names(users.has('authored'), ctx) == ['Abigail', 'Taylor'], 'has by email'
+		assert user_names(users.has('articles').where('name', '<>', 'Taylor'), ctx) == ['Abigail'], 'with other where'
+		assert user_names(where_doesnt_have(users, 'articles', popular), ctx) == ['Abigail', 'Nuno'], "where doesn't have"
+		assert user_names(where_doesnt_have(users, 'articles.comments', unapproved), ctx) == ['Abigail', 'Nuno'], "nested where doesn't have"
+		assert user_names(users.has_count('articles', '>=', 2), ctx) == ['Taylor'], 'has two or more'
+		assert user_names(users.has_count('articles', '<', 2), ctx) == ['Abigail', 'Nuno'], 'has fewer than two'
+		assert user_names(users.has_count('articles', '=', 0), ctx) == ['Nuno'], 'has none'
+		assert user_names(users.has_count('articles', '<>', 1), ctx) == ['Nuno', 'Taylor'], "hasn't exactly one"
+		assert user_names(where_has_count(users, 'articles', '=', 1, popular), ctx) == ['Taylor'], 'where has one'
+		assert user_names(where_has_count(users, 'articles', '<=', 0, popular), ctx) == ['Abigail', 'Nuno'], 'where has none'
+		assert user_names(users.has_count('articles.comments', '>=', 3), ctx) == ['Taylor'], 'nested has three'
+
+		articles := query[Article]()
+		assert article_titles(articles.has('editor'), ctx) == ['Hello'], 'belongs to'
+		assert article_titles(articles.doesnt_have('editor'), ctx) == ['Guest', 'Second'], "doesn't have a null key"
+		assert article_titles(articles.has('tags'), ctx) == ['Guest', 'Hello'], 'belongs to many'
+		assert article_titles(articles.doesnt_have('tags'), ctx) == ['Second'], "doesn't belong to many"
+		assert article_titles(articles.has_count('tags', '>=', 2), ctx) == ['Hello'], 'belongs to two'
+		assert article_titles(articles.has_count('editor', '=', 0), ctx) == ['Guest', 'Second'], 'no editor by count'
+		assert article_titles(articles.has('author'), ctx) == ['Hello', 'Second'], 'belongs to by email'
+		assert article_titles(where_has(articles, 'tags', rusty), ctx) == ['Hello'], 'where has belongs to many'
+
+		assert failure(fn [ctx] () ! {
+			query[User]().has_count('articles', 'like', 2).get(ctx)!
+		}) == 'model: a count compares with =, <>, <, <=, >, or >=, not "like"'
+		assert failure(fn [ctx] () ! {
+			query[User]().has('article').get(ctx)!
+		}) == 'model: User has no relationship "article": its relationships are profile, articles, authored'
+	}
+}

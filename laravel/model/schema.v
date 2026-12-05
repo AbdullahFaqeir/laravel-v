@@ -344,18 +344,18 @@ fn either(first string, second string) string {
 
 // keys returns the columns that link the parent's rows to the related
 // model's.
-fn (r &Relation) keys(parent &Schema, related &Schema) !Keys {
+fn (r &Relation) keys(parent &Schema, target &Schema) !Keys {
 	match r.kind {
 		.belongs_to {
-			return Keys{either(r.foreign_key, r.name + '_id'), related.table + '.' +
-				either(r.owner_key, related.key)}
+			return Keys{either(r.foreign_key, r.name + '_id'), target.table + '.' +
+				either(r.owner_key, target.key)}
 		}
 		.has_one, .has_many {
 			foreign := either(r.foreign_key, str.snake(parent.name) + '_id')
-			return Keys{either(r.local_key, parent.key), related.table + '.' + foreign}
+			return Keys{either(r.local_key, parent.key), target.table + '.' + foreign}
 		}
 		else {
-			return Keys{parent.key, r.join_table(parent, related) + '.' +
+			return Keys{parent.key, r.join_table(parent, target) + '.' +
 				r.parent_column_for(parent)}
 		}
 	}
@@ -364,14 +364,14 @@ fn (r &Relation) keys(parent &Schema, related &Schema) !Keys {
 // join_table returns a BelongsToMany relationship's join table: both
 // models' names in snake case, in alphabetical order, joined by _. A
 // polymorphic one's is its name made plural, such as taggables.
-fn (r &Relation) join_table(parent &Schema, related &Schema) string {
+fn (r &Relation) join_table(parent &Schema, target &Schema) string {
 	if r.table != '' {
 		return r.table
 	}
 	if r.morph != '' {
 		return str.plural(r.morph)
 	}
-	mut names := [str.snake(parent.name), str.snake(related.name)]
+	mut names := [str.snake(parent.name), str.snake(target.name)]
 	names.sort()
 	return names.join('_')
 }
@@ -383,33 +383,33 @@ fn (r &Relation) parent_column_for(parent &Schema) string {
 	return either(r.parent_column, str.snake(parent.name) + '_id')
 }
 
-fn (r &Relation) related_column_for(related &Schema) string {
+fn (r &Relation) related_column_for(target &Schema) string {
 	if r.kind == .morphed_by_many {
 		return r.morph + '_id'
 	}
-	return either(r.related_column, str.snake(related.name) + '_id')
+	return either(r.related_column, str.snake(target.name) + '_id')
 }
 
 // base starts a query of the related table. A query through a join table
 // joins it, so its remote column is there to filter by.
-fn (r &Relation) base(parent &Schema, related &Schema) !db.Query {
-	mut q := db.table(related.table)
+fn (r &Relation) base(parent &Schema, target &Schema) !db.Query {
+	mut q := db.table(target.table)
 	if r.kind.joined() {
-		table := r.join_table(parent, related)
-		q = q.join(table, table + '.' + r.related_column_for(related), '=', related.table +
-			'.' + related.key)
+		table := r.join_table(parent, target)
+		q = q.join(table, table + '.' + r.related_column_for(target), '=', target.table +
+			'.' + target.key)
 	}
 	return q
 }
 
 // rows starts a query of the related rows that the relationship holds.
-fn (r &Relation) rows(parent &Schema, related &Schema, _ []db.Value) !db.Query {
-	return r.base(parent, related)
+fn (r &Relation) rows(parent &Schema, target &Schema, _ []db.Value) !db.Query {
+	return r.base(parent, target)
 }
 
 // selected returns the columns a query of the related models selects.
-fn (r &Relation) selected(_ &Schema, related &Schema) []string {
-	return [related.table + '.*']
+fn (r &Relation) selected(_ &Schema, target &Schema) []string {
+	return [target.table + '.*']
 }
 
 // key_string returns a map key that matches equal values of different
