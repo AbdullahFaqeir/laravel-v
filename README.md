@@ -517,6 +517,38 @@ Where it differs from the Go port:
 - `date_format` and `timezone` behave as Go does on a server whose local
   zone is UTC and that has no zoneinfo files of its own beyond Go's.
 
+### Typed request input
+
+`laravel.web` binds a request's JSON, form or multipart body into a
+struct and validates it, as the Go port's `Request.Validate` does:
+
+```v
+form := r.validate[StorePost]() or { return web.fail(err) }
+filters := r.query[IssueFilters]() or { return web.fail(err) }
+```
+
+- `bind`, `validate`, `validate_in` (named error bags) and their `_into`
+  forms; `query` keeps a field's default when the query sends it blank or
+  invalid, and checks the rules against the defaults it keeps.
+- Uploads bind into `?&web.Upload` and `[]&web.Upload` fields;
+  multipart parsing is a port of Go 1.27's `mime/multipart`, checked
+  against it on 4.3 MB of cases.
+- A form's `authorize(mut r)` and `request_rules(mut r)` methods run, its
+  own and those of the structs it embeds or holds.
+- Transforms are attributes: `email string @[laravel.validation.Lowercase]`;
+  the `TrimStrings` and `ConvertEmptyStrings` middleware apply too.
+- JSON integers past 2^53 stay exact, and a body's depth, field count and
+  key sizes are limited as Go limits them.
+- A field marked `@[skip]` or `@[json: '-']` is V's unexported field:
+  input never reaches it, but `distinct` and `different` still compare it.
+- An alias of a scalar (`type Role = string`) binds and compares as the
+  scalar, as Go's defined types do.
+
+The Go port's web validation tests are ported in `web/validate_test.v`
+(66 tests), but for big integers, text unmarshalers, embedded interfaces
+and pointers, and panics, which V doesn't have or can't test. Upload
+content types wait for a port of Go's `mimetype` library.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
