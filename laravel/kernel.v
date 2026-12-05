@@ -5,6 +5,7 @@ import os
 import time
 import laravel.config
 import laravel.db
+import laravel.head
 import laravel.log
 import laravel.web
 
@@ -33,6 +34,12 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 		files:  a.app.config.server.max_file_uploads
 	})
 	a.trim_trailing_slashes(mut r)
+	r.ctx = head.new_context(r.ctx, a.head, head.Page{
+		name:  a.app.config.app.name
+		root:  r.root()
+		path:  r.raw_path
+		query: r.raw_query
+	})
 	r.read_cookies()
 
 	// Outside local development, the platform's access logs already record

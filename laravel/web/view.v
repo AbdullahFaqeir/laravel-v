@@ -1,6 +1,7 @@
 module web
 
 import laravel.foundation
+import laravel.head
 import laravel.jinja
 import laravel.log
 import laravel.validation
@@ -179,6 +180,17 @@ pub fn (mut r Request) render_view_named[T](name string, data T) !string {
 	})
 }
 
+// render_view_with renders a view for the request with data and markup
+// that renders without escaping, as with_html gives a view response, and
+// returns its HTML. Inertia renders its root view with it.
+pub fn (mut r Request) render_view_with(name string, data jinja.Value, markup map[string]string) !string {
+	return r.render_view(&ViewState{
+		name:   name
+		data:   data
+		markup: markup
+	})
+}
+
 // ErrorPage is the data of an application's error views: errors.404, or
 // errors.4xx and errors.5xx for the statuses without a view of their own.
 pub struct ErrorPage {
@@ -201,6 +213,9 @@ fn error_view(r &Request, status int, message string) ?Response {
 		}
 	}
 	mut rr := unsafe { r }
+	if _ := r.ctx.value('laravel.head') {
+		head.error_page(r, status)
+	}
 	mut res := view(name, ErrorPage{
 		status:  status
 		title:   reason(status)

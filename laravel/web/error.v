@@ -60,8 +60,12 @@ pub fn status_of(err IError) int {
 pub fn reason(status int) string {
 	return match status {
 		413 { 'Content Too Large' }
+		414 { 'URI Too Long' }
+		416 { 'Range Not Satisfiable' }
 		419 { 'Page Expired' }
-		else { http.status_from_int(status).str() }
+		422 { 'Unprocessable Content' }
+		500 { 'Server Error' }
+		else { if http.status_from_int(status).str() != '' { http.status_from_int(status).str() } else { 'Error' } }
 	}
 }
 
@@ -186,6 +190,7 @@ fn render_error_page(r &Request, err IError) Response {
 		error_view(r, status, page) or { html(error_page(status, page)) }
 	}
 	res.status = status
+	res.failure = err
 	if err is HttpError {
 		for k, v in err.headers {
 			res.header.set_custom(k, v) or {}
@@ -276,7 +281,7 @@ pub fn escape_html(s string) string {
 
 // page_message is what an error page shows: the status's reason phrase,
 // or for a 403 the error's message, such as a policy's denial.
-fn page_message(status int, message string) string {
+pub fn page_message(status int, message string) string {
 	if status == 403 {
 		return message
 	}

@@ -4,6 +4,7 @@ import context
 import strings
 import laravel.config
 import laravel.foundation
+import laravel.head
 import laravel.jinja
 import laravel.log
 import laravel.session
@@ -82,6 +83,7 @@ fn (v &Views) build_environment() &jinja.Environment {
 		mut assets := vite.from(ctx)
 		return jinja.from_safe_string(assets.react_refresh(ctx))
 	})
+	env.add_function('head', head_helper)
 	env.add_function('csp_nonce', fn (mut state jinja.State, args []jinja.Value) !jinja.Value {
 		return jinja.from_str(vite.csp_nonce(context_of(state)!))
 	})
@@ -115,6 +117,32 @@ fn (v &Views) build_environment() &jinja.Environment {
 }
 
 // context_of is the context the view renders in.
+// head_helper renders the page's head tags: head(), or head(title) to give
+// a page without a title of its own one, as Go's {{head .}}.
+fn head_helper(mut state jinja.State, args []jinja.Value) !jinja.Value {
+	if found := state.lookup('inertia_head') {
+		if !found.is_undefined() {
+			return jinja.new_error(.invalid_operation, "`head()` can't be used in an Inertia root view, because `{{ inertia_head }}` already renders the head")
+		}
+	}
+	if args.len > 1 {
+		return jinja.new_error(.too_many_arguments, '')
+	}
+	ctx := context_of(state)!
+	if _ := ctx.value('laravel.head') {
+	} else {
+		return jinja.new_error(.invalid_operation, '`head()` needs a request that Laravel handles')
+	}
+	mut above := []head.Head{}
+	if args.len == 1 && !args[0].is_none() && !args[0].is_undefined() {
+		title := jinja.string_arg(state, args[0])!
+		above << head.Head{
+			title: title
+		}
+	}
+	return jinja.from_safe_string(head.render(ctx, ...above) or { return helper_error(err) })
+}
+
 fn context_of(state &jinja.State) !context.Context {
 	value := state.lookup(context_key) or {
 		return jinja.new_error(.invalid_operation, 'the view has no context to render with')

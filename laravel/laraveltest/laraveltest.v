@@ -386,6 +386,7 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 		cookies: set
 		ctx:     r.ctx
 		request: r
+		client:  c
 	}
 }
 
@@ -420,6 +421,15 @@ pub fn (c &Client) post_json[T](target string, data T) TestResponse {
 
 pub fn (c &Client) put(target string, form map[string]string) TestResponse {
 	return c.request('PUT', target,
+		headers: {
+			'Content-Type': 'application/x-www-form-urlencoded'
+		}
+		body:    encode_form(form)
+	)
+}
+
+pub fn (c &Client) patch(target string, form map[string]string) TestResponse {
+	return c.request('PATCH', target,
 		headers: {
 			'Content-Type': 'application/x-www-form-urlencoded'
 		}
@@ -656,6 +666,8 @@ pub:
 	// request is the request as the application handled it, with its
 	// session.
 	request web.Request
+	// client made the request, for reloads.
+	client &Client = unsafe { nil }
 }
 
 // cookie returns the last cookie the response set under name, its value

@@ -10,6 +10,7 @@ import laravel.crypt
 import laravel.date
 import laravel.db
 import laravel.event
+import laravel.head
 import laravel.log
 import laravel.foundation
 import laravel.middleware
@@ -126,6 +127,10 @@ pub:
 	// namespaces, and filters and functions of your own. It runs after the
 	// packages' providers configure theirs.
 	with_views fn (mut v view.Config, cfg &config.Config) = unsafe { nil }
+	// head is the <head> metadata every page starts from: its defaults, and
+	// the head of the error pages. Routes add theirs with with_head, and
+	// handlers with head.merge.
+	head head.Config
 }
 
 // services_of reads your application's services from a request or context:
@@ -146,6 +151,7 @@ pub mut:
 	seeders    []Seeder
 	drivers    []db.Driver
 	schema     map[string]string
+	head       head.Config
 	// logger is the application's logger.
 	logger &log.Logger = unsafe { nil }
 mut:
@@ -419,6 +425,7 @@ pub fn new(opts Options) !&Application {
 		seeders:    seeders
 		drivers:    opts.drivers
 		schema:     opts.schema
+		head:       opts.head
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)

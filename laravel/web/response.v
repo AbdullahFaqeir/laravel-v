@@ -25,6 +25,20 @@ pub mut:
 mut:
 	thens []Then
 	view  ?&ViewState
+	// failure is the error the built-in error page or JSON error shows.
+	failure ?IError
+}
+
+// cause returns the error that Laravel's built-in error page or JSON error
+// response shows, or none for other responses, including those an error
+// rendered itself as a Responder. On a fail response that a handler
+// returned and nothing rendered yet, such as in a unit test, it is the
+// error.
+pub fn (r Response) cause() ?IError {
+	if failure := r.failure {
+		return failure
+	}
+	return r.err
 }
 
 pub fn (r Response) with_header(key string, value string) Response {
