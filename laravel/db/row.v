@@ -7,6 +7,23 @@ import laravel.date as civil
 import laravel.meta
 import laravel.numeric
 
+// TextValue is a type a column stores as text, such as a UUID or an IP
+// address: the Go port's types with text methods. Bind one with
+// db.value_of, and give the type a from_db_text method to read it.
+pub interface TextValue {
+	db_text() string
+}
+
+// TextScanner is a type that reads itself from a column's text:
+//
+//	fn (mut id Uuid) from_db_text(text string) ! {
+//		id = uuid.parse(text)!
+//	}
+pub interface TextScanner {
+mut:
+	from_db_text(text string) !
+}
+
 // Row is one row of a result: its columns' names and values, in order.
 pub struct Row {
 pub:
@@ -412,9 +429,28 @@ pub fn scan[F](mut dest F, v Value, column string) ! {
 		}
 	} $else $if F is Value {
 		dest = v
+	} $else $if F is TextScanner {
+		text := to_string(column, v)!
+		dest.from_db_text(text) or {
+			return error('db: the column ${column} holds `${text}`, which a ${typeof(dest).name} can\'t read: ${err.msg()}')
+		}
+	} $else $if F is $option {
+		if v is Null {
+			dest = none
+		} else {
+			dest = scan_text_option(dest, v, column)!
+		}
 	} $else {
 		return error('db: the column ${column} can\'t be read into a ${typeof(dest).name} field; mark the field @[laravel.db.Skip] if it isn\'t a column')
 	}
+}
+
+// scan_text_option reads a column into the type an optional field holds,
+// for an optional type with text methods.
+fn scan_text_option[B](_ ?B, v Value, column string) !B {
+	mut holder := []B{len: 1}
+	scan(mut holder[0], v, column)!
+	return holder[0]
 }
 
 // Source says where rows came from, which decides how strictly they are
@@ -464,7 +500,8 @@ pub fn check_fields[T](columns []string, source Source) ! {
 	if !source.every_column {
 		return
 	}
-	$if T is $struct {
+	$if T is TextScanner {
+	} $else $if T is $struct {
 		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
 			row := Row{
 				columns: columns
@@ -519,6 +556,15 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check 
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
 				}
+			} $else $if field.typ is TextScanner {
+				name := prefix + column
+				if v := row.get(name) {
+					if !only_check {
+						scan(mut m.$(field.name), v, name)!
+					}
+				} else if strict {
+					missing << '${name} for ${owner}.${field.name}'
+				}
 			} $else $if field.typ is $struct {
 				if embed {
 					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
@@ -550,7 +596,8 @@ fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, only_check
 // read builds a T from a row: a struct by column names, or a plain value
 // (a string, a number, an optional...) from the row's first column.
 pub fn read[T](row Row, source Source) !T {
-	$if T is $struct {
+	$if T is TextScanner {
+	} $else $if T is $struct {
 		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
 			return fill[T](row, source)!
 		}
@@ -595,6 +642,10 @@ fn merge_fields[T](mut m T, row Row, prefix string, owner string) ! {
 				}
 			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
 				|| field.typ is civil.Date {
+				if v := row.get(prefix + column) {
+					scan(mut m.$(field.name), v, prefix + column)!
+				}
+			} $else $if field.typ is TextScanner {
 				if v := row.get(prefix + column) {
 					scan(mut m.$(field.name), v, prefix + column)!
 				}
@@ -662,6 +713,12 @@ fn collect_columns[T](m T, prefix string, path string, mut out []ColumnInfo) {
 				}
 			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
 				|| field.typ is civil.Date {
+				out << ColumnInfo{
+					name:     prefix + column
+					field:    path + field.name
+					fallback: fallback
+				}
+			} $else $if field.typ is TextValue {
 				out << ColumnInfo{
 					name:     prefix + column
 					field:    path + field.name
@@ -748,6 +805,8 @@ fn collect_values[T](m T, prefix string, mut out Values) {
 			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
 				|| field.typ is civil.Date {
 				out[prefix + column] = Value(m.$(field.name))
+			} $else $if field.typ is TextValue {
+				out[prefix + column] = field_value(m.$(field.name))
 			} $else $if field.typ is $struct {
 				if meta.has(field.attrs, 'Embed') {
 					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
@@ -798,6 +857,8 @@ fn field_value[F](v F) Value {
 		return v
 	} $else $if F is []f32 {
 		return vector(v)
+	} $else $if F is TextValue {
+		return Value(v.db_text())
 	} $else {
 		return Value(Null{})
 	}

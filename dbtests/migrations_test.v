@@ -388,3 +388,42 @@ fn test_create_database_creates_a_missing_database() {
 		assert false, '${variable}: a missing database answered'
 	}
 }
+
+fn test_sqlite_skips_a_migration_that_ran_while_it_waited_for_the_write_lock() {
+	url := 'sqlite:' + os.join_path(work_dir(), 'migrate_waited.sqlite')
+	migrations := [db.Migration{
+		name: '2026_11_10_120000_create_users_table'
+		run:  create_table('users')
+	}]
+	// The first process finds the migration pending, then waits while the
+	// second one runs it.
+	waiting := chan bool{cap: 1}
+	ran_elsewhere := chan bool{cap: 1}
+	result := chan string{cap: 1}
+	spawn fn [url, migrations, waiting, ran_elsewhere, result] () {
+		ctx := migration_connect(db.Connection{ url: url }) or {
+			result <- err.msg()
+			return
+		}
+		db.Migrator{
+			migrations: migrations
+			starting:   fn [waiting, ran_elsewhere] (_ string) {
+				waiting <- true
+				_ := <-ran_elsewhere
+			}
+		}.migrate(ctx) or {
+			result <- err.msg()
+			return
+		}
+		result <- ''
+	}()
+	_ := <-waiting
+	second := migration_connect(db.Connection{ url: url })!
+	ran := db.Migrator{
+		migrations: migrations
+	}.migrate(second)!
+	assert ran == 1, 'the second process ran ${ran}, want 1'
+	ran_elsewhere <- true
+	problem := <-result
+	assert problem == '', 'the first process failed with ${problem}, want it to skip the migration'
+}

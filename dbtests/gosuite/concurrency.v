@@ -13,6 +13,7 @@ fn concurrency_cases() []Case {
 		Case{'a stream reads NULL columns', stream_reads_nulls},
 		Case{'select_sets reads each result set', sets_of_a_procedure},
 		Case{'prepared statements take turns in a transaction', prepared_turns},
+		Case{'raw queries and streams take turns in a transaction', raw_turns},
 	]
 }
 
@@ -261,5 +262,57 @@ fn prepared_turns(ctx context.Context) ! {
 		}
 		votes := db.table('dbtest_posts').sum[i64](tx, 'votes')!
 		check(votes == 611 + 80, 'the posts have ${votes} votes, want each of the 80 prepared updates')!
+	})!
+}
+
+// raw_turns is the Go test of database/sql's methods taking turns in a
+// transaction, with the raw queries and streams that stand for them here:
+// each one's rows are read before another's query runs.
+fn raw_turns(ctx context.Context) ! {
+	db.transaction(ctx, fn (tx context.Context) ! {
+		errs := chan string{cap: 8}
+		mut threads := []thread{}
+		for _ in 0 .. 8 {
+			threads << spawn fn [tx, errs] () {
+				work := db.concurrent(tx)
+				for _ in 0 .. 10 {
+					count := db.select_one[int](work, 'select count(*) from dbtest_posts') or {
+						errs <- err.msg()
+						return
+					}
+					if count != 3 {
+						errs <- 'select_one counted ${count} posts'
+						return
+					}
+					mut rows := db.stream(work, 'select title from dbtest_posts order by id') or {
+						errs <- err.msg()
+						return
+					}
+					mut read := []string{}
+					for {
+						more := rows.next() or {
+							errs <- err.msg()
+							rows.close()
+							return
+						}
+						if !more {
+							break
+						}
+						read << rows.row().values[0].string_or('')
+					}
+					rows.close()
+					if read.len != 3 {
+						errs <- 'the stream read ${read}'
+						return
+					}
+				}
+			}()
+		}
+		threads.wait()
+		errs.close()
+		for {
+			problem := <-errs or { break }
+			return error(problem)
+		}
 	})!
 }
