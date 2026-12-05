@@ -94,6 +94,11 @@ pub:
 	//
 	//	listeners: [event.listen(send_receipt), event.listen_at_dispatch(reserve_stock)]
 	listeners []event.Listener
+	// users registers the auth.Users of each user type that differs from
+	// auth.ModelUsers, such as one that leaves out suspended accounts:
+	//
+	//	users: [laravel.users[models.User](models.ActiveUsers{})]
+	users []UserProvider
 	// logger receives request logs, reported errors and what the
 	// application and its database connections log. Without one, the
 	// application builds a logger from the channels LOG_CHANNEL lists.
@@ -208,6 +213,8 @@ pub fn new(opts Options) !&Application {
 		root:   root
 	}
 	app.container = container.new(&app.config, env)
+	users_by, users_problems := users_by_type(opts.users)
+	app.users = users_by
 	mut registrar := &Registrar{
 		services: app.container.registrar()
 	}
@@ -308,6 +315,7 @@ pub fn new(opts Options) !&Application {
 	problems << table.compile()
 	problems << database_problems
 	problems << provider_problems
+	problems << users_problems
 	problems << db.check_migrations(migrations)
 	problems << check_seeders(seeders)
 	mut command_names := map[string]bool{}

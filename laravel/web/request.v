@@ -68,6 +68,9 @@ pub mut:
 	raw_path string // the path as the client sent it, such as /caf%C3%A9
 	raw_query string // the query string as the client sent it, without the ?
 	scheme   string = 'http'
+	// context_changes change the request's context once the kernel has
+	// made it, as a test client's acting_as does.
+	context_changes []fn (context.Context) context.Context
 	query    urllib.Values
 	header   http.Header
 	body     string
@@ -281,6 +284,13 @@ pub fn (r &Request) header_value(name string) string {
 
 pub fn (r &Request) query_value(name string) string {
 	return r.query.get(name) or { '' }
+}
+
+// has_query reports whether the query string names the key, even with no
+// value: /posts?draft has draft.
+pub fn (r &Request) has_query(name string) bool {
+	r.query.get(name) or { return false }
+	return true
 }
 
 fn media_type(value string) string {

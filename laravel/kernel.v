@@ -24,6 +24,9 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	if is_reasonable_id(cloud_id) {
 		r.ctx = log.with_cloud_request_id(r.ctx, cloud_id)
 	}
+	for change in r.context_changes {
+		r.ctx = change(r.ctx)
+	}
 	r.set_limits(web.Limits{
 		...web.default_limits
 		fields: a.app.config.server.max_input_vars
