@@ -708,9 +708,21 @@ fn write_canonical_key(mut b strings.Builder, start Ref, mut seen map[voidptr]bo
 		}
 		.structure {
 			b.write_string('O:{')
-			for field in s.fields {
+			for field in s.every_field() {
 				write_tagged(mut b, `K`, '${field.position}:${field.name}')
 				b.write_u8(`=`)
+				if field.hidden && field.shape.kind in [.timestamp, .civil_date, .decimal] {
+					// Go can't read an unexported time, date or decimal:
+					// only a zero one has a key.
+					if !is_zero_ref(Ref{
+						ptr:   at(ref.ptr, field.offset)
+						shape: field.shape
+					}) {
+						return false
+					}
+					b.write_string('zero;')
+					continue
+				}
 				if !write_canonical_key(mut b, Ref{
 					ptr:   at(ref.ptr, field.offset)
 					shape: field.shape
