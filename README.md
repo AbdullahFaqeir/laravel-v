@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth and authorization are done |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite and the template engine (a port of MiniJinja) are done |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -738,6 +738,39 @@ u := auth.user[User](r) or { return web.text('guest') }
 The Go port's auth tests are ported, except those of password resets,
 email verification links and rate limits, which wait for mail, the cache
 and the rate package.
+
+## Phase 4: templates
+
+`laravel/jinja` is a port of MiniJinja 2.24, the Jinja engine the Rust
+port renders its views with: the lexer, parser, compiler, VM, every
+built-in filter, test and function, template inheritance, includes,
+imports, macros, `call` blocks, recursive loops, auto escaping (HTML and
+JSON by file name), the three undefined behaviors and the printf-style
+`format` filter.
+
+```v
+mut env := jinja.new_environment()
+env.add_template('hello.html', 'Hello {{ name }}!')!
+tmpl := env.get_template('hello.html')!
+html := tmpl.render(jinja.from_json('{"name": "<World>"}')!)! // Hello &lt;World&gt;!
+```
+
+Filters, tests and functions are V functions of the state and their
+arguments; `jinja.string_arg` and friends read arguments as MiniJinja's
+typed parameters do, failing on undefined in strict mode.
+
+It is checked against MiniJinja's own tests: all 22 lexer snapshots and
+all 158 template snapshots that don't use custom syntax render byte for
+byte the same, errors and `debug()` output included; the six block
+fragment snapshots; all 191 checks of the format filter; and 82 of the
+inline tests of its environment, template, undefined, macro, filter,
+test, state, loader and value suites. Left out: custom delimiters, the
+`unicode` identifiers and fuel features (the Rust port doesn't enable
+them), serde deserialization, and the parser and compiler snapshots,
+which print Rust's internal structures. Instructions run through a
+handler table so that a macro calling itself uses little stack; the
+default recursion limit (500) stops runaway recursion with an error
+long before the stack ends, under tcc as well as gcc.
 
 ## Differences from the Go port
 
