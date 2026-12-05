@@ -21,6 +21,10 @@ pub mut:
 	// comma-separated APP_PREVIOUS_KEYS. They decrypt existing payloads
 	// while the key rotates, but never encrypt new ones.
 	previous_keys []string
+	// signed_url_ignore lists the query parameters that verifying a signed
+	// URL ignores, such as utm_source, read from the comma-separated
+	// APP_SIGNED_URL_IGNORE.
+	signed_url_ignore []string
 	// cipher is the encryption algorithm, read from APP_CIPHER.
 	cipher crypt.Cipher
 }
@@ -112,6 +116,39 @@ pub mut:
 	session  Session
 	cache    Cache
 	inertia  Inertia
+	mail     Mail
+}
+
+// Mail holds the email settings: the default mailer, the default sender,
+// and the settings of the built-in mailers.
+pub struct Mail {
+pub mut:
+	// mailer names the default mailer, from MAIL_MAILER: log, resend,
+	// failover, or a mailer that a package or the application registers.
+	// log by default.
+	mailer string = 'log'
+	// from_address is the sender's address of an email that doesn't name
+	// one, from MAIL_FROM_ADDRESS.
+	from_address string = 'hello@example.com'
+	// from_name is the sender's name of an email that doesn't name one,
+	// from MAIL_FROM_NAME. It defaults to APP_NAME.
+	from_name string = 'Laravel'
+	// logo_url is the image the mail layout's header shows, from
+	// MAIL_LOGO_URL. Without it, the header shows APP_NAME.
+	logo_url string
+	// failover lists the mailers the failover mailer tries in order. When
+	// it's empty and the resend and ses mailers both exist, the failover
+	// mailer tries resend, then ses.
+	failover []string
+	// resend holds the resend mailer's settings.
+	resend Resend
+}
+
+// Resend holds the settings for sending email through Resend.
+pub struct Resend {
+pub mut:
+	// key is the Resend API key, from RESEND_API_KEY.
+	key string
 }
 
 // Cache holds the cache's settings.
@@ -209,6 +246,7 @@ pub fn from_env(mut env Env) Config {
 			url:           env.string('APP_URL', 'http://localhost').trim_right('/')
 			key:           env.string('APP_KEY', '')
 			previous_keys: env.list('APP_PREVIOUS_KEYS')
+			signed_url_ignore: env.list('APP_SIGNED_URL_IGNORE')
 			cipher:        env.value('APP_CIPHER', crypt.Cipher.aes_256_cbc, parse_cipher)
 		}
 		server: Server{
@@ -240,6 +278,15 @@ pub fn from_env(mut env Env) Config {
 			lock_connection: env.string('DB_CACHE_LOCK_CONNECTION', '')
 			lock_table:      env.string('DB_CACHE_LOCK_TABLE', 'cache_locks')
 			failover_stores: failover_stores(mut env)
+		}
+		mail:     Mail{
+			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
+			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')
+			from_name:    env.string('MAIL_FROM_NAME', name)
+			logo_url:     env.string('MAIL_LOGO_URL', '')
+			resend:       Resend{
+				key: env.string('RESEND_API_KEY', '')
+			}
 		}
 		inertia:  Inertia{
 			ssr:     env.bool('INERTIA_SSR', false)

@@ -69,11 +69,15 @@ mut:
 	configure []fn (mut env jinja.Environment)
 	app_name  string
 	app_url   string
+	mail_logo string
 	// env is the template environment outside debug mode, built once and
 	// kept with the templates it compiled. In debug mode each render
 	// builds its own, so an edited template shows on the next request.
 	env  &jinja.Environment = unsafe { nil }
 	once &sync.Once         = sync.new_once()
+	// text_env renders emails' text views, which escape nothing.
+	text_env  &jinja.Environment = unsafe { nil }
+	text_once &sync.Once         = sync.new_once()
 }
 
 // new builds an application's views from its configuration.
@@ -89,6 +93,7 @@ pub fn new(c Config, cfg &config.Config) &Views {
 		configure: c.configure.clone()
 		app_name:  cfg.app.name
 		app_url:   cfg.app.url
+		mail_logo: cfg.mail.logo_url
 	}
 }
 
@@ -99,23 +104,36 @@ pub fn (v &Views) has(name string) bool {
 	return true
 }
 
-// environment returns the template environment to render with.
-fn (v &Views) environment() &jinja.Environment {
+// environment returns the template environment to render with: the one
+// that escapes HTML, or for text, the one that escapes nothing.
+fn (v &Views) environment(text bool) &jinja.Environment {
 	if v.debug {
-		return v.build_environment()
+		return v.build_environment(text)
 	}
 	mut views := unsafe { v }
+	if text {
+		views.text_once.do_with_param(fn (mut views Views) {
+			views.text_env = views.build_environment(true)
+		}, views)
+		return v.text_env
+	}
 	views.once.do_with_param(fn (mut views Views) {
-		views.env = views.build_environment()
+		views.env = views.build_environment(false)
 	}, views)
 	return v.env
 }
 
 // render renders a view with the request in the context, when there is
 // one, for the helpers that read it.
-pub fn (v &Views) render(ctx context.Context, call foundation.ViewCall) !string {
+pub fn (v &Views) render(parent context.Context, call foundation.ViewCall) !string {
+	// An email's views never read the request it's sent from.
+	ctx := if call.format == .html {
+		parent
+	} else {
+		context.with_value(parent, mail_key, context.Any(mail_key))
+	}
 	file := v.finder.find(call.name)!
-	mut env := v.environment()
+	mut env := v.environment(call.format == .text)
 	data := call.data
 	if data.kind() !in [.map, .none_, .undefined] {
 		return error('a view\'s data must be a struct or a map, not `${data.display()}`')
@@ -146,6 +164,12 @@ fn (v &Views) layers(ctx context.Context, request ?&web.Request, call foundation
 	internal.insert(jinja.from_str(context_key), jinja.from_object(&ContextObject{
 		ctx: ctx
 	}))
+	if call.format != .html {
+		internal.insert(jinja.from_str(mail_key), jinja.from_bool(true))
+	}
+	if call.format == .mail_text {
+		internal.insert(jinja.from_str('mail_text'), jinja.from_bool(true))
+	}
 	if r := request {
 		if r.has_session() {
 			internal.insert(jinja.from_str(session_key), jinja.from_object(&TemplateSession{
@@ -230,7 +254,7 @@ fn (v &Views) hidden_helpers(te jinja.TemplateError, call foundation.ViewCall) [
 	if te.kind != .invalid_operation || !detail.ends_with('is not callable') {
 		return []
 	}
-	mut env := v.environment()
+	mut env := v.environment(call.format == .text)
 	mut hidden := []string{}
 	for name in env.global_names() {
 		helper := env.globals[name] or { continue }

@@ -72,6 +72,24 @@ pub:
 	// view reads in place of the session's, in a bag (default when empty).
 	errors     ?[]ViewFieldErrors
 	errors_bag string
+	// format says what the view renders: a page's HTML by default, or an
+	// email's.
+	format ViewFormat
+}
+
+// ViewFormat is what a view renders. An email's views render without the
+// request, so they read the application, never a visitor's session.
+pub enum ViewFormat {
+	// html is a page's HTML.
+	html
+	// mail is an email's HTML body.
+	mail
+	// mail_text is the markup an email's text body is made from: the
+	// email's view again, with the global mail_text true, so the mail
+	// components give simpler markup.
+	mail_text
+	// text is an email's own text view, which escapes nothing.
+	text
 }
 
 // ViewFieldErrors are a field's messages, for ViewCall.errors.
