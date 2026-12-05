@@ -9,6 +9,7 @@ import time
 import strconv
 import laravel.cookie
 import laravel.foundation
+import laravel.session
 import laravel.pagination
 import laravel.validation
 
@@ -84,6 +85,7 @@ mut:
 	cookie_list   []cookie.Cookie
 	cookies_read  bool
 	plain_cookies []string
+	sess          &session.Session = unsafe { nil }
 }
 
 // new_request builds a request for a method and a target such as `/a?b=1`.
