@@ -6,6 +6,7 @@ import os
 import laravel
 import laravel.config
 import laravel.console
+import laravel.crypt
 import laravel.foundation
 import laravel.routing
 import laravel.urls
@@ -371,4 +372,63 @@ fn test_public_files_and_root_discovery() {
 	found := laravel.find_root()
 	os.chdir(before)!
 	assert os.real_path(found) == os.real_path(root)
+}
+
+// Ported from the Go port's command_test.go: key:generate sets the key in
+// .env.
+
+fn key_app(dir string, key string) &Client {
+	return new(laravel.Options{
+		root:      dir
+		configure: fn [key] (mut cfg config.Config, mut _ config.Env) {
+			cfg.app.key = key
+		}
+	})
+}
+
+fn test_key_generate_sets_the_key_in_dotenv() {
+	for name, t in {
+		'replacing an empty key':     ['APP_NAME=Laravel\nAPP_KEY=\nAPP_ENV=local\n', '',
+			'APP_NAME=Laravel\nAPP_KEY={key}\nAPP_ENV=local\n']
+		'adding the line':            ['APP_NAME=Laravel', '', 'APP_NAME=Laravel\nAPP_KEY={key}\n']
+		'starting from .env.example': ['', 'APP_KEY=\nMY_APP_KEY=kept\n',
+			'APP_KEY={key}\nMY_APP_KEY=kept\n']
+		'with no file':               ['', '', 'APP_KEY={key}\n']
+	} {
+		dir := os.join_path(os.vtmp_dir(), 'laravel_key_${os.getpid()}_${name.replace(' ', '_')}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		if t[0] != '' {
+			os.write_file(os.join_path(dir, '.env'), t[0])!
+		}
+		if t[1] != '' {
+			os.write_file(os.join_path(dir, '.env.example'), t[1])!
+		}
+		c := key_app(dir, '')
+		result := c.command('key:generate').assert_successful()
+		assert result.stdout == '', name
+		assert result.stderr.contains('Application key set.'), name
+		key := config.from_env(mut config.read_env(dir)).app.key
+		crypt.new(key, .aes_256_cbc)!
+		assert os.read_file(os.join_path(dir, '.env'))! == t[2].replace('{key}', key), name
+	}
+}
+
+fn test_key_generate_keeps_an_existing_key_unless_forced() {
+	dir := os.join_path(os.vtmp_dir(), 'laravel_key_kept_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	env_file := os.join_path(dir, '.env')
+	os.write_file(env_file, 'APP_KEY=base64:old\n')!
+	c := key_app(dir, 'base64:old')
+	c.command('key:generate').assert_failed().assert_error_output_contains('--force')
+	shown := c.command('key:generate --show').assert_successful()
+	assert shown.stdout.starts_with('base64:'), shown.stdout
+	assert os.read_file(env_file)! == 'APP_KEY=base64:old\n'
+	c.command('key:generate --force').assert_successful()
+	assert os.read_file(env_file)! != 'APP_KEY=base64:old\n'
 }

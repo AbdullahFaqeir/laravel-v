@@ -4,8 +4,10 @@
 module foundation
 
 import context
+import sync
 import laravel.config
 import laravel.container
+import laravel.crypt
 
 pub const version = '0.1.0'
 
@@ -25,6 +27,27 @@ pub mut:
 	// such as the database, and the ones providers and the application
 	// register.
 	container &container.Container = unsafe { nil }
+	// cipher is the application's encrypter, made from APP_KEY when it is
+	// first used.
+	cipher       &crypt.Encrypter = unsafe { nil }
+	cipher_error string
+	cipher_once  &sync.Once = sync.new_once()
+}
+
+// encrypter returns the application's encrypter, made from APP_KEY,
+// APP_CIPHER and APP_PREVIOUS_KEYS, or the error that the key gives.
+pub fn (app &App) encrypter() !&crypt.Encrypter {
+	mut a := unsafe { app }
+	a.cipher_once.do_with_param(fn (mut a App) {
+		a.cipher = crypt.new(a.config.app.key, a.config.app.cipher, ...a.config.app.previous_keys) or {
+			a.cipher_error = err.msg()
+			unsafe { nil }
+		}
+	}, a)
+	if a.cipher_error != '' {
+		return error(a.cipher_error)
+	}
+	return a.cipher
 }
 
 pub struct NoServices {}
@@ -35,6 +58,7 @@ const app_key = 'laravel.app'
 // service container.
 pub fn with_app(parent context.Context, app &App) context.Context {
 	mut ctx := context.with_value(config.with_config(parent, &app.config), app_key, context.Any(app))
+	ctx = crypt.with_source(ctx, crypt.Source(app))
 	if app.container != unsafe { nil } {
 		ctx = container.with(ctx, app.container)
 	}

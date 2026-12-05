@@ -6,6 +6,7 @@ import os
 import laravel.config
 import laravel.console
 import laravel.container
+import laravel.crypt
 import laravel.date
 import laravel.db
 import laravel.foundation
@@ -142,6 +143,13 @@ pub fn new(opts Options) !&Application {
 	root := if opts.root != '' { os.real_path(opts.root) } else { find_root() }
 	mut env := if opts.testing { config.read_testing_env(root) } else { config.read_env(root) }
 	env.with(opts.env)
+	if opts.testing && env.lookup('APP_KEY') == none {
+		// A test encrypts with a key of its own when the application sets
+		// none, as the Go port's tests do.
+		env.with({
+			'APP_KEY': crypt.generate_key(.aes_256_cbc)
+		})
+	}
 	mut cfg := config.from_env(mut env)
 	for provider in opts.providers {
 		if provider.config != unsafe { nil } {
