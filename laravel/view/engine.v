@@ -16,6 +16,7 @@ import laravel.web
 // can name.
 const session_key = 'laravel::session'
 const context_key = 'laravel::context'
+const mail_key = 'laravel::mail'
 
 // ContextObject carries the render's context to the helpers.
 struct ContextObject {
@@ -33,10 +34,12 @@ struct TemplateSession {
 // helpers: the functions vite, vite_react_refresh, csp_nonce, url, route,
 // attributes, csrf_token, csrf_field, session, old and error, the filters
 // js, escape (e), date, for_humans and compact_for_humans, and the globals
-// app_name and app_url. Strings escape HTML's special characters without
-// escaping slashes, none prints nothing, and printing or looping over data
-// a view wasn't given is an error.
-fn (v &Views) build_environment() &jinja.Environment {
+// app_name, app_url, mail_logo (MAIL_LOGO_URL, or none) and mail_text
+// (true while an email's view renders the markup of its text body).
+// Strings escape HTML's special characters without escaping slashes, none
+// prints nothing, and printing or looping over data a view wasn't given is
+// an error. With text, nothing escapes, for emails' text views.
+fn (v &Views) build_environment(text bool) &jinja.Environment {
 	mut env := jinja.new_environment()
 	env.debug = v.debug
 	finder := v.finder
@@ -51,13 +54,25 @@ fn (v &Views) build_environment() &jinja.Environment {
 		}
 		return text, true
 	})
-	env.default_auto_escape = fn (_ string) jinja.AutoEscape {
-		return .html
+	env.default_auto_escape = if text {
+		fn (_ string) jinja.AutoEscape {
+			return .none
+		}
+	} else {
+		fn (_ string) jinja.AutoEscape {
+			return .html
+		}
 	}
 	env.formatter = format
 	env.undefined_behavior = .semi_strict
 	env.add_global('app_name', jinja.from_str(v.app_name))
 	env.add_global('app_url', jinja.from_str(v.app_url))
+	env.add_global('mail_logo', if v.mail_logo == '' {
+		jinja.none_value
+	} else {
+		jinja.from_str(v.mail_logo)
+	})
+	env.add_global('mail_text', jinja.from_bool(false))
 
 	env.add_filter('date', date_filter)
 	env.add_filter('for_humans', fn (mut state jinja.State, args []jinja.Value) !jinja.Value {
@@ -165,8 +180,17 @@ fn session_of(state &jinja.State) ?&session.Session {
 	return none
 }
 
+// in_mail reports whether the view renders an email.
+fn in_mail(state &jinja.State) bool {
+	value := state.lookup(mail_key) or { return false }
+	return value.is_true()
+}
+
 fn needed_session(state &jinja.State, helper string) !&session.Session {
 	return session_of(state) or {
+		if in_mail(state) {
+			return jinja.new_error(.invalid_operation, '`${helper}()` needs the request, which an email\'s views never see: leave it out of mail views')
+		}
 		return jinja.new_error(.invalid_operation, '`${helper}()` needs a session: use it in routes of the `web` group, which start one')
 	}
 }

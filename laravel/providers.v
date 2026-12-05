@@ -1,6 +1,7 @@
 module laravel
 
 import laravel.cache
+import laravel.mail
 import laravel.config
 import laravel.console
 import laravel.container
@@ -62,6 +63,7 @@ mut:
 	listeners  []event.Listener
 	views      []fn (mut v view.Config, cfg &config.Config)
 	caches     map[string]cache.Store
+	mailers    map[string]mail.Transport
 }
 
 // config is the application's final configuration, after every provider's
@@ -187,6 +189,12 @@ pub fn (mut r Registrar) views(configure fn (mut v view.Config, cfg &config.Conf
 // for CACHE_STORE, CACHE_FAILOVER_STORES and cache.use to name.
 pub fn (mut r Registrar) cache_store(name string, store cache.Store) {
 	r.caches[name] = store
+}
+
+// mailer registers a mailer by name, such as a Postmark transport, for
+// MAIL_MAILER, config.mail.failover and mail.use to name.
+pub fn (mut r Registrar) mailer(name string, transport mail.Transport) {
+	r.mailers[name] = transport
 }
 
 pub fn (mut r Registrar) listeners(listeners ...event.Listener) {

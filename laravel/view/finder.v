@@ -166,8 +166,7 @@ fn (f &Finder) locations(name string) !([]Source, string) {
 			namespace: namespace
 		}
 	}
-	overrides := Source(os.join_path(f.app_dir(), 'vendor', namespace))
-	return [overrides, f.source(source)], view_name
+	return [f.source(f.overrides(namespace)), f.source(source)], view_name
 }
 
 // source is where a source's views are read from: in debug mode, embedded
@@ -180,6 +179,29 @@ fn (f &Finder) source(s Source) Source {
 		}
 	}
 	return s
+}
+
+// overrides are the application's views that replace a namespace's, in
+// vendor/<namespace>: on disk, or among its embedded views.
+fn (f &Finder) overrides(namespace string) Source {
+	return match f.app {
+		string {
+			Source(os.join_path(f.app, 'vendor', namespace))
+		}
+		Embedded {
+			prefix := 'vendor/${namespace}/'
+			mut files := map[string]string{}
+			for path, text in f.app.files {
+				if path.starts_with(prefix) {
+					files[path[prefix.len..]] = text
+				}
+			}
+			Source(Embedded{
+				dir:   os.join_path(f.app.dir, 'vendor', namespace)
+				files: files
+			})
+		}
+	}
 }
 
 fn (f &Finder) app_dir() string {
