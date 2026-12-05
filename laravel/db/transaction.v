@@ -123,6 +123,11 @@ mut:
 	base   context.Context
 	depth  int
 	ended  bool
+	// level is the transaction's or savepoint's hold on the connection,
+	// and parent_hold the parent's level that a savepoint holds while it
+	// is open.
+	level       &Level = unsafe { nil }
+	parent_hold &Hold  = unsafe { nil }
 }
 
 // Outside marks a context whose queries leave the transaction.
@@ -139,7 +144,14 @@ const transaction_ended = 'db: the transaction has ended; a query that outlives 
 fn tx_from(ctx context.Context, name string) ?&Transaction {
 	v := ctx.value(tx_key(name)) or { return none }
 	if v is &Transaction {
-		return v
+		// Under a test's transaction, work that outlived a savepoint, such
+		// as work held for its commit, runs in the transaction around it.
+		found := v as &Transaction
+		mut tx := unsafe { found }
+		for tx.ended && tx.core.committed && tx.parent != unsafe { nil } {
+			tx = tx.parent
+		}
+		return tx
 	}
 	return none
 }
@@ -154,8 +166,12 @@ fn begin_statement(dialect Dialect) string {
 	}
 }
 
-// statement runs one of the transaction's own statements.
+// statement runs one of the transaction's own statements. A canceled
+// context fails it, as it fails a query.
 fn (mut c Core) statement(ctx context.Context, stmt string) ! {
+	if err := canceled(ctx) {
+		return err
+	}
 	start := time.now()
 	c.mu.lock()
 	c.conn.exec(stmt, []Value{}) or {
@@ -257,6 +273,7 @@ fn begin_on(ctx context.Context, name string, mut pool Pool, mut conn Conn, rest
 		name:  name
 		base:  ctx
 		depth: 1
+		level: new_level()
 	}
 }
 
@@ -269,12 +286,21 @@ fn (mut t Transaction) begin_from(ctx context.Context) !&Transaction {
 	if t.ended {
 		return error(transaction_ended)
 	}
+	// The savepoint holds this level while it's open, so this level's
+	// other work waits rather than run inside the savepoint.
+	mut parent_hold := t.level.take(ctx, .savepoint)!
+	if t.ended {
+		parent_hold.release()
+		return error(transaction_ended)
+	}
 	mut child := &Transaction{
-		core:   t.core
-		parent: t
-		name:   t.name
-		base:   ctx
-		depth:  t.depth + 1
+		core:        t.core
+		parent:      t
+		name:        t.name
+		base:        ctx
+		depth:       t.depth + 1
+		level:       new_level()
+		parent_hold: parent_hold
 	}
 	// The savepoint of a test's transaction is the outermost transaction
 	// of the code under test, so it has no frame to hand its work to.
@@ -288,8 +314,26 @@ fn (mut t Transaction) begin_from(ctx context.Context) !&Transaction {
 		t.core.guard()
 		t.core.mu.unlock()
 	}
-	t.core.statement(ctx, 'savepoint ${child.savepoint()}')!
+	mut hold := child.level.take(ctx, .statement) or {
+		parent_hold.release()
+		return err
+	}
+	t.core.statement(ctx, 'savepoint ${child.savepoint()}') or {
+		hold.release()
+		parent_hold.release()
+		return err
+	}
+	hold.release()
 	return child
+}
+
+// end ends the transaction or savepoint, and lets a savepoint's parent run
+// its other work again.
+fn (mut t Transaction) end() {
+	t.ended = true
+	if t.parent_hold != unsafe { nil } {
+		t.parent_hold.release()
+	}
 }
 
 // as_committed makes the transaction the database that code under test
@@ -317,27 +361,36 @@ pub fn (mut t Transaction) commit() ! {
 	if t.ended {
 		return error(transaction_ended)
 	}
+	mut hold := t.level.take(t.base, .statement)!
+	if t.ended {
+		hold.release()
+		return error(transaction_ended)
+	}
 	if t.depth > 1 {
 		t.core.statement(t.base, 'release savepoint ${t.savepoint()}') or {
 			failed := err
+			hold.release()
 			t.rollback() or {}
 			return failed
 		}
-		t.ended = true
+		hold.release()
+		t.end()
 	} else {
 		if t.core.guarded {
 			t.core.mu.lock()
 			t.core.guard()
 			t.core.mu.unlock()
 		}
-		t.ended = true
+		t.end()
 		t.core.statement(t.base, 'commit') or {
 			failed := err
-			t.core.statement(t.base, 'rollback') or { t.core.broken = true }
+			t.core.statement(uncanceled(t.base), 'rollback') or { t.core.broken = true }
+			hold.release()
 			t.discard_held()
 			t.core.give_back()
 			return failed
 		}
+		hold.release()
 		t.core.give_back()
 	}
 	if t.frame != unsafe { nil } {
@@ -348,19 +401,34 @@ pub fn (mut t Transaction) commit() ! {
 }
 
 // rollback rolls the transaction back, or rolls back to the savepoint.
-// After a commit or a rollback, it does nothing.
+// After a commit or a rollback, it does nothing. A savepoint rolls back
+// even when the context of its work was canceled, so the transaction
+// around it stays usable.
 pub fn (mut t Transaction) rollback() ! {
 	if t.ended {
 		return
 	}
-	t.ended = true
 	t.discard_held()
+	ctx := uncanceled(t.base)
 	if t.depth > 1 {
-		t.core.statement(t.base, 'rollback to savepoint ${t.savepoint()}')!
-		t.core.statement(t.base, 'release savepoint ${t.savepoint()}') or {}
+		// The savepoint waits for work of its own that another thread
+		// still runs.
+		mut hold := t.level.take(ctx, .statement) or {
+			t.end()
+			return err
+		}
+		t.core.statement(ctx, 'rollback to savepoint ${t.savepoint()}') or {
+			hold.release()
+			t.end()
+			return err
+		}
+		t.core.statement(ctx, 'release savepoint ${t.savepoint()}') or {}
+		hold.release()
+		t.end()
 		return
 	}
-	t.core.statement(t.base, 'rollback') or {
+	t.end()
+	t.core.statement(ctx, 'rollback') or {
 		// A connection that couldn't roll back may still be in the
 		// transaction, so the pool mustn't hand it out again.
 		t.core.broken = true
@@ -493,18 +561,13 @@ pub fn outside(ctx context.Context) context.Context {
 	name := connection_name(ctx, d)
 	if tx := tx_from(ctx, name) {
 		if tx.core.committed {
-			// A test's transaction is the database the test sees.
-			mut root := unsafe { tx }
-			for root.parent != unsafe { nil } {
-				root = root.parent
-			}
-			return root.context_for(ctx)
+			// A test's transaction is the database the test sees, so the
+			// work stays where it is: a query on the test's transaction
+			// would run inside the open savepoint anyway, and would wait
+			// for it.
+			return ctx
 		}
 	}
 	return context.with_value(ctx, tx_key(name), context.Any(Outside{}))
 }
 
-// context_for returns a copy of ctx whose queries run in the transaction.
-fn (t &Transaction) context_for(ctx context.Context) context.Context {
-	return context.with_value(ctx, tx_key(t.name), context.Any(t))
-}

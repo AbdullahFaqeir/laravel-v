@@ -14,7 +14,10 @@ mut:
 	conn   Conn
 	pool   &Pool        = unsafe { nil }
 	tx     &Transaction = unsafe { nil }
+	hold   &Hold        = unsafe { nil }
 	broken bool
+	// watching is the number the watcher knows the running statement by.
+	watching u64
 }
 
 // open_session readies the connection that runs a statement: the
@@ -46,25 +49,49 @@ fn open_session(ctx context.Context, stmt string) !Session {
 }
 
 // begin_statement makes the session ready to run one statement. In a
-// transaction, statements take turns on its connection.
-fn (mut s Session) begin_statement() {
-	if s.tx == unsafe { nil } {
-		return
+// transaction, statements take turns on its connection: the statement
+// holds its transaction's level, as kind, until it is done.
+fn (mut s Session) begin_statement(kind HoldKind) ! {
+	if s.tx != unsafe { nil } {
+		s.hold = s.tx.level.take(s.ctx, kind)!
+		if s.tx.ended {
+			s.hold.release()
+			return error(transaction_ended)
+		}
 	}
-	s.tx.core.mu.lock()
-	if s.tx.core.guarded && s.tx.depth == 1 {
-		s.tx.core.guard()
+	if err := canceled(s.ctx) {
+		s.release()
+		return err
 	}
+	if s.tx != unsafe { nil } {
+		s.tx.core.mu.lock()
+		if s.tx.core.guarded && s.tx.depth == 1 {
+			s.tx.core.guard()
+		}
+	}
+	s.watching = watch(s.ctx, s.conn)
 }
 
+// end_statement ends the statement's turn on the connection. A cursor
+// keeps its transaction's level until it is closed.
 fn (mut s Session) end_statement() {
+	unwatch(s.watching)
 	if s.tx != unsafe { nil } {
 		s.tx.core.mu.unlock()
 	}
 }
 
-// failed remembers a connection that broke, so the pool doesn't keep it.
-fn (mut s Session) failed(err IError) {
+// release lets go of the transaction's level.
+fn (mut s Session) release() {
+	if s.hold != unsafe { nil } {
+		s.hold.release()
+	}
+}
+
+// failed remembers a connection that broke, so the pool doesn't keep it,
+// and returns the error to report: the context's cancellation, when it
+// stopped the statement.
+fn (mut s Session) failed(err IError, stmt string) IError {
 	if err is DriverError {
 		if err.failure == .lost_connection {
 			s.broken = true
@@ -73,44 +100,183 @@ fn (mut s Session) failed(err IError) {
 			}
 		}
 	}
+	if stopped := canceled(s.ctx) {
+		// An interrupted statement leaves a MySQL connection closed.
+		if s.dialect in [.mysql, .mariadb] {
+			s.broken = true
+			if s.tx != unsafe { nil } {
+				s.tx.core.broken = true
+			}
+		}
+		return stopped
+	}
+	return wrap(err, stmt)
 }
 
 fn (mut s Session) query(stmt string, args []Value) !RowSet {
-	s.begin_statement()
+	s.begin_statement(.statement)!
 	start := time.now()
 	found := s.conn.query(stmt, args) or {
-		s.failed(err)
 		s.end_statement()
-		return wrap(err, stmt)
+		s.release()
+		return s.failed(err, stmt)
 	}
 	s.end_statement()
+	s.release()
+	s.pool.listen(s.ctx, stmt, start)
+	return found
+}
+
+fn (mut s Session) query_sets(stmt string, args []Value) ![]RowSet {
+	s.begin_statement(.statement)!
+	start := time.now()
+	found := s.conn.query_sets(stmt, args) or {
+		s.end_statement()
+		s.release()
+		return s.failed(err, stmt)
+	}
+	s.end_statement()
+	s.release()
 	s.pool.listen(s.ctx, stmt, start)
 	return found
 }
 
 fn (mut s Session) exec(stmt string, args []Value) !Result {
-	s.begin_statement()
+	s.begin_statement(.statement)!
 	start := time.now()
 	result := s.conn.exec(stmt, args) or {
-		s.failed(err)
 		s.end_statement()
-		return wrap(err, stmt)
+		s.release()
+		return s.failed(err, stmt)
 	}
 	s.end_statement()
+	s.release()
 	s.pool.listen(s.ctx, stmt, start)
 	return result
 }
 
 fn (mut s Session) script(stmt string) ! {
-	s.begin_statement()
+	s.begin_statement(.statement)!
 	start := time.now()
 	s.conn.script(stmt) or {
-		s.failed(err)
 		s.end_statement()
-		return wrap(err, stmt)
+		s.release()
+		return s.failed(err, stmt)
 	}
 	s.end_statement()
+	s.release()
 	s.pool.listen(s.ctx, stmt, start)
+}
+
+// stream runs a query and reads its rows as they come. It holds the
+// session's connection, and a transaction's level as a cursor, until the
+// rows are closed.
+fn (mut s Session) stream(stmt string, args []Value) !&Stream {
+	s.begin_statement(.cursor)!
+	start := time.now()
+	rows := s.conn.stream(stmt, args) or {
+		s.end_statement()
+		s.release()
+		return s.failed(err, stmt)
+	}
+	// Other work of the transaction waits for the level, not for the lock.
+	if s.tx != unsafe { nil } {
+		s.tx.core.mu.unlock()
+	}
+	return &Stream{
+		session: s
+		rows:    rows
+		stmt:    stmt
+		start:   start
+	}
+}
+
+// Stream is a query's rows as the database sends them, with the session
+// they hold.
+@[heap]
+pub struct Stream {
+mut:
+	session Session
+	rows    Rows
+	stmt    string
+	start   time.Time
+	closed  bool
+	failed  bool
+}
+
+// columns returns the names of the columns of the rows.
+pub fn (mut s Stream) columns() []string {
+	return s.rows.columns()
+}
+
+// next reads the next row, which row returns, and reports whether there
+// was one. A canceled context ends the rows with its error.
+pub fn (mut s Stream) next() !bool {
+	if s.closed {
+		return false
+	}
+	if stopped := canceled(s.session.ctx) {
+		s.failed = true
+		s.close()
+		return stopped
+	}
+	found := s.rows.next() or {
+		s.failed = true
+		failure := s.session.failed(err, s.stmt)
+		s.close()
+		return failure
+	}
+	if !found {
+		s.close()
+	}
+	return found
+}
+
+// row returns the row that next read.
+pub fn (s &Stream) row() Row {
+	return s.rows.row()
+}
+
+// close ends the rows and frees their connection. A query whose rows were
+// all read without failing reaches the listeners.
+pub fn (mut s Stream) close() {
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.rows.close()
+	unwatch(s.session.watching)
+	s.session.release()
+	s.session.close()
+	if !s.failed {
+		s.session.pool.listen(s.session.ctx, s.stmt, s.start)
+	}
+}
+
+// stream runs a query and reads its rows one at a time, holding a
+// connection until the last row is read or close is called:
+//
+//	mut rows := db.stream(r, 'select id, email from subscribers order by id')!
+//	defer {
+//		rows.close()
+//	}
+//	for rows.next()! {
+//		send(rows.row())
+//	}
+pub fn stream(ctx context.Context, stmt string, args ...Value) !&Stream {
+	return run_stream(ctx, stmt, args)
+}
+
+fn run_stream(ctx context.Context, stmt string, args []Value) !&Stream {
+	mut s := open_session(ctx, stmt)!
+	final, bound := ready(ctx, s, stmt, args) or {
+		s.close()
+		return err
+	}
+	return s.stream(final, bound) or {
+		s.close()
+		return err
+	}
 }
 
 fn (mut s Session) close() {
