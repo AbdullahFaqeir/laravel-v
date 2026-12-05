@@ -15,7 +15,8 @@ import laravel.model
 //
 // V doesn't find a generic interface's methods through an embedded
 // struct, so a provider implements all four, keeping a ModelUsers field
-// for the ones it doesn't change.
+// for the ones it doesn't change. verify_email also needs
+// mark_email_as_verified (EmailVerifier).
 pub interface Users[U] {
 	find(ctx context.Context, id string) !(U, bool)
 	find_for_login(ctx context.Context, login string) !(U, bool)
@@ -94,6 +95,8 @@ pub fn (m ModelUsers[U]) update_remember_token(ctx context.Context, mut u U, tok
 	set_remember_token(mut u, token)
 }
 
+// mark_email_as_verified sets the user's email_verified_at to now, for
+// verify_email: ModelUsers is an EmailVerifier.
 pub fn (m ModelUsers[U]) mark_email_as_verified(ctx context.Context, mut u U) ! {
 	mut values := db.Values(map[string]db.Value{})
 	values['email_verified_at'] = date.now(ctx)

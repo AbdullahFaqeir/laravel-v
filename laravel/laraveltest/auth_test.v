@@ -2,6 +2,7 @@
 module laraveltest
 
 import context
+import crypto.sha1
 import time
 import laravel
 import laravel.auth
@@ -9,10 +10,15 @@ import laravel.config
 import laravel.db
 import laravel.db.sqlite
 import laravel.hash
+import laravel.mail
+import laravel.mailtest
+import laravel.middleware
 import laravel.model
+import laravel.rate
 import laravel.routing
 import laravel.schema
 import laravel.session
+import laravel.urls
 import laravel.validation
 import laravel.validation.rule
 import laravel.web
@@ -33,6 +39,13 @@ pub mut:
 
 fn (u AuthUser) table_name() string {
 	return 'users'
+}
+
+fn (u AuthUser) mail_address() mail.Address {
+	return mail.Address{
+		name:  u.name
+		email: u.email
+	}
 }
 
 fn create_auth_users(ctx context.Context) ! {
@@ -121,8 +134,27 @@ fn auth_web_routes(mut route routing.Router, _ &config.Config) {
 	})
 	route.post('/login-or-register', fn (mut r web.Request) web.Response {
 		form := r.validate_in[LoginForm]('login') or { return web.fail(err) }
-		auth.attempt(mut r, form.email, form.password, false) or { return web.fail(err) }
+		limit, key := rate.per_minute(1), 'login:' + form.email
+		rate.check(r, key, limit) or {
+			if err is rate.TooManyAttempts {
+				return web.fail(web.InputError{
+					...err.on('email', 'Too many login attempts.')
+					bag: 'login'
+				})
+			}
+			return web.fail(err)
+		}
+		auth.attempt(mut r, form.email, form.password, false) or {
+			rate.hit(r, key, limit) or { return web.fail(err) }
+			return web.fail(err)
+		}
 		return web.redirect('/dashboard')
+	})
+	mut limited := route.middleware(web.Middleware(middleware.Throttle{
+		limit: rate.per_minute(2)
+	}))
+	limited.get('/limited', fn (mut r web.Request) web.Response {
+		return web.text('ok')
 	})
 	route.post('/logout', fn (mut r web.Request) web.Response {
 		auth.logout(mut r) or { return web.fail(err) }
@@ -179,6 +211,58 @@ fn auth_web_routes(mut route routing.Router, _ &config.Config) {
 	members.get('/email/verify', fn (mut r web.Request) web.Response {
 		return web.text('verify your email')
 	}).name('verification.notice')
+	members.get('/email/verify/{id}/{hash}', fn (mut r web.Request) web.Response {
+		auth.verify_email[AuthUser](mut r) or {
+			if err is auth.InvalidVerificationLink {
+				return web.text("This link isn't yours. Ask for a new one.").with_status(403)
+			}
+			return web.fail(err)
+		}
+		return web.redirect('/billing')
+	}).name('verification.verify')
+	members.post('/email/verification-notification', fn (mut r web.Request) web.Response {
+		u := auth.user[AuthUser](r) or { return web.abort(401) }
+		auth.send_verification_link(r, u) or { return web.fail(err) }
+		return web.back()
+	})
+
+	route.post('/forgot-password', fn (mut r web.Request) web.Response {
+		body := r.bind[EmailBody]() or { return web.fail(err) }
+		auth.send_reset_link[AuthUser](mut r, body.email) or { return web.fail(err) }
+		return web.back()
+	})
+	route.post('/forgot-password/flaky', fn (mut r web.Request) web.Response {
+		body := r.bind[EmailBody]() or { return web.fail(err) }
+		auth.send_reset_link_with[AuthUser](mut r, body.email, fn (ctx context.Context, u AuthUser, link string) ! {
+			if u.name == 'Broken' {
+				return error('the mail provider is down')
+			}
+			mail.to(u).send(ctx, auth.ResetPasswordEmail{
+				url: link
+			})!
+		}) or { return web.fail(err) }
+		return web.back()
+	})
+	route.get('/reset-password/{token}', fn (mut r web.Request) web.Response {
+		return web.text('reset')
+	}).name('password.reset')
+	route.post('/reset-password', fn (mut r web.Request) web.Response {
+		body := r.bind[ResetBody]() or { return web.fail(err) }
+		u := auth.reset_password[AuthUser](mut r, body.email, body.token, body.password) or {
+			return web.fail(err)
+		}
+		return web.text('reset ${u.name}')
+	})
+}
+
+struct EmailBody {
+	email string
+}
+
+struct ResetBody {
+	email    string
+	token    string
+	password string
 }
 
 fn auth_options() laravel.Options {
@@ -352,6 +436,29 @@ fn auth_api_routes(mut route routing.Router, _ &config.Config) {
 		if !ok {
 			return web.abort(401)
 		}
+		return web.text(u.name)
+	})
+	g.post('/password/reset-link', fn (mut r web.Request) web.Response {
+		u := auth.user[AuthUser](r) or { return web.abort(401) }
+		auth.send_reset_link[AuthUser](mut r, u.email) or { return web.fail(err) }
+		return web.text('sent')
+	})
+	g.post('/password/reset', fn (mut r web.Request) web.Response {
+		body := r.bind[ResetBody]() or { return web.fail(err) }
+		u := auth.reset_password[AuthUser](mut r, body.email, body.token, body.password) or {
+			return web.fail(err)
+		}
+		return web.text('reset ${u.name}')
+	})
+	g.get('/email/verify/{id}/{hash}', fn (mut r web.Request) web.Response {
+		u := auth.verify_email[AuthUser](mut r) or { return web.fail(err) }
+		return web.text('verified ${u.name}')
+	}).name('api.verification.verify')
+	mut me := route.middleware(web.Middleware(tokens), middleware.Throttle{
+		limit: rate.per_minute(1)
+	})
+	me.get('/limited-me', fn (mut r web.Request) web.Response {
+		u := auth.user[AuthUser](r) or { return web.text('nobody') }
 		return web.text(u.name)
 	})
 	g.post('/reconfirm', fn (mut r web.Request) web.Response {
@@ -642,15 +749,15 @@ fn test_two_users_for_one_user_type_stop_the_application_from_starting() {
 	assert false, 'the application started'
 }
 
-// The Go port's test also limits the attempts with the rate package, which
-// V doesn't have yet.
 fn test_a_login_forms_errors_stay_in_its_bag() {
 	c := new(auth_options(), refresh_database: true)
 	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
-	c.post('/login-or-register', {
+	wrong := {
 		'email':    'taylor@laravel.com'
 		'password': 'wrong'
-	}).assert_invalid_message_in('login', 'email', 'These credentials do not match our records.').assert_valid()
+	}
+	c.post('/login-or-register', wrong).assert_invalid_message_in('login', 'email', 'These credentials do not match our records.').assert_valid()
+	c.post('/login-or-register', wrong).assert_invalid_message_in('login', 'email', 'Too many login attempts.').assert_valid()
 }
 
 fn test_unverified_users_verify_their_email_before_billing() {
@@ -667,4 +774,403 @@ fn test_unverified_users_verify_their_email_before_billing() {
 		'email_verified_at': db.Value(time.now())
 	})!
 	c.get('/billing').assert_ok().assert_see('billing')
+}
+
+// reset_links returns the links of the reset emails the application sent.
+fn reset_links(fake &mailtest.Fake) []string {
+	return fake.sent[auth.ResetPasswordEmail]().map(it.mailable.url)
+}
+
+// verification_links returns the links of the verification emails the
+// application sent.
+fn verification_links(fake &mailtest.Fake) []string {
+	return fake.sent[auth.VerificationEmail]().map(it.mailable.url)
+}
+
+// token_of is a reset link's token, from its path.
+fn token_of(link string) string {
+	return link.all_after('/reset-password/').all_before('?')
+}
+
+// assert_link_email checks that a built-in email went to Taylor, with its
+// button and its link in both bodies.
+fn assert_link_email(email &mail.Email, subject string, button string, link string) {
+	escaped := link.replace('&', '&amp;')
+	assert email.has_to('taylor@laravel.com') && email.subject == subject, 'the email went to ${email.to} with the subject ${email.subject}'
+	for want in [button, 'href="${escaped}"', 'Laravel account', 'This link expires in 60 minutes.'] {
+		assert email.html.contains(want), 'the HTML lacks ${want}:\n${email.html}'
+	}
+	assert email.text.contains(link), 'the text lacks the link ${link}:\n${email.text}'
+}
+
+fn auth_mail_client() (&Client, &mailtest.Fake) {
+	c := new(laravel.Options{
+		...auth_options()
+		routes: laravel.Routes{
+			web: auth_web_routes
+			api: auth_api_routes
+		}
+	}, refresh_database: true)
+	return c, mailtest.new(c.context())
+}
+
+fn test_password_reset_links_work_once() {
+	c, fake := auth_mail_client()
+	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+
+	c.post('/forgot-password', {
+		'email': 'nobody@laravel.com'
+	}).assert_redirect('/')
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	links := reset_links(fake)
+	assert links.len == 1, 'sent ${links.len} links, want one: no user has the first email, and the third request is within a minute'
+	link := links[0]
+	token := token_of(link)
+	assert link.starts_with('http://localhost/reset-password/') && link.ends_with('?email=taylor%40laravel.com') && token != '', 'the link ${link} lacks the token or the email'
+	assert_link_email(fake.sent[auth.ResetPasswordEmail]()[0].email, 'Reset your password', 'Reset password',
+		link)
+
+	c.post('/reset-password', {
+		'email':    'taylor@laravel.com'
+		'token':    'wrong'
+		'password': 'new-secret'
+	}).assert_invalid_message('email', 'This password reset token is invalid.')
+	c.post('/reset-password', {
+		'email':    'abigail@laravel.com'
+		'token':    token
+		'password': 'new-secret'
+	}).assert_invalid('email')
+	c.post('/reset-password', {
+		'email':    'taylor@laravel.com'
+		'token':    token
+		'password': 'new-secret'
+	}).assert_ok().assert_see('reset Taylor')
+	c.post('/reset-password', {
+		'email':    'taylor@laravel.com'
+		'token':    token
+		'password': 'other'
+	}).assert_invalid('email')
+
+	c.post('/login', {
+		'email':    'taylor@laravel.com'
+		'password': 'new-secret'
+	}).assert_redirect('/dashboard')
+}
+
+fn test_a_reset_link_is_sent_again_after_a_minute() {
+	c, fake := auth_mail_client()
+	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	c.freeze()
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	c.travel(59 * time.second)
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	assert reset_links(fake).len == 1
+	c.travel(time.second)
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	links := reset_links(fake)
+	assert links.len == 2, 'sent ${links.len} links, want a second one a minute after the first'
+	// The new link replaces the old one.
+	c.post('/reset-password', {
+		'email':    'taylor@laravel.com'
+		'token':    token_of(links[0])
+		'password': 'new-secret'
+	}).assert_invalid('email')
+	c.post('/reset-password', {
+		'email':    'taylor@laravel.com'
+		'token':    token_of(links[1])
+		'password': 'new-secret'
+	}).assert_ok()
+}
+
+fn test_a_reset_link_stops_working_after_an_hour() {
+	c, fake := auth_mail_client()
+	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	c.freeze()
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	c.travel(time.hour + time.second)
+	c.post('/reset-password', {
+		'email':    'taylor@laravel.com'
+		'token':    token_of(reset_links(fake)[0])
+		'password': 'new-secret'
+	}).assert_invalid_message('email', 'This password reset token is invalid.')
+}
+
+fn test_concurrent_resets_with_one_token_let_one_win() {
+	c, fake := auth_mail_client()
+	u := create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	c.new_browser().post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+	token := token_of(reset_links(fake)[0])
+
+	passwords := ['first-secret', 'second-secret']
+	browsers := [c.new_browser(), c.new_browser()]
+	mut statuses := []int{len: passwords.len}
+	mut threads := []thread int{}
+	for i, password in passwords {
+		browser := browsers[i]
+		threads << spawn fn [browser, token, password] () int {
+			return browser.post('/reset-password', {
+				'email':    'taylor@laravel.com'
+				'token':    token
+				'password': password
+			}).status()
+		}()
+	}
+	for i, t in threads {
+		statuses[i] = t.wait()
+	}
+
+	mut winners := []string{}
+	for i, status in statuses {
+		if status == 200 {
+			winners << passwords[i]
+		}
+	}
+	assert winners.len == 1, '${winners.len} resets succeeded with statuses ${statuses}, want exactly one'
+	stored := model.find[AuthUser](c.context(), u.id)!
+	for password in passwords {
+		assert hash.check(password, stored.password) == (password == winners[0]), "the stored password is ${password}'s, want the winner's, ${winners[0]}"
+	}
+}
+
+fn test_a_reset_link_that_fails_to_send_is_forgotten() {
+	c, fake := auth_mail_client()
+	create_auth_user(c, 'Broken', 'broken@laravel.com', 'secret')
+
+	c.post('/forgot-password/flaky', {
+		'email': 'broken@laravel.com'
+	}).assert_status(500)
+	db.table('users').where('email', '=', 'broken@laravel.com').update(c.context(), {
+		'name': db.Value('Fixed')
+	})!
+	c.post('/forgot-password/flaky', {
+		'email': 'broken@laravel.com'
+	})
+
+	links := reset_links(fake)
+	assert links.len == 1, "sent ${links.len} links, want one: a failed send doesn't start the resend window"
+}
+
+fn test_users_verify_their_email_from_the_link() {
+	c, fake := auth_mail_client()
+	u := create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	c.post('/login', {
+		'email':    'taylor@laravel.com'
+		'password': 'secret'
+	})
+
+	c.get('/billing').assert_redirect('/email/verify')
+	c.get_json('/billing').assert_forbidden().assert_json_path('message', 'Your email address is not verified.')
+	c.post('/email/verification-notification', {})
+	links := verification_links(fake)
+	assert links.len == 1, 'sent ${links.len} verification links, want one'
+	link := links[0]
+	want := 'http://localhost/email/verify/${u.id}/'
+	assert link.starts_with(want), "the link ${link} doesn't start with ${want}"
+	assert_link_email(fake.sent[auth.VerificationEmail]()[0].email, 'Verify your email address',
+		'Verify email address', link)
+	path := link.all_after('http://localhost')
+
+	c.get(path.replace_once('signature=', 'signature=0')).assert_forbidden()
+	other := create_auth_user(c, 'Abigail', 'abigail@laravel.com', 'secret')
+	c.acting_as(other).get(path).assert_forbidden().assert_see("This link isn't yours.")
+	db.table('users').where('id', '=', u.id).update(c.context(), {
+		'email': db.Value('otwell@laravel.com')
+	})!
+	c.get(path).assert_forbidden().assert_see("This link isn't yours.")
+	db.table('users').where('id', '=', u.id).update(c.context(), {
+		'email': db.Value('taylor@laravel.com')
+	})!
+
+	c.get(path).assert_redirect('/billing')
+	c.get('/billing').assert_ok()
+	c.assert_database_missing('users', {
+		'id':                db.Value(u.id)
+		'email_verified_at': db.null
+	})
+	// A verified user is sent no link.
+	c.post('/email/verification-notification', {})
+	assert verification_links(fake).len == 1
+}
+
+fn test_a_verification_link_expires_after_an_hour() {
+	c, fake := auth_mail_client()
+	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	c.post('/login', {
+		'email':    'taylor@laravel.com'
+		'password': 'secret'
+	})
+	c.freeze()
+	c.post('/email/verification-notification', {})
+	c.travel(time.hour + time.second)
+	path := verification_links(fake)[0].all_after('http://localhost')
+	c.get(path).assert_forbidden().assert_see('This link has expired.')
+}
+
+fn test_request_guard_routes_reset_passwords_and_verify_emails() {
+	c, fake := auth_mail_client()
+	u := create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	db.table('users').where('id', '=', u.id).update(c.context(), {
+		'api_token': db.Value('token-1')
+	})!
+	api := c.with_token('token-1')
+
+	api.post_json('/api/password/reset-link', map[string]string{}).assert_ok().assert_see('sent')
+	links := reset_links(fake)
+	assert links.len == 1, 'sent ${links.len} reset links, want one'
+	api.post_json('/api/password/reset', {
+		'email':    'taylor@laravel.com'
+		'token':    token_of(links[0])
+		'password': 'new-secret'
+	}).assert_ok().assert_see('reset Taylor')
+	c.post('/login', {
+		'email':    'taylor@laravel.com'
+		'password': 'new-secret'
+	}).assert_redirect('/dashboard')
+
+	verify := urls.temporary_signed_route(c.context(), 'api.verification.verify', time.hour, {
+		'id':   u.id.str()
+		'hash': sha1.hexhash(u.email)
+	})!
+	api.get_json(verify.all_after('http://localhost')).assert_ok().assert_see('verified Taylor')
+	c.assert_database_missing('users', {
+		'id':                db.Value(u.id)
+		'email_verified_at': db.null
+	})
+}
+
+fn test_users_the_application_leaves_out_are_sent_no_reset_link() {
+	c := new(laravel.Options{
+		...auth_options()
+		routes: laravel.Routes{
+			web: auth_web_routes
+			api: auth_api_routes
+		}
+		users:  [laravel.users[AuthUser](ActiveUsers{})]
+	}, refresh_database: true)
+	fake := mailtest.new(c.context())
+	suspended := create_auth_user(c, 'Suspended', 'suspended@laravel.com', 'secret')
+	db.table('users').where('id', '=', suspended.id).update(c.context(), {
+		'api_token': db.Value('token-2')
+	})!
+	c.with_token('token-2').post_json('/api/password/reset-link', map[string]string{}).assert_ok().assert_see('sent')
+	c.post('/forgot-password', {
+		'email': 'suspended@laravel.com'
+	})
+	assert reset_links(fake).len == 0, "sent a reset link to a user the application's Users leave out"
+}
+
+fn test_throttles_count_each_user_rather_than_their_address() {
+	c, _ := auth_mail_client()
+	taylor := create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	abigail := create_auth_user(c, 'Abigail', 'abigail@laravel.com', 'secret')
+
+	c.acting_as(taylor).get('/limited').assert_ok()
+	c.acting_as(taylor).get('/limited').assert_ok()
+	c.acting_as(taylor).get('/limited').assert_status(429)
+	c.acting_as(abigail).get('/limited').assert_ok()
+	c.get('/limited').assert_ok()
+
+	// The request guard runs first, so the API throttle counts the user.
+	db.table('users').where('id', '=', taylor.id).update(c.context(), {
+		'api_token': db.Value('token-1')
+	})!
+	api := c.with_header('Authorization', 'Bearer token-1')
+	api.get_json('/api/limited-me').assert_ok()
+	api.request('GET', '/api/limited-me',
+		ip:      '203.0.113.9'
+		headers: {
+			'Accept': 'application/json'
+		}
+	).assert_status(429)
+	c.acting_as(abigail).get_json('/api/limited-me').assert_ok()
+}
+
+fn test_auth_pages_need_the_parameters_their_links_fill() {
+	laravel.new(laravel.Options{
+		...auth_options()
+		testing: true
+		routes:  laravel.Routes{
+			web: fn (mut route routing.Router, _ &config.Config) {
+				route.get('/reset-password', page_text).name('password.reset')
+				route.get('/email/verify/{id}', page_text).name('verification.verify')
+			}
+		}
+	}) or {
+		for want in [
+			"the route named password.reset is /reset-password, so password reset links can't fill its {token} parameter: give it a path such as /reset-password/{token}",
+			"the route named verification.verify is /email/verify/{id}, so verification links can't fill its {hash} parameter: give it a path such as /verify-email/{id}/{hash}",
+		] {
+			assert err.msg().contains(want), err.msg()
+		}
+		laravel.new(laravel.Options{
+			...auth_options()
+			testing: true
+			routes:  laravel.Routes{
+				web: fn (mut route routing.Router, _ &config.Config) {
+					route.get('/reset-password/{token?}', page_text).name('password.reset')
+					route.get('/verify/{id}/{hash:email}', page_text).name('verification.verify')
+				}
+			}
+		}) or { assert false, 'the application failed to start with pages that have every parameter: ${err.msg()}' }
+		return
+	}
+	assert false, 'the application started'
+}
+
+fn page_text(mut r web.Request) web.Response {
+	return web.text('page')
+}
+
+fn test_applications_replace_the_built_in_emails_with_their_own_views() {
+	c := new(laravel.Options{
+		...auth_options()
+		views: {
+			'vendor/laravel/auth/reset-password.html': '{% extends "laravel::mail.message" %}{% block content %}<p>Hi! <a href="{{ url }}">Pick a new password</a> within {{ minutes }} minutes.</p>{% endblock %}'
+		}
+	}, refresh_database: true)
+	fake := mailtest.new(c.context())
+	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+
+	c.post('/forgot-password', {
+		'email': 'taylor@laravel.com'
+	})
+
+	sent := fake.sent[auth.ResetPasswordEmail]()
+	assert sent.len == 1, 'sent ${sent.len} reset emails, want one'
+	link := sent[0].mailable.url.replace('&', '&amp;')
+	html := sent[0].email.html
+	assert html.contains('<a href="${link}">Pick a new password</a> within 60 minutes.') && !html.contains('Reset password'), "the reset email doesn't use the application's view:\n${html}"
+	assert sent[0].email.subject == 'Reset your password'
+}
+
+fn test_verifying_needs_users_that_store_the_verification() {
+	c := new(laravel.Options{
+		...auth_options()
+		users: [laravel.users[AuthUser](ActiveUsers{})]
+	}, refresh_database: true)
+	fake := mailtest.new(c.context())
+	create_auth_user(c, 'Taylor', 'taylor@laravel.com', 'secret')
+	c.post('/login', {
+		'email':    'taylor@laravel.com'
+		'password': 'secret'
+	})
+	c.post('/email/verification-notification', {})
+	path := verification_links(fake)[0].all_after('http://localhost')
+	c.get(path).assert_status(500)
+	c.get('/billing').assert_redirect('/email/verify')
 }

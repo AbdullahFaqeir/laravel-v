@@ -1,5 +1,6 @@
 module laravel
 
+import laravel.auth
 import laravel.config
 import laravel.log
 import laravel.mail
@@ -36,6 +37,9 @@ fn app_mailers(cfg &config.Config, logger &log.Logger, root string, packages map
 fn laravel_views() map[string]string {
 	mut files := map[string]string{}
 	for name, text in mail.views {
+		files[name] = text
+	}
+	for name, text in auth.views {
 		files[name] = text
 	}
 	return files
