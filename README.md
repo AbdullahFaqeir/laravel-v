@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests waits for sessions: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation: the rules, messages, labels, nested and wildcard fields, database rules and typed request input are done; upload content detection is next |
+| 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -242,7 +242,7 @@ Not tested: TLS to a database server, PostgreSQL through PgBouncer,
 PostGIS's spatial columns (checked by their SQL only) and vectors on
 MariaDB 11.7.
 
-## Phase 3: models (started)
+## Phase 3: models
 
 A model is a plain struct with an `id` field and a field for each column.
 It needs no base struct:
@@ -438,8 +438,55 @@ text that can't be one, or a key that finds no row, answers 404. On a
 model query it keeps the query's clauses, so a nested route finds only
 its parent's own child. `from_route_by` names the column itself.
 
-Not built yet: model events, factories, encrypted columns, and the
-validation package.
+### Events, encrypted columns and factories
+
+`laravel.event` is the Go port's event package. An event is a plain
+struct, and a listener is a function of that one type:
+
+```v
+event.dispatch(ctx, events.PostPublished{id: post.id})!
+
+pub fn all() []event.Listener {
+	return [event.listen(notify_followers)]
+}
+```
+
+Listeners are registered with `laravel.Options.listeners`. Inside a
+transaction a dispatch waits for the commit, `listen_at_dispatch` runs at
+once, and `event.muted(ctx)` dispatches nothing. Model writes dispatch
+`model.Created`, `model.Updated` (with the changed columns, `before` and
+`after`) and `model.Deleted`. `laravel.eventtest` fakes the dispatcher
+in tests and asserts what was dispatched.
+
+A `crypt.Encrypted[T]` field is a column encrypted with the
+application's key in Laravel's format; it reads as the plain value,
+writes take the plain value, and a column written again moves to the
+current key.
+
+`laravel.factory` is the Go port's factories and faker:
+
+```v
+pub fn user() factory.Factory[models.User] {
+	return factory.new(fn (fake &factory.Faker) models.User {
+		return models.User{
+			name:     fake.name()
+			email:    fake.unique().email()
+			password: fake.password()
+		}
+	})
+}
+
+users := factories.user().state(factories.unverified).create_many(ctx, 3)!
+posts := factory.has(factories.user(), 'posts', 2, factories.post()).create(ctx)!
+```
+
+States, sequences, `for_model`/`for_factory`, `has`, `has_one`,
+`attach`, `recycle`, `after_making` and `after_creating` are there. A
+seed gives the same values as the Go port's faker: `laravel.pcg` is Go's
+`math/rand/v2` generator, and 876 values were compared. Test clients
+share one faker (`client.faker()`), and `db:seed` runs with one.
+`laravel.hash` hashes passwords with bcrypt as the Go port does
+(`BCRYPT_ROUNDS`, 4 rounds in tests).
 
 Where models differ from the Go port's:
 
@@ -479,7 +526,7 @@ Where models differ from the Go port's:
   has two models or more. V's JSON writes a sum type's value with its
   type's name in `_type`, which the Go port doesn't.
 
-## Phase 3: validation (in progress)
+## Phase 3: validation
 
 `laravel.validation` checks input against rules on a struct's fields, as
 the Go port's `validation` package does, and its rules live in
@@ -515,6 +562,14 @@ against them case by case:
 - **`timezone`** takes the names of Go 1.27's embedded tzdata (2026c).
 - **`laravel.numeric`** and **`laravel.date`**: exact decimals and civil
   dates, for `decimal`, `multiple_of` and the date rules.
+- **`laravel.mimetype`** for `image`, `mimes`, `extensions` and an
+  upload's `content_type()` and `extension()`: gabriel-vasile/mimetype
+  1.4.16, the library the Go port uses, with its 203 formats in the same
+  tree. 43,603 inputs (its own tests, every string in them, and their
+  prefixes) give the same type, extension and answer from every detector
+  as Go (`mimetype/testdata`, made by `tools/mimetype/vectors_test.go`),
+  and so did 251,002 inputs from 2,914 files of a Linux system and Go's
+  test data.
 
 Laravel's own fixtures, as the Go port keeps them, pass in all ten files
 (dates, sizes, decimals, membership, shapes, patterns, addresses and
@@ -564,9 +619,9 @@ filters := r.query[IssueFilters]() or { return web.fail(err) }
   scalar, as Go's defined types do.
 
 The Go port's web validation tests are ported in `web/validate_test.v`
-(66 tests), but for big integers, text unmarshalers, embedded interfaces
-and pointers, and panics, which V doesn't have or can't test. Upload
-content types wait for a port of Go's `mimetype` library.
+(67 tests, with its upload sniffing test), but for big integers, text
+unmarshalers, embedded interfaces and pointers, and panics, which V
+doesn't have or can't test.
 
 ## Differences from the Go port
 

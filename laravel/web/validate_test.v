@@ -1,6 +1,7 @@
 module web
 
 import context
+import os
 import time
 import laravel.date as civil
 import laravel.numeric as num
@@ -564,6 +565,110 @@ fn test_bind_keeps_file_only_items_in_mixed_lists() {
 	assert json_path(res, 'errors.replies.0') == norm('"The replies field must be a list."')
 }
 
+struct SignUpReply {
+	body string
+}
+
+fn (r &SignUpReply) rules() validation.Rules {
+	return validation.rules_for(r, rule.field(&r.body, rule.max(5)))
+}
+
+struct SignUpWithUploads {
+	username string
+	tags     []string
+	replies  []SignUpReply
+	photos   []&Upload
+}
+
+fn (f &SignUpWithUploads) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.username, rule.not_one_of('admin')), rule.field(&f.tags,
+		rule.each(rule.not_one_of('admin'))), rule.field(&f.photos, rule.each(rule.image)))
+}
+
+fn test_an_upload_shares_its_path_with_no_other_input() {
+	gif := 'GIF89a\x01\x00\x01\x00\x00\x00\x00;'
+	script := "<?php system(\$_GET['c']);"
+	h := validate_handler[SignUpWithUploads]()
+	// Validation reads only the body, so a query parameter named avatar
+	// can't collide with an avatar upload, while a text field inside the
+	// same multipart body still fails.
+	mut res := upload(avatar_handler(), '/?avatar=evil', [][]string{}, [
+		TestFile{'avatar', 'small.png', 'x'},
+	])
+	assert res.status == 200, res.body
+	assert res.body == 'small.png'
+	res = upload(avatar_handler(), '/', [['avatar', 'evil']], [
+		TestFile{'avatar', 'small.png', 'x'},
+	])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"avatar":["The avatar field must be a file."]}')
+	// Validation sees the uploads where text and uploads meet, so binding
+	// the text would hand the handler a value no rule checked.
+	res = upload(h, '/', [['username', 'admin']], [TestFile{'username', 'a.gif', gif}])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"username":["The username field must be a string."]}')
+	res = upload(h, '/?username=admin', [][]string{}, [TestFile{'username', 'a.gif', gif}])
+	assert_invalid(res, 'username')
+	res = upload(h, '/', [['username', 'admin']], [TestFile{'username[x]', 'a.gif', gif}])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"username":["The username field must be a string."]}')
+	res = upload(h, '/', [['tags[0]', 'admin']], [TestFile{'tags[0][x]', 'a.gif', gif}])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"tags.0":["The tags.0 field must be a string."]}')
+	res = upload(h, '/', [['replies[0][body]', 'far too long']], [
+		TestFile{'replies[0]', 'a.gif', gif},
+	])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"replies":["The replies field must be a list."]}')
+	// Uploads beneath another upload's path would replace it where
+	// validation looks, while photos still binds the script.
+	for field in ['photos', 'photos[]'] {
+		res = upload(h, '/', [][]string{}, [TestFile{field, 'shell.php', script},
+			TestFile{'photos[0]', 'a.gif', gif}, TestFile{'photos[2]', 'b.gif', gif}])
+		assert res.status == 422, field
+		assert json_path(res, 'errors.photos') == norm('["The photos field must be a file."]')
+	}
+	// The photos are read from their bytes: a GIF passes, and a script
+	// named as a GIF doesn't.
+	res = upload(h, '/', [][]string{}, [TestFile{'photos[0]', 'a.gif', gif}])
+	assert res.status == 204, res.body
+	res = upload(h, '/', [][]string{}, [TestFile{'photos[0]', 'a.gif', script}])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"photos.0":["The photos.0 field must be an image."]}')
+}
+
+struct AvatarForm {
+	title  string
+	avatar ?&Upload
+	photos []&Upload
+}
+
+struct KeptPath {
+mut:
+	path string
+}
+
+fn test_uploads_are_sniffed_and_removed_after_the_response() {
+	png := '\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89'
+	mut kept := &KeptPath{}
+	h := fn [mut kept, png] (mut r Request) Response {
+		mut form := AvatarForm{}
+		r.bind_into(mut form) or { return fail(err) }
+		avatar := form.avatar or { return text('no avatar') }
+		kept.path = avatar.path
+		content := os.read_file(avatar.path) or { return fail(err) }
+		return text('${form.title}|${form.photos.len}|${avatar.name()}|${avatar.size()}|${avatar.content_type()}|${avatar.extension()}|${content == png}')
+	}
+	// The client claims a text file with a path for a name. Neither is
+	// believed.
+	res := upload(h, '/', [['title', 'Me']], [TestFile{'avatar', 'C:\\secret\\me.txt', png},
+		TestFile{'photos[]', '1.png', png}, TestFile{'photos[]', '2.png', png}])
+	assert res.status == 200, res.body
+	assert res.body == 'Me|2|me.txt|${png.len}|image/png|png|true'
+	assert kept.path != ''
+	assert !os.exists(kept.path), 'the upload at ${kept.path} outlived its request'
+}
+
 struct ChangeAvatar {
 	avatar ?&Upload
 }
@@ -662,11 +767,12 @@ fn test_time_fields_use_the_same_format_as_the_date_time_rule() {
 struct DottedMapForm {
 	prices map[string]num.Decimal
 	data   map[string]map[string]int
+	docs   map[string]?&Upload
 }
 
 fn (f &DottedMapForm) rules() validation.Rules {
 	return validation.rules_for(f, rule.field(&f.prices, rule.each(rule.decimal(2))), rule.field(&f.data,
-		rule.each(rule.each(rule.min(10)))))
+		rule.each(rule.each(rule.min(10)))), rule.field(&f.docs, rule.each(rule.image)))
 }
 
 fn test_validate_preserves_exact_map_keys_with_dots() {
@@ -685,6 +791,30 @@ fn test_validate_preserves_exact_map_keys_with_dots() {
 	res = post_json(h, '/', '{"data":{"a.b":{"c":"nope"},"a":{"b.c":3}}}')
 	assert res.status == 422
 	assert json_path(res, 'errors') == norm('{"data.a.b.c":["The data.a.b.c field must be at least 10.","The data.a.b.c field must be an integer."]}')
+	// An upload under a dotted map key binds and validates at docs["a.b"],
+	// not docs["a"]["b"].
+	res = upload(h, '/', [][]string{}, [TestFile{'docs[a.b]', 'note.txt', 'plain text'}])
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"docs.a.b":["The docs.a.b field must be an image."]}')
+	png := [u8(0x89), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+		0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+		0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63,
+		0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00,
+		0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82].bytestr()
+	named := fn (mut r Request) Response {
+		form := r.validate[DottedMapForm]() or { return fail(err) }
+		for key, doc in form.docs {
+			if key == 'a.b' {
+				if d := doc {
+					return text(d.name())
+				}
+			}
+		}
+		return text('missing')
+	}
+	res = upload(named, '/', [][]string{}, [TestFile{'docs[a.b]', 'dot.png', png}])
+	assert res.status == 200, res.body
+	assert res.body == 'dot.png'
 }
 
 struct BypassMember {

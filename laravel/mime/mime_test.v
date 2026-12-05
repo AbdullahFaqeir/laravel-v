@@ -89,3 +89,13 @@ fn test_go_vectors() {
 	}
 	assert failures.len == 0, '${failures.len} of ${lines.len} differ'
 }
+
+// media_type is the first result of Go's ParseMediaType, which keeps the
+// type when only a parameter is wrong.
+fn test_media_type_keeps_the_type_when_a_parameter_fails() {
+	assert media_type('Text/HTML; charset=utf-8') == 'text/html'
+	assert media_type('text/html; charset') == 'text/html'
+	assert media_type('text/html; a=1; a=2') == ''
+	assert media_type('text/') == ''
+	assert media_type('') == ''
+}

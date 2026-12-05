@@ -57,14 +57,15 @@ pub fn (u &Upload) size() i64 {
 	return u.bytes
 }
 
-// content_type is the MIME type read from the file's contents.
+// content_type is the MIME type read from the file's contents, such as
+// "image/png", without parameters; the type the client claimed is ignored.
 pub fn (u &Upload) content_type() string {
-	return detect_file(u.path).mime
+	return detect_file(u.path).mime.all_before(';')
 }
 
 // extension is the extension read from the file's contents, without a dot.
 pub fn (u &Upload) extension() string {
-	return detect_file(u.path).extension.trim_left('.')
+	return detect_file(u.path).extension.trim_string_left('.')
 }
 
 // open opens the file for reading.

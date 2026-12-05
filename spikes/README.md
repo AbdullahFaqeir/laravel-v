@@ -128,3 +128,15 @@ by providers or by the application, not discovered.
   (`field.typ`) than `typeof[I]().idx` gives where the interface is
   registered, once the program grows. The container finds an injected
   interface by its name.
+- A struct with a field and a method of the same name (`parent` and
+  `parent()`) passes the checker, but assigning the field
+  (`c.parent = m`) makes C that doesn't compile: V takes the method's
+  closure. Give the field another name.
+- `is` is a keyword, so a method can't be named `is` (`is_type` in
+  `laravel.mimetype`).
+- A const may hold a reference built by a function
+  (`const root = t_root()`), as mimetype's detection tree does.
+- `mut b := given` on an immutable slice parameter, and reslicing a
+  `mut` slice into another variable, are notices about aliasing or an
+  implicit clone; `unsafe { given }` keeps the alias without a copy when
+  only the bounds move.
