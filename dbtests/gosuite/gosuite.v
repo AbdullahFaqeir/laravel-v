@@ -118,6 +118,7 @@ pub fn run(ctx context.Context) ! {
 	cases << json_column_cases()
 	cases << transaction_cases()
 	cases << type_cases()
+	cases << concurrency_cases()
 	for c in cases {
 		reset(ctx)!
 		c.run(ctx) or { return error('${c.name} (${db.dialect_of(ctx)!}): ${err.msg()}') }

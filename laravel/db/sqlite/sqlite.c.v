@@ -347,9 +347,38 @@ pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {
 	return c.run_to_end(prepared)
 }
 
-// query_sets returns the one result set a SQLite statement has.
+// query_sets returns the result set of each statement: one for a
+// statement with values, and one each for statements without values
+// separated by semicolons.
 pub fn (mut c Conn) query_sets(stmt string, args []db.Value) ![]db.RowSet {
-	return [c.query(stmt, args)!]
+	if args.len > 0 {
+		return [c.query(stmt, args)!]
+	}
+	mut sets := []db.RowSet{}
+	mut rest := &char(stmt.str)
+	mut left := stmt.len
+	for left > 0 {
+		mut prepared := &C.sqlite3_stmt(unsafe { nil })
+		mut tail := &char(unsafe { nil })
+		if C.sqlite3_prepare_v2(c.handle, rest, left, &prepared, &tail) != sqlite_ok {
+			return c.failure()
+		}
+		left -= int(u64(tail) - u64(rest))
+		rest = tail
+		if prepared == unsafe { nil } {
+			// Only white space or a comment was left.
+			continue
+		}
+		found := c.read_all(prepared) or {
+			C.sqlite3_finalize(prepared)
+			return err
+		}
+		C.sqlite3_finalize(prepared)
+		if found.columns.len > 0 {
+			sets << found
+		}
+	}
+	return sets
 }
 
 pub fn (mut c Conn) stream(stmt string, args []db.Value) !db.Rows {

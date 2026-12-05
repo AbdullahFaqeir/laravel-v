@@ -128,6 +128,8 @@ mut:
 	// is open.
 	level       &Level = unsafe { nil }
 	parent_hold &Hold  = unsafe { nil }
+	// statements are the statements prepared in it, which end with it.
+	statements []&PreparedStatement
 }
 
 // Outside marks a context whose queries leave the transaction.
@@ -331,6 +333,7 @@ fn (mut t Transaction) begin_from(ctx context.Context) !&Transaction {
 // its other work again.
 fn (mut t Transaction) end() {
 	t.ended = true
+	t.close_statements()
 	if t.parent_hold != unsafe { nil } {
 		t.parent_hold.release()
 	}
