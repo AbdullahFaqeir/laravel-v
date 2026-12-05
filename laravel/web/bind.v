@@ -178,7 +178,11 @@ fn (mut b Binder) decode(ptr voidptr, s &validation.Shape, value_in validation.V
 		}
 		.option {
 			mut fresh := s.elem.alloc()
-			if b.preserve_defaults && is_plain_struct(s.elem) {
+			// An option holding a struct, or a pointer to one, starts from
+			// what it holds, as Go's non-nil *T does; a held pointer is
+			// cloned before it is written through, below.
+			if b.preserve_defaults && (is_plain_struct(s.elem)
+				|| (s.elem.kind == .pointer && is_plain_struct(s.elem.elem))) {
 				current := s.deref(ptr)
 				if current != unsafe { nil } {
 					unsafe { vmemcpy(fresh, current, s.elem.size) }
