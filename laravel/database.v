@@ -36,7 +36,10 @@ fn check_seeders(seeders []Seeder) []string {
 
 // database_settings turns the configuration into the connections to open:
 // the one DATABASE_URL describes, named `default`, and any you added.
-fn database_settings(cfg config.Database, drivers []db.Driver, root string, logger &log.Logger) db.Settings {
+fn database_settings(cfg config.Database, drivers []db.Driver, root string, app_logger &log.Logger) db.Settings {
+	// Statements are logged as the db package's, which LOG_LEVEL can give a
+	// level of its own ("info,db=debug").
+	logger := if app_logger == unsafe { nil } { app_logger } else { app_logger.in_package('laravel/db') }
 	mut connections := map[string]db.Connection{}
 	if cfg.url != '' {
 		connections['default'] = db.Connection{

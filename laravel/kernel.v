@@ -5,6 +5,7 @@ import os
 import time
 import laravel.config
 import laravel.db
+import laravel.log
 import laravel.web
 
 pub const request_id_header = 'X-Request-Id'
@@ -17,8 +18,12 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	started := time.now()
 	// The request remembers the connections it writes to, so its later
 	// reads see those writes while read replicas catch up.
-	r.ctx = db.track_writes(a.base)
 	r.id = request_id(r.header_value(request_id_header))
+	r.ctx = log.with_request_id(db.track_writes(a.base), r.id)
+	cloud_id := r.header_value('Cloud-Request-ID')
+	if is_reasonable_id(cloud_id) {
+		r.ctx = log.with_cloud_request_id(r.ctx, cloud_id)
+	}
 	r.set_limits(web.Limits{
 		...web.default_limits
 		fields: a.app.config.server.max_input_vars
@@ -26,7 +31,12 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	})
 	a.trim_trailing_slashes(mut r)
 
+	// Outside local development, the platform's access logs already record
+	// each request.
+	mut level := if a.app.config.app.env == config.local { log.level_info } else { log.level_debug }
+	started_ctx := r.ctx
 	mut res := if a.health != '' && r.path == a.health && r.method in ['GET', 'HEAD'] {
+		level = log.level_debug
 		web.html(healthy)
 	} else {
 		web.respond(a.handler, mut r)
@@ -34,11 +44,11 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	if res.header.get_custom(request_id_header) or { '' } == '' {
 		res.header.set_custom(request_id_header, r.id) or {}
 	}
-	// Outside local development, the platform's access logs already record
-	// each request.
-	if a.app.config.app.env == config.local {
-		eprintln('${time.now().format_ss()} ${r.method} ${r.path} ${res.status} ${time.since(started)}')
-	}
+	// The line is written with the context the request started with, so
+	// it carries the request's ID but no value a middleware added.
+	elapsed := time.since(started)
+	a.logger.log(started_ctx, level, '${r.method} ${r.path} ${res.status}', log.attr('status',
+		res.status), log.attr('duration_ms', f64(elapsed.microseconds()) / 1000))
 	return res
 }
 
@@ -61,12 +71,18 @@ fn (a &Application) trim_trailing_slashes(mut r web.Request) {
 	}
 }
 
+// is_reasonable_id reports whether an ID from a header is 1 to 128
+// letters, digits and -_.: so that it can't forge a log line.
+fn is_reasonable_id(id string) bool {
+	return id.len >= 1 && id.len <= 128
+		&& id.bytes().all(it.is_letter() || it.is_digit() || it in [`-`, `_`, `.`, `:`])
+}
+
 // request_id keeps the ID a load balancer gave the request, so one ID
 // follows it through every service, and makes a new one otherwise. An ID
 // with spaces or line breaks could forge a log line, so it isn't kept.
 fn request_id(given string) string {
-	if given.len >= 1 && given.len <= 128
-		&& given.bytes().all(it.is_letter() || it.is_digit() || it in [`-`, `_`, `.`, `:`]) {
+	if is_reasonable_id(given) {
 		return given
 	}
 	// crypto.rand reads from the operating system, so worker threads don't
@@ -75,4 +91,4 @@ fn request_id(given string) string {
 	return bytes.hex()
 }
 
-const healthy = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application up</title></head><body><p>Application up</p></body></html>'
+const healthy = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application up</title>\n<style>html{min-height:100%;background:linear-gradient(oklch(84.5% 0.143 164.978),#fff)}</style></head><body></body></html>'

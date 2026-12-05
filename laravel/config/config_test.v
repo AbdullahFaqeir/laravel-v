@@ -1,6 +1,7 @@
 module config
 
 import os
+import laravel.log
 
 fn test_dotenv_parsing() {
 	vars := parse_dotenv('# comment
@@ -118,4 +119,68 @@ fn test_process_environment_overrides_dotenv() {
 		'LV_TEST_B': 'from_file'
 	}
 	os.unsetenv('LV_TEST_B')
+}
+
+// The log parts of the Go port's config tests.
+fn test_log_configuration_defaults() {
+	mut env := new_env(map[string]string{})
+	cfg := from_env(mut env)
+	assert cfg.log.level == log.level_info
+	assert cfg.log.format == 'text'
+	assert cfg.log.channels.len == 1 && cfg.log.channels[0].name == 'stderr'
+	assert cfg.log.channels[0].level == none
+	assert cfg.log.days == 14
+	assert env.problems() == []
+}
+
+fn test_log_configuration_from_the_environment() {
+	mut env := new_env({
+		'LOG_LEVEL':         'warning'
+		'LOG_FORMAT':        'JSON'
+		'LOG_CHANNEL':       'Daily, stdout,'
+		'LOG_DAILY_LEVEL':   'error'
+		'LOG_STDOUT_FORMAT': 'Text'
+		'LOG_STDERR_LEVEL':  'debug'
+		'LOG_DAILY_DAYS':    '30'
+	})
+	cfg := from_env(mut env)
+	assert env.problems() == []
+	assert cfg.log.level == log.level_warn
+	assert cfg.log.format == 'json'
+	assert cfg.log.days == 30
+	assert cfg.log.channels.map(it.name) == ['daily', 'stdout']
+	assert cfg.log.channels[0].level or { 0 } == log.level_error
+	assert cfg.log.channels[0].format == ''
+	assert cfg.log.channels[1].level == none
+	assert cfg.log.channels[1].format == 'text'
+}
+
+// TestLogLevelParsesPackageOverrides.
+fn test_log_level_parses_package_overrides() {
+	mut env := new_env({
+		'LOG_LEVEL': 'warning,sms=debug,app/orders=info'
+	})
+	cfg := from_env(mut env)
+	assert env.problems() == []
+	assert cfg.log.level == log.level_warn
+	assert cfg.log.levels['sms'] or { 99 } == log.level_debug
+	assert cfg.log.levels['app/orders'] or { 99 } == log.level_info
+	mut only := new_env({
+		'LOG_LEVEL': 'sms=debug'
+	})
+	cfg_only := from_env(mut only)
+	assert only.problems() == []
+	assert cfg_only.log.level == log.level_info
+	assert cfg_only.log.levels['sms'] or { 99 } == log.level_debug
+}
+
+fn test_invalid_log_settings_are_reported() {
+	mut env := new_env({
+		'LOG_LEVEL':   'verbose'
+		'LOG_CHANNEL': 'stderr,slack'
+	})
+	from_env(mut env)
+	problems := env.problems()
+	assert 'config: LOG_LEVEL is set to "verbose", which isn\'t a log level: debug, info, warning, or error' in problems
+	assert 'config: LOG_CHANNEL is set to "stderr,slack", which isn\'t a list of the log channels stderr, stdout, daily, and laravel-cloud-socket' in problems
 }

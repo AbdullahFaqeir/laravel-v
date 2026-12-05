@@ -10,6 +10,7 @@ import net.http
 import laravel.console
 import laravel.crypt
 import laravel.db
+import laravel.log
 import laravel.web
 
 // call runs the command named by words[0] (serve when empty) and returns
@@ -22,23 +23,43 @@ pub fn (mut a Application) call(words []string) int {
 }
 
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
-	ctx := db.track_writes(a.context())
+	mut ctx := db.track_writes(a.context())
+	// Every line a command logs records its name, but for a long-running
+	// one, such as serve, whose requests tag their own lines.
+	if name != 'serve' {
+		ctx = log.with_entry(ctx, log.attr('command', name))
+	}
+	started := time.now()
 	for cmd in builtin_commands() {
 		if cmd.name() == name {
-			return a.run_builtin(name, ctx, mut c)
+			code := a.run_builtin(name, ctx, mut c)
+			a.finish_command(ctx, code, started)
+			return code
 		}
 	}
 	for cmd in a.commands {
 		if cmd.name() == name {
 			cmd.run(ctx, mut c) or {
 				c.error(err.msg())
+				// The console prints the error, so the report leaves the
+				// terminal's channels out and reaches the others.
+				web.report(context.with_value(ctx, printed_key, context.Any(true)), err)
+				a.finish_command(ctx, 1, started)
 				return 1
 			}
+			a.finish_command(ctx, 0, started)
 			return 0
 		}
 	}
 	c.error('Command "${name}" is not defined. Run `list` to see the available commands.')
 	return 1
+}
+
+// finish_command logs that a command finished, with its exit code and
+// duration, at the debug level.
+fn (a &Application) finish_command(ctx context.Context, code int, started time.Time) {
+	a.logger.debug(ctx, 'command finished', log.attr('exit_code', code), log.attr('duration_ms',
+		f64(time.since(started).microseconds()) / 1000))
 }
 
 struct Builtin {

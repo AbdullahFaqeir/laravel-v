@@ -63,3 +63,29 @@ fn test_durations_read_as_gos() {
 	assert duration_text(time.hour) == '1h0m0s'
 	assert duration_text(-2500 * time.millisecond) == '-2.5s'
 }
+
+// The Go port's log/log_test.go TestValuesReachEveryLineLoggedWithTheContext
+// and TestValuesReadBack, and loghandler's top-level context attributes.
+fn test_values_reach_every_line_logged_with_the_context() {
+	mut lines := &Lines{}
+	logger := new(new_context_handler(new_text_handler(collect(mut lines))))
+	mut ctx := with(context.background(), attr('tenant', 'acme'), attr('plan', 'pro'))
+	ctx = with(ctx, attr('plan', 'enterprise'))
+	logger.info(ctx, 'checkout')
+	logger.with_group('order').info(ctx, 'paid', attr('total', 42))
+	logger.info(without(ctx, 'plan'), 'refund')
+	assert lines.items[0].contains('msg=checkout tenant=acme plan=enterprise\n'), lines.items[0]
+	assert lines.items[1].contains('msg=paid tenant=acme plan=enterprise order.total=42\n'), lines.items[1]
+	assert lines.items[2].contains('msg=refund tenant=acme\n'), lines.items[2]
+}
+
+fn test_json_lines_group_the_context_and_lead_with_request_ids() {
+	mut lines := &Lines{}
+	logger := new(new_context_handler(new_json_handler(collect(mut lines)),
+		group_context: true))
+	mut ctx := with_request_id(context.background(), 'req-1')
+	ctx = with_entry(ctx, attr('command', 'posts:prune'))
+	ctx = with(ctx, attr('tenant', 'acme'))
+	logger.with(attr('a', 1)).with_group('g').info(ctx, 'hi', attr('b', 2))
+	assert lines.items[0].contains('"msg":"hi","a":1,"request_id":"req-1","command":"posts:prune","context":{"tenant":"acme"},"g":{"b":2}}'), lines.items[0]
+}

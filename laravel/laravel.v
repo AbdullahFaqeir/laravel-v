@@ -93,10 +93,21 @@ pub:
 	//
 	//	listeners: [event.listen(send_receipt), event.listen_at_dispatch(reserve_stock)]
 	listeners []event.Listener
-	// logger receives what the application logs: for now, the statements
-	// of its database connections, at the debug level. Logging from
-	// LOG_CHANNEL, request logs and reported errors are still to come.
+	// logger receives request logs, reported errors and what the
+	// application and its database connections log. Without one, the
+	// application builds a logger from the channels LOG_CHANNEL lists.
 	logger &log.Logger = unsafe { nil }
+	// log_handler wraps the application's handler, to send logs elsewhere
+	// as well:
+	//
+	//	log_handler: fn (next log.Handler, env &config.Env) log.Handler {
+	//		return log.new_multi_handler(next, tracker.handler())
+	//	}
+	//
+	// Go's returns an error too; V can't compile a function type that
+	// returns an interface's result here, so a setting it reads is checked
+	// through env as any other.
+	log_handler fn (next log.Handler, env &config.Env) log.Handler = unsafe { nil }
 }
 
 // services_of reads your application's services from a request or context:
@@ -117,7 +128,10 @@ pub mut:
 	seeders    []Seeder
 	drivers    []db.Driver
 	schema     map[string]string
+	// logger is the application's logger.
+	logger &log.Logger = unsafe { nil }
 mut:
+	logs    &LogOutputs     = unsafe { nil }
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
 	dotenv  map[string]string
@@ -200,7 +214,16 @@ pub fn new(opts Options) !&Application {
 	// The framework's own services come first, so a provider or the
 	// application can replace one.
 	registrar.services.instance[date.Clock](date.new_clock())
-	settings := database_settings(app.config.database, opts.drivers, root, opts.logger)
+	mut logger := opts.logger
+	mut log_outputs := &LogOutputs{}
+	mut log_problems := []string{}
+	if logger == unsafe { nil } {
+		logger, log_outputs, log_problems = new_logger(&app.config, root)
+	}
+	if opts.log_handler != unsafe { nil } {
+		logger = log.new(opts.log_handler(logger.handler(), env))
+	}
+	settings := database_settings(app.config.database, opts.drivers, root, logger)
 	mut database_problems := db.check(settings)
 	if app.config.database.default != '' && settings.default !in settings.connections {
 		database_problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
@@ -271,6 +294,7 @@ pub fn new(opts Options) !&Application {
 	seeders := merge_seeders(registrar.seeders, opts.seeders)
 
 	mut problems := env.problems()
+	problems << log_problems
 	problems << table.compile()
 	problems << database_problems
 	problems << provider_problems
@@ -287,6 +311,7 @@ pub fn new(opts Options) !&Application {
 		command_names[c.name()] = true
 	}
 	if problems.len > 0 {
+		log_outputs.close()
 		return StartupError{
 			problems: problems
 		}
@@ -301,7 +326,7 @@ pub fn new(opts Options) !&Application {
 	mut listeners := registrar.listeners.clone()
 	listeners << opts.listeners
 	app.events = event.new(listeners)
-	mut bg := context.background()
+	mut bg := log.with_logger(context.background(), logger)
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
 
@@ -313,6 +338,7 @@ pub fn new(opts Options) !&Application {
 			mut hooked := Hooked{}
 			run_hook(provider.boot, mut resolver, mut hooked)
 			if failed := hooked.failed {
+				log_outputs.close()
 				return StartupError{
 					problems: ['booting `${provider.name}` failed: ${failed.msg()}']
 				}
@@ -323,6 +349,7 @@ pub fn new(opts Options) !&Application {
 		mut hooked := Hooked{}
 		run_hook(opts.booted, mut resolver, mut hooked)
 		if failed := hooked.failed {
+			log_outputs.close()
 			return StartupError{
 				problems: ['booting the application failed: ${failed.msg()}']
 			}
@@ -343,6 +370,8 @@ pub fn new(opts Options) !&Application {
 			return table.dispatch(mut r)
 		}, m.global)
 		dotenv:     env.dotenv()
+		logger:     logger
+		logs:       log_outputs
 	}
 }
 
@@ -358,8 +387,12 @@ pub fn (mut a Application) use_context(ctx context.Context) {
 	a.base = ctx
 }
 
-// close closes the application's idle database connections.
+// close closes the application's idle database connections and its log
+// files and Laravel Cloud's log socket.
 pub fn (mut a Application) close() {
+	if a.logs != unsafe { nil } {
+		a.logs.close()
+	}
 	mut database := db.from(a.base) or { return }
 	database.close()
 }
@@ -400,6 +433,9 @@ pub fn run(opts Options) {
 		eprintln(err.msg())
 		exit(1)
 	}
+	// The application's logger is the default one, for code that logs
+	// without the application's context.
+	log.set_default(a.logger)
 	a.export_dotenv()
 	code := a.call(os.args[1..])
 	exit(code)

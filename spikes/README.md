@@ -140,3 +140,11 @@ by providers or by the application, not discovered.
   `mut` slice into another variable, are notices about aliasing or an
   implicit clone; `unsafe { given }` keeps the alias without a copy when
   only the bounds move.
+- A struct field of a function type that returns a result of another
+  module's interface (`fn (next log.Handler, env &config.Env) !log.Handler`)
+  can make C that declares the result type before the interface, in a
+  program that doesn't import that module itself. `laravel.Options.log_handler`
+  returns the handler without an error.
+- `$if T is time.Duration` holds for every i64, since Duration is an alias:
+  check the plain integer types first, and take durations through their
+  own function.

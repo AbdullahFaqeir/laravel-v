@@ -1,7 +1,9 @@
 module web
 
+import context
 import net.http
 import laravel.foundation
+import laravel.log
 import laravel.validation
 
 // HttpError is an error with an HTTP status, like Laravel's abort(404).
@@ -86,18 +88,47 @@ pub fn public_message(r &Request, err IError) string {
 	return err.msg()
 }
 
+// is_fault reports whether err is the application's fault, and so is
+// reported: a server error, other than an HttpError without a cause.
+pub fn is_fault(err IError) bool {
+	if status_of(err) < 500 {
+		return false
+	}
+	if err is HttpError {
+		return err.cause != none
+	}
+	return true
+}
+
+// report logs an error that is the application's fault at the error level,
+// as the Go port's Kernel.Report, with the context's request ID and
+// values: web.report(ctx, err).
+pub fn report(ctx context.Context, err IError, attrs ...log.Attr) {
+	if is_fault(err) {
+		write_report(ctx, err, []log.Attr{}, attrs)
+	}
+}
+
+// report_request reports a request's failure with its method and path.
+fn report_request(r &Request, err IError) {
+	write_report(r, err, [log.attr('method', r.method), log.attr('path', r.path)], []log.Attr{})
+}
+
+fn write_report(ctx context.Context, err IError, request_attrs []log.Attr, attrs []log.Attr) {
+	mut all := request_attrs.clone()
+	all << attrs
+	all << log.attr('type', err.type_name())
+	log.from(ctx).error(ctx, err.msg(), ...all)
+}
+
 // render_error answers an error: JSON for a client that expects it, and a
 // page otherwise. Server errors that the handler didn't choose are logged.
 pub fn render_error(r &Request, err IError) Response {
 	status := status_of(err)
 	message := public_message(r, err)
 	debug := debug_of(r)
-	mut fault := status >= 500
-	if err is HttpError {
-		fault = fault && err.cause != none
-	}
-	if fault {
-		eprintln('[${r.id}] ${r.method} ${r.path}: ${err.msg()}')
+	if is_fault(err) {
+		report_request(r, err)
 	}
 	mut res := if r.expects_json() {
 		// Go writes the keys of the body in order.
