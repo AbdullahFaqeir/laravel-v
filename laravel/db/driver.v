@@ -1,5 +1,7 @@
 module db
 
+import time
+
 // Dialect is the SQL a database speaks.
 pub enum Dialect {
 	sqlite
@@ -27,6 +29,8 @@ pub:
 // `?` placeholders on SQLite and MySQL and `$1` on PostgreSQL; the values
 // are already normalized (see normalize).
 pub interface Conn {
+	// opened_at is when the connection opened.
+	opened_at() time.Time
 mut:
 	query(stmt string, args []Value) !RowSet
 	exec(stmt string, args []Value) !Result
