@@ -18,6 +18,8 @@ mut:
 	broken bool
 	// watching is the number the watcher knows the running statement by.
 	watching u64
+	// start is when the running statement began.
+	start time.Time
 }
 
 // open_session readies the connection that runs a statement: the
@@ -70,6 +72,7 @@ fn (mut s Session) begin_statement(kind HoldKind) ! {
 		}
 	}
 	s.watching = watch(s.ctx, s.conn)
+	s.start = time.now()
 }
 
 // end_statement ends the statement's turn on the connection. A cursor
@@ -92,6 +95,7 @@ fn (mut s Session) release() {
 // and returns the error to report: the context's cancellation, when it
 // stopped the statement.
 fn (mut s Session) failed(err IError, stmt string) IError {
+	s.pool.finish(s.ctx, stmt, s.start, err)
 	if err is DriverError {
 		if err.failure == .lost_connection {
 			s.broken = true

@@ -179,6 +179,7 @@ fn (mut c Core) statement(ctx context.Context, stmt string) ! {
 	c.conn.exec(stmt, []Value{}) or {
 		c.note(err)
 		c.mu.unlock()
+		c.pool.finish(ctx, stmt, start, err)
 		return wrap(err, stmt)
 	}
 	c.mu.unlock()

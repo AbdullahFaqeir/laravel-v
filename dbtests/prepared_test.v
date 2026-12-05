@@ -3,7 +3,10 @@ module main
 import context
 import os
 import sync
+import time
 import laravel.db
+import laravel.log
+import laravel.tracing
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
@@ -29,6 +32,7 @@ mut:
 	mu         &sync.Mutex = sync.new_mutex()
 	statements []string
 	durations  []i64
+	logs       []string
 }
 
 fn listening(url string, mut executed Executed) !context.Context {
@@ -40,6 +44,11 @@ fn listening(url string, mut executed Executed) !context.Context {
 			executed.durations << i64(q.duration)
 			executed.mu.unlock()
 		}
+		logger:   log.new(log.text_handler(fn [mut executed] (line string) {
+			executed.mu.lock()
+			executed.logs << line
+			executed.mu.unlock()
+		}, .debug))
 	})
 }
 
@@ -65,6 +74,7 @@ fn test_prepared_statements_in_a_transaction_reach_the_listener() {
 	for d in executed.durations {
 		assert d >= 0 && d < i64(60_000_000_000)
 	}
+	assert executed.logs.any(it.contains('sql="insert into notes (body) values (?)"')), 'the logger logged ${executed.logs}'
 }
 
 fn test_a_canceled_stream_reports_the_cancellation() {
@@ -196,6 +206,13 @@ fn prepared_reach_the_listener(name string, url string) ! {
 	for d in durations {
 		assert d > 0 && d < i64(60_000_000_000)
 	}
+	executed.mu.lock()
+	logs := executed.logs.join('')
+	executed.mu.unlock()
+	for sql in [bodies, update_sql, duplicate.replace('?', placeholder)] {
+		quoted := '"' + sql.replace('"', '\\"') + '"'
+		assert logs.contains('sql=${quoted}'), '${name}: the logger didn\'t log ${sql}:\n${logs}'
+	}
 }
 
 fn test_prepared_statements_reach_the_listener() {
@@ -216,4 +233,76 @@ fn test_prepared_statements_reach_the_listener() {
 		}
 		prepared_reach_the_listener(name, url)!
 	}
+}
+
+// A context with a tracer traces each statement as a client span named
+// for its operation and table, with its SQL's literals replaced, as the
+// Go port's db tracing does.
+
+struct SpanRecord {
+mut:
+	name   string
+	kind   tracing.Kind
+	attrs  map[string]string
+	failed string
+}
+
+@[heap]
+struct RecordingTracer {
+mut:
+	spans []&SpanRecord
+}
+
+@[heap]
+struct RecordingSpan {
+mut:
+	record &SpanRecord
+}
+
+fn (mut s RecordingSpan) set(attr tracing.Attr) {
+	s.record.attrs[attr.key] = attr.value
+}
+
+fn (mut s RecordingSpan) end(failed ?IError) {
+	if problem := failed {
+		s.record.failed = problem.msg()
+	}
+}
+
+fn (mut t RecordingTracer) start(ctx context.Context, name string, kind tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
+	mut record := &SpanRecord{
+		name: name
+		kind: kind
+	}
+	for a in attrs {
+		record.attrs[a.key] = a.value
+	}
+	t.spans << record
+	return ctx, tracing.Span(&RecordingSpan{
+		record: record
+	})
+}
+
+fn test_statements_are_traced_as_client_spans() {
+	mut tracer := &RecordingTracer{}
+	conn := open_conn(db.Connection{
+		url: 'sqlite::memory:'
+	})!
+	ctx := tracing.with_tracer(conn, tracer)
+	db.exec(ctx, 'create table orders (id integer, note text)')!
+	db.exec(ctx, "insert into orders (id, note) values (1, 'secret')")!
+	db.table('orders').where_eq('id', 1).count(ctx)!
+	if _ := db.exec(ctx, 'insert into missing values (1)') {
+		assert false
+	}
+	names := tracer.spans.map(it.name)
+	assert names == ['CREATE orders', 'INSERT orders', 'SELECT orders', 'INSERT missing'], '${names}'
+	insert := tracer.spans[1]
+	assert insert.kind == .client
+	assert insert.attrs['db.system.name'] == 'sqlite'
+	assert insert.attrs['db.operation.name'] == 'INSERT'
+	assert insert.attrs['db.collection.name'] == 'orders'
+	assert insert.attrs['db.query.text'] == 'insert into orders (id, note) values (?, ?)'
+	assert tracer.spans[3].failed.contains('missing')
+	assert tracer.spans[3].attrs['db.response.status_code'] == '1'
 }

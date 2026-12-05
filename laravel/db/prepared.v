@@ -160,6 +160,7 @@ fn (mut p PreparedStatement) run(ctx context.Context, args []Value, query bool) 
 	mut driver := conn.prepare(p.sql) or {
 		unwatch(watching)
 		broken = lost(err)
+		pool.finish(ctx, p.sql, start, err)
 		return stopped_or(ctx, err, p.sql)
 	}
 	defer {
@@ -168,6 +169,7 @@ fn (mut p PreparedStatement) run(ctx context.Context, args []Value, query bool) 
 	outcome := run_driver(mut driver, bound, query) or {
 		unwatch(watching)
 		broken = lost(err) || (canceled(ctx) != none && pool.dialect in [.mysql, .mariadb])
+		pool.finish(ctx, p.sql, start, err)
 		return stopped_or(ctx, err, p.sql)
 	}
 	unwatch(watching)
@@ -204,6 +206,7 @@ fn (mut p PreparedStatement) run_in_transaction(ctx context.Context, args []Valu
 			tx.core.broken = true
 		}
 		tx.core.mu.unlock()
+		tx.core.pool.finish(ctx, p.sql, start, err)
 		return stopped_or(ctx, err, p.sql)
 	}
 	unwatch(watching)
