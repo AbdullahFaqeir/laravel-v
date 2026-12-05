@@ -29,7 +29,7 @@ pub:
 }
 
 // send_reset_link sends the user whose username is email a link to reset
-// their password, as ResetPasswordEmail, through mail.to(user): U is a
+// their password, as ResetPasswordEmail, which it queues through mail.to(user): U is a
 // mail.Recipient. The link goes to the route named password.reset, with
 // the token in its {token} parameter and the email in the query:
 //
@@ -55,7 +55,7 @@ pub fn send_reset_link[U](mut r web.Request, email string) ! {
 		mail.to(mail.Address{
 			name:  address.name
 			email: address.email
-		}).send(r, ResetPasswordEmail{
+		}).queue(r, ResetPasswordEmail{
 			url: link
 		}) or {
 			forget_reset(r, key)
@@ -115,7 +115,7 @@ fn forget_reset(r &web.Request, key string) {
 	cache.forget(r, key) or { web.report(r, err) }
 }
 
-// ResetPasswordEmail is the email that send_reset_link sends, with the
+// ResetPasswordEmail is the email that send_reset_link queues, with the
 // link in url. Its view is laravel::auth.reset-password, which an
 // application replaces with resources/views/vendor/laravel/auth/reset-password.html.
 pub struct ResetPasswordEmail {

@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata, Inertia, the cache, rate limiting, mail, signed URLs, password resets and email verification are done, and the starter's pages are Inertia pages; next are the queue and file storage |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata, Inertia, the cache, rate limiting, mail, signed URLs, password resets, email verification and the queue are done, and the starter's pages are Inertia pages; next are chains and batches, then file storage |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1006,6 +1006,71 @@ and `signed_test.v`). Not yet: queued mail (`mail.queue`), which waits for
 the queue; the SES mailer and MIME messages, which need AWS signing;
 attachments from a storage disk; and showing an email in a browser.
 
+## Phase 4: the queue
+
+`laravel/queue` ports the Go port's queue. A job is a struct with a
+`handle(ctx) !` method, listed in `Options.jobs`:
+
+```v
+struct ProcessPodcast {
+	podcast_id i64
+}
+
+fn (j ProcessPodcast) job_options() queue.Options {
+	return queue.Options{tries: 3, backoff: [10 * time.second, time.minute]}
+}
+
+fn (j ProcessPodcast) handle(ctx context.Context) ! {
+	// ...
+}
+
+// laravel.Options{jobs: [queue.job[ProcessPodcast]()]}
+queue.dispatch(r, ProcessPodcast{podcast_id: 7})!
+queue.on_queue('podcasts').delay(time.minute).dispatch(r, job)!
+```
+
+- `dispatch`, `dispatch_sync`, `bulk`, and `on_connection`, `on_queue`,
+  `delay`, `delay_until`, `on_group` and `deduplication_id`. Inside a
+  database transaction a job is queued once it commits.
+- `QUEUE_CONNECTION` picks `database` (the default with a database),
+  `sync` (runs the job at once and returns its error) or `discard`;
+  `Options.queue_connections` and `Registrar.queue_connection` add
+  drivers. `queue.create_tables` makes the `jobs` and `failed_jobs`
+  tables.
+- A job may have `job_options` (tries, backoff, timeout, retry_for,
+  max_errors), `failed(ctx, err)`, `middleware()` and `job_name()`.
+  Handle can return `queue.release(delay)`, `queue.delete()` or
+  `queue.fail(err)`, and `queue.attempt_of(ctx)` says which attempt runs.
+  A panic fails the attempt, a timeout cancels its context, and a 429 with
+  Retry-After, such as `rate.TooManyAttempts`, releases the job until the
+  limit allows it.
+- `v run . queue:work` (with `--queue`, `--concurrency`, `--sleep`,
+  `--max-jobs`, `--max-time`, `--stop-when-empty`) claims each job once,
+  renews its reservation, logs each retry as a warning and the last
+  failure as an error, keeps failed jobs, and dispatches
+  `queue.JobProcessed` and `queue.JobFailed` as events. `queue:failed`,
+  `queue:retry`, `queue:forget`, `queue:flush`, `queue:clear`,
+  `queue:restart`, `queue:pause` and `queue:continue` manage it.
+- `queuetest.new(ctx)` records dispatched jobs (`pushed[T]`,
+  `assert_pushed`, `assert_pushed_matching`, `assert_pushed_times`,
+  `assert_not_pushed`, `assert_nothing_pushed`), `queuetest.attempt` runs
+  one attempt and says how it ended, and `queuetest.test_driver` checks a
+  driver against the queue's contract.
+
+`mail.queue(ctx, mailable)` and `Mailer.queue` render an email now and
+queue it encrypted with `APP_KEY` for a worker to send (`MAIL_QUEUE_CONNECTION`,
+`MAIL_QUEUE`, `on_connection`, `on_queue`, `delay`); a provider's permanent
+refusal fails it for good, and other errors retry. mailtest records queued
+email (`queued[M]`, `assert_queued`...). The password reset and
+verification emails are queued, as in the Go port.
+
+The Go port's sync, worker, retry, retry_for, rate limit, backoff, flush,
+race, pause, restart, middleware, attempt, fake and queued mail tests are
+ported (`laraveltest/queue_test.v`), and the driver contract and worker
+tests run on all four databases (`dbtests/queue_test.v`). Not yet: chains,
+batches, debounced jobs, models carried by ID, context carried to the
+worker, and the Redis and SQS drivers.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -1025,8 +1090,12 @@ A few things differ, because of what V allows:
   for them, and commands do before they exit.
 - Error pages name a status as the Go port does: "Server Error" for a 500,
   "Unprocessable Content" for a 422.
-- Email is sent at once: there is no queue yet, so `mail.queue` and
-  mailtest's queued assertions wait for one. An email's `mailable_name` is
+- A job is listed with `queue.job[T]()`, which finds its optional methods
+  at compile time, where Go reads them by reflection. A job's name is its
+  type's name with its module, such as `jobs.ProcessPodcast`. Its fields
+  are written by `jsontext` and read back by `json2`.
+- A driver's `reserve` returns the job and true, or `queue.no_job()`.
+- An email's `mailable_name` is
   the type's name without its module, such as `OrderShipped`: V names an
   interface's concrete type that way. A transport names its provider for
   its span with a `provider()` method, as `resend.Transport` does.

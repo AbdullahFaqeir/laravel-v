@@ -237,7 +237,7 @@ fn auth_web_routes(mut route routing.Router, _ &config.Config) {
 			if u.name == 'Broken' {
 				return error('the mail provider is down')
 			}
-			mail.to(u).send(ctx, auth.ResetPasswordEmail{
+			mail.to(u).queue(ctx, auth.ResetPasswordEmail{
 				url: link
 			})!
 		}) or { return web.fail(err) }
@@ -778,13 +778,13 @@ fn test_unverified_users_verify_their_email_before_billing() {
 
 // reset_links returns the links of the reset emails the application sent.
 fn reset_links(fake &mailtest.Fake) []string {
-	return fake.sent[auth.ResetPasswordEmail]().map(it.mailable.url)
+	return fake.queued[auth.ResetPasswordEmail]().map(it.mailable.url)
 }
 
 // verification_links returns the links of the verification emails the
 // application sent.
 fn verification_links(fake &mailtest.Fake) []string {
-	return fake.sent[auth.VerificationEmail]().map(it.mailable.url)
+	return fake.queued[auth.VerificationEmail]().map(it.mailable.url)
 }
 
 // token_of is a reset link's token, from its path.
@@ -832,7 +832,7 @@ fn test_password_reset_links_work_once() {
 	link := links[0]
 	token := token_of(link)
 	assert link.starts_with('http://localhost/reset-password/') && link.ends_with('?email=taylor%40laravel.com') && token != '', 'the link ${link} lacks the token or the email'
-	assert_link_email(fake.sent[auth.ResetPasswordEmail]()[0].email, 'Reset your password', 'Reset password',
+	assert_link_email(fake.queued[auth.ResetPasswordEmail]()[0].email.email, 'Reset your password', 'Reset password',
 		link)
 
 	c.post('/reset-password', {
@@ -981,7 +981,7 @@ fn test_users_verify_their_email_from_the_link() {
 	link := links[0]
 	want := 'http://localhost/email/verify/${u.id}/'
 	assert link.starts_with(want), "the link ${link} doesn't start with ${want}"
-	assert_link_email(fake.sent[auth.VerificationEmail]()[0].email, 'Verify your email address',
+	assert_link_email(fake.queued[auth.VerificationEmail]()[0].email.email, 'Verify your email address',
 		'Verify email address', link)
 	path := link.all_after('http://localhost')
 
@@ -1150,12 +1150,12 @@ fn test_applications_replace_the_built_in_emails_with_their_own_views() {
 		'email': 'taylor@laravel.com'
 	})
 
-	sent := fake.sent[auth.ResetPasswordEmail]()
-	assert sent.len == 1, 'sent ${sent.len} reset emails, want one'
+	sent := fake.queued[auth.ResetPasswordEmail]()
+	assert sent.len == 1, 'queued ${sent.len} reset emails, want one'
 	link := sent[0].mailable.url.replace('&', '&amp;')
-	html := sent[0].email.html
+	html := sent[0].email.email.html
 	assert html.contains('<a href="${link}">Pick a new password</a> within 60 minutes.') && !html.contains('Reset password'), "the reset email doesn't use the application's view:\n${html}"
-	assert sent[0].email.subject == 'Reset your password'
+	assert sent[0].email.email.subject == 'Reset your password'
 }
 
 fn test_verifying_needs_users_that_store_the_verification() {

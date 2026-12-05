@@ -46,7 +46,7 @@ mut:
 }
 
 fn (mut f Failover) send(ctx context.Context, email &Email) ! {
-	mut failures := []string{}
+	mut failures := []MailerFailure{}
 	for mut mailer in f.mailers {
 		mailer.transport.send(ctx, email) or {
 			mut c := ctx
@@ -55,12 +55,36 @@ fn (mut f Failover) send(ctx context.Context, email &Email) ! {
 			}
 			f.logger.warn(ctx, 'the ${mailer.name} mailer failed, so the failover mailer is trying the next one',
 				log.attr('id', email.id), log.err('error', err))
-			failures << 'the ${mailer.name} mailer: ${err.msg()}'
+			failures << MailerFailure{
+				mailer: mailer.name
+				cause:  err
+			}
 			continue
 		}
 		return
 	}
-	return error(failures.join('\n'))
+	return FailoverError{
+		failures: failures
+	}
+}
+
+// MailerFailure is one mailer's failure in the failover mailer.
+pub struct MailerFailure {
+pub:
+	mailer string
+	cause  IError
+}
+
+// FailoverError is the failover mailer's error when every mailer failed:
+// each one's error, in the order it tried them.
+pub struct FailoverError {
+	Error
+pub:
+	failures []MailerFailure
+}
+
+pub fn (e FailoverError) msg() string {
+	return e.failures.map('the ${it.mailer} mailer: ${it.cause.msg()}').join('\n')
 }
 
 // RejectedError reports that an email provider's API refused an email

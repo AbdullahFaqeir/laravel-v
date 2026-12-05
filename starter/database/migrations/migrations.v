@@ -13,4 +13,8 @@ pub const all = [
 		name: '0001_01_01_000001_create_cache_table'
 		run:  create_cache_table
 	},
+	db.Migration{
+		name: '0001_01_01_000002_create_jobs_table'
+		run:  create_jobs_table
+	},
 ]

@@ -43,8 +43,8 @@ pub fn verification_link[U](r &web.Request, u U) !string {
 }
 
 // send_verification_link sends a user who hasn't verified their email the
-// link to, as VerificationEmail, through mail.to(user): U is a
-// mail.Recipient. It does nothing for a user who has.
+// link to, as VerificationEmail, which it queues through mail.to(user): U
+// is a mail.Recipient. It does nothing for a user who has.
 pub fn send_verification_link[U](r &web.Request, u U) ! {
 	if field_email_verified(u) {
 		return
@@ -55,7 +55,7 @@ pub fn send_verification_link[U](r &web.Request, u U) ! {
 		mail.to(mail.Address{
 			name:  address.name
 			email: address.email
-		}).send(r, VerificationEmail{
+		}).queue(r, VerificationEmail{
 			url: link
 		})!
 	} $else {
@@ -73,7 +73,7 @@ pub fn send_verification_link_with[U](r &web.Request, u U, send fn (ctx context.
 	send(r, u, link)!
 }
 
-// VerificationEmail is the email that send_verification_link sends, with
+// VerificationEmail is the email that send_verification_link queues, with
 // the link in url. Its view is laravel::auth.verify-email, which an
 // application replaces with resources/views/vendor/laravel/auth/verify-email.html.
 pub struct VerificationEmail {

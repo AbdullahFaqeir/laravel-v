@@ -16,6 +16,10 @@ pub struct Mailers {
 	from         Address
 	default_name string
 	base_path    string
+	// queue_connection and queue are where queued email goes:
+	// MAIL_QUEUE_CONNECTION and MAIL_QUEUE.
+	queue_connection string
+	queue            string
 	logger       &log.Logger = unsafe { nil }
 mut:
 	transports map[string]Transport
@@ -77,6 +81,8 @@ pub fn new(opts Options) (&Mailers, []string) {
 		}
 		default_name: cfg.mail.mailer
 		base_path:    opts.base_path
+		queue_connection: cfg.mail.queue_connection
+		queue:        cfg.mail.queue
 		logger:       logger
 	}, problems
 }
@@ -145,11 +151,14 @@ pub fn mailers_of(ctx context.Context) ?&Mailers {
 //
 //	mail.to(order.customer).cc(mail.addr('sales@acme.test')).send(ctx, OrderShipped{order})!
 pub struct Mailer {
-	app  &Mailers = unsafe { nil }
-	name string
-	to   []Address
-	cc   []Address
-	bcc  []Address
+	app        &Mailers = unsafe { nil }
+	name       string
+	to         []Address
+	cc         []Address
+	bcc        []Address
+	connection string
+	on_queue   string
+	delay      time.Duration
 }
 
 // to returns a mailer that sends to recipients, through the default

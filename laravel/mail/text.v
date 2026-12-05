@@ -307,7 +307,7 @@ fn (mut w TextWriter) link(n HtmlNode) {
 }
 
 fn (mut w TextWriter) list(n HtmlNode) {
-	mut items := []string{}
+	mut listed := []string{}
 	mut number := 0
 	for item in n.children {
 		if item.name != 'li' {
@@ -317,11 +317,11 @@ fn (mut w TextWriter) list(n HtmlNode) {
 		marker := if n.name == 'ol' { '${number}. ' } else { '- ' }
 		text := indent(text_blocks(item.children).join('\n'), marker, ' '.repeat(marker.len))
 		if trim_space(text) != '' {
-			items << text
+			listed << text
 		}
 	}
-	if items.len > 0 {
-		w.block(items.join('\n'))
+	if listed.len > 0 {
+		w.block(listed.join('\n'))
 	}
 }
 
