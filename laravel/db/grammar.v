@@ -587,7 +587,8 @@ fn (q &Query) into(dialect Dialect) string {
 // insert_sql writes an insert of rows that set the same columns. (The rows
 // are typed as plain maps: V 0.5.2 can't index an array of the Values
 // alias.)
-fn (q &Query) insert_sql(dialect Dialect, verb string, rows []map[string]Value) !(string, []Value) {
+fn (q &Query) insert_sql(dialect Dialect, verb string, given []map[string]Value) !(string, []Value) {
+	rows := resolve_rows(given)
 	q.writable()!
 	mut columns := rows[0].keys()
 	columns.sort()

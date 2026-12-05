@@ -3,6 +3,7 @@ module gosuite
 import context
 import time
 import laravel.db
+import laravel.validation
 
 fn write_cases() []Case {
 	return [
@@ -13,6 +14,7 @@ fn write_cases() []Case {
 		Case{"chunking in the query's order and backwards", chunking},
 		Case{'cursor yields every row of one query', cursor_rows},
 		Case{"count reads no columns it doesn't need", count_reads_no_columns},
+		Case{'Sometimes values are unwrapped and omitted in writes', sometimes_in_writes},
 	]
 }
 
@@ -303,4 +305,39 @@ fn count_reads_no_columns(ctx context.Context) ! {
 	check(count == 2, 'Count of a limited join = ${count}, want 2')!
 	count = posts.group_by('user_id').count(ctx)!
 	check(count == 1, 'Count of a grouped query without a select = ${count}, want 1 group')!
+}
+
+fn sometimes_in_writes(ctx context.Context) ! {
+	posts := db.table('dbtest_posts')
+	changed := posts.where_eq('title', 'Hello').update(ctx, {
+		'title': validation.Sometimes[string]{}.db_value()
+		'votes': validation.Sometimes[int]{}.db_value()
+	})!
+	check(changed == 0, 'an empty update changed ${changed} rows, want 0')!
+	posts.where_eq('title', 'Hello').update(ctx, {
+		'title': validation.Sometimes[string]{
+			value:   'Updated'
+			present: true
+		}.db_value()
+		'votes': validation.Sometimes[int]{
+			value:   999
+			present: false
+		}.db_value()
+	})!
+	votes := posts.where_eq('title', 'Updated').value[int](ctx, 'votes')!
+	check(votes == 12, 'votes = ${votes}, want 12 (an absent Sometimes should not have written)')!
+	posts.insert(ctx, {
+		'user_id': 1
+		'title':   validation.Sometimes[string]{
+			value:   'Inserted'
+			present: true
+		}.db_value()
+		'votes':   validation.Sometimes[int]{
+			value:   7
+			present: true
+		}.db_value()
+		'body':    validation.Sometimes[string]{}.db_value()
+	})!
+	got := posts.where_eq('title', 'Inserted').value[int](ctx, 'votes')!
+	check(got == 7, 'inserted row votes = ${got}, want 7')!
 }

@@ -1,6 +1,7 @@
 module validation
 
 import x.json2
+import laravel.db
 
 // Sometimes wraps a field that a request may leave out entirely, such as
 // a JSON PATCH body that sends only the fields that changed. present
@@ -19,6 +20,18 @@ pub struct Sometimes[T] {
 pub mut:
 	value   T
 	present bool
+}
+
+// db_value is what a database write stores for the field: its value when
+// the request had it, or db.omitted, which leaves the column out, as the
+// Go port's writes unwrap a Sometimes:
+//
+//	db.table('posts').where('id', '=', id).update(r, {'title': form.title.db_value()})!
+pub fn (s Sometimes[T]) db_value() db.Value {
+	if !s.present {
+		return db.omitted
+	}
+	return db.value_of(s.value)
 }
 
 // get returns the value and whether the request had the field.

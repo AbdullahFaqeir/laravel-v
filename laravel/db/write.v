@@ -116,7 +116,7 @@ pub fn (q Query) upsert(ctx context.Context, rows []Values, unique_by []string, 
 	if named := update {
 		columns = named.clone()
 	} else {
-		mut first := rows[0].keys()
+		mut first := resolve_values(rows[0]).keys()
 		first.sort()
 		columns = first.filter(it !in unique_by)
 	}
@@ -134,7 +134,8 @@ pub fn (q Query) upsert(ctx context.Context, rows []Values, unique_by []string, 
 //	db.table('page_views').upsert_set(r, [{'path': path, 'views': 1}], ['path'], {
 //		'views': db.raw('page_views.views + ?', db.excluded('views'))
 //	})!
-pub fn (q Query) upsert_set(ctx context.Context, rows []Values, unique_by []string, set Values) !i64 {
+pub fn (q Query) upsert_set(ctx context.Context, rows []Values, unique_by []string, given Values) !i64 {
+	set := resolve_values(given)
 	mut columns := set.keys()
 	columns.sort()
 	mut sets := []UpsertSet{cap: columns.len}
@@ -215,7 +216,8 @@ fn resolve_excluded(dialect Dialect, expr Expr) !Expr {
 // value may be db.raw: {'votes': db.raw('votes + ?', 1)}. A column may
 // reach into a JSON document, to change one value of it:
 // {'options->theme': 'dark'}.
-pub fn (q Query) update(ctx context.Context, values Values) !i64 {
+pub fn (q Query) update(ctx context.Context, given Values) !i64 {
+	values := resolve_values(given)
 	if values.len == 0 {
 		return 0
 	}
@@ -243,7 +245,8 @@ pub fn (q Query) decrement(ctx context.Context, column string, amount Value) !i6
 // update_or_insert updates the row that has these attributes, or inserts
 // one with the attributes and the values. Two requests at once may both
 // insert; a unique index on the attributes prevents that.
-pub fn (q Query) update_or_insert(ctx context.Context, attributes Values, values Values) ! {
+pub fn (q Query) update_or_insert(ctx context.Context, attributes Values, given Values) ! {
+	values := resolve_values(given)
 	mut matching := q.grouped()
 	mut columns := attributes.keys()
 	columns.sort()
@@ -339,7 +342,8 @@ pub fn (q Query) insert_returning_row(ctx context.Context, values Values) !Row {
 
 // update_returning_rows changes the rows that match and returns them as
 // they are after the update, without mapping them to a type.
-pub fn (q Query) update_returning_rows(ctx context.Context, values Values) ![]Row {
+pub fn (q Query) update_returning_rows(ctx context.Context, given Values) ![]Row {
+	values := resolve_values(given)
 	if values.len == 0 {
 		return error('db: update_returning_rows needs at least one column to update')
 	}
@@ -352,7 +356,8 @@ pub fn (q Query) update_returning_rows(ctx context.Context, values Values) ![]Ro
 // update_returning changes the rows that match and returns them as they
 // are after the update. PostgreSQL and SQLite have a returning clause for
 // updates; MySQL and MariaDB have none.
-pub fn (q Query) update_returning[T](ctx context.Context, values Values) ![]T {
+pub fn (q Query) update_returning[T](ctx context.Context, given Values) ![]T {
+	values := resolve_values(given)
 	if values.len == 0 {
 		return error('db: update_returning needs at least one column to update')
 	}

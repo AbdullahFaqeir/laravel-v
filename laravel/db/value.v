@@ -37,6 +37,53 @@ pub:
 	column string
 }
 
+// Omitted is a value a write leaves out: what validation.Sometimes gives
+// for a field the request didn't send. See omitted.
+pub struct Omitted {}
+
+// omitted leaves its column out of an insert or an update, as the Go
+// port's writes leave out an absent validation.Sometimes.
+pub const omitted = Value(Omitted{})
+
+// resolve_values returns values without the columns a write leaves out.
+fn resolve_values(values Values) Values {
+	mut any_omitted := false
+	for _, value in values {
+		if value is Omitted {
+			any_omitted = true
+			break
+		}
+	}
+	if !any_omitted {
+		return values
+	}
+	mut resolved := Values{}
+	for column, value in values {
+		if value !is Omitted {
+			resolved[column] = value
+		}
+	}
+	return resolved
+}
+
+fn resolve_rows(rows []map[string]Value) []map[string]Value {
+	mut out := []map[string]Value{cap: rows.len}
+	for row in rows {
+		out << map[string]Value(resolve_values(Values(row)))
+	}
+	return out
+}
+
+// value_of turns a value of any type a field may hold into the value a
+// query binds: an option's value, or NULL for none.
+pub fn value_of[T](v T) Value {
+	$if T is $option {
+		return optional_field_value(v)
+	} $else {
+		return field_value(v)
+	}
+}
+
 // Vector is an embedding: a list of numbers that a vector column stores.
 pub struct Vector {
 pub:
@@ -85,6 +132,7 @@ pub type Value = Clock
 	| Json
 	| List
 	| Null
+	| Omitted
 	| Query
 	| Raw
 	| Vector
