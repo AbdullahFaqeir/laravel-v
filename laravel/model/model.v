@@ -237,7 +237,7 @@ pub fn create_many[T](ctx context.Context, mut models []T) ! {
 
 // insert writes a row of values and reads it back into the model.
 fn insert[T](ctx context.Context, mut m T, given db.Values) ! {
-	mut values := given.clone()
+	mut values := db.seal_plain[T](given, name_of[T]())!.clone()
 	if key_column !in values {
 		key, generated := generate_key[T]()!
 		if generated {
@@ -300,9 +300,10 @@ pub fn save[T](ctx context.Context, mut m T) ! {
 // as they are, and a column that already holds its value isn't written:
 //
 //	model.update(r, mut post, {'title': 'A better title'})!
-pub fn update[T](ctx context.Context, mut m T, values db.Values) ! {
+pub fn update[T](ctx context.Context, mut m T, given db.Values) ! {
 	refuse_join_row[T]('update')!
 	require_id(m, 'update')!
+	values := db.resolve_values(given)
 	current := db.values_of(m)
 	mut dirty := db.Values{}
 	for column, value in values {
@@ -364,10 +365,11 @@ fn write_values[T](ctx context.Context, mut m T, values db.Values, named bool) !
 
 // write updates a model's row and reads the row's columns back, or only
 // those named.
-fn write[T](ctx context.Context, mut m T, values db.Values, returned []string) ! {
-	if values.len == 0 {
+fn write[T](ctx context.Context, mut m T, given db.Values, returned []string) ! {
+	if given.len == 0 {
 		return
 	}
+	values := db.seal_plain[T](given, name_of[T]())!
 	table := table_of[T]()
 	mut row := db.table(table).where(key_column, '=', key_of(m))
 	if returned.len > 0 {
@@ -518,7 +520,8 @@ fn clear[T](mut m T, zero T) {
 //
 // Put a unique index on the attributes' columns, so two requests at once
 // can't both create the row: the one that loses returns the other's row.
-pub fn first_or_create[T](ctx context.Context, attributes db.Values, values db.Values) !(T, bool) {
+pub fn first_or_create[T](ctx context.Context, attributes db.Values, given db.Values) !(T, bool) {
+	values := db.resolve_values(given)
 	mut found := query[T]()
 	mut names := attributes.keys()
 	names.sort()
@@ -587,7 +590,8 @@ fn raced[T](found Builder[T], ctx context.Context, failure IError) !(T, bool) {
 // update_or_create updates the first model whose columns hold the
 // attributes with the values, or creates one from both when there is
 // none. It also reports whether it created one.
-pub fn update_or_create[T](ctx context.Context, attributes db.Values, values db.Values) !(T, bool) {
+pub fn update_or_create[T](ctx context.Context, attributes db.Values, given db.Values) !(T, bool) {
+	values := db.resolve_values(given)
 	mut m, created := first_or_create[T](ctx, attributes, values)!
 	if created || values.len == 0 {
 		return m, created

@@ -220,7 +220,8 @@ fn (l Lookup) check(ctx context.Context, f validation.Field, rule string, fail_i
 // query_value returns the field's value as the database takes it: a bound
 // value of a scalar type, or a scalar a Value field holds. Lists, objects,
 // uploads, unsigned numbers past i64 and NaN or infinite floats have none.
-fn query_value(f validation.Field) ?db.Value {
+// The model package's unique and exists use it too.
+pub fn query_value(f validation.Field) ?db.Value {
 	if bound := f.bound() {
 		return scalar_query_value(bound)
 	}

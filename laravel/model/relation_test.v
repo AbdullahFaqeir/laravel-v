@@ -6,6 +6,7 @@ import time
 import x.json2
 import laravel.pagination
 import laravel.db
+import laravel.validation
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
@@ -2005,4 +2006,136 @@ fn test_route_key_of_a_model_with_its_join_row_is_its_models() {
 	}
 	assert route_key(tagging, '')! == db.Value(i64(7))
 	assert route_key(tagging, 'name')! == db.Value('go')
+}
+
+// TestSometimesAndAttachModels from the Go port's model_test.go: a
+// validation.Sometimes that the input left out leaves its column alone in
+// every write, and join-table writes take related models as well as keys.
+
+struct PartialTag {
+pub mut:
+	id   i64
+	name string
+}
+
+fn (t PartialTag) table_name() string {
+	return 'partial_tags'
+}
+
+struct PartialRole {
+	role   string
+	pinned bool
+}
+
+struct PartialPostTag {
+	PartialTag
+	join PartialRole @[laravel.model.Join]
+}
+
+struct PartialPost {
+pub mut:
+	id    i64
+	title string
+	body  ?string
+	votes i64
+
+	tags ?[]PartialPostTag @[laravel.model.BelongsToMany(table: 'partial_post_tag', parent_column: 'post_id', related_column: 'tag_id')]
+}
+
+fn (p PartialPost) table_name() string {
+	return 'partial_posts'
+}
+
+fn test_sometimes_and_attach_models() {
+	database := db.open(
+		drivers:     [sqlite.driver]
+		connections: {
+			'default': db.Connection{
+				url: 'sqlite::memory:'
+			}
+		}
+	)!
+	mut bg := context.background()
+	ctx := db.with_database(bg, database)
+	for statement in [
+		'create table partial_posts (id integer primary key autoincrement, title text not null, body text, votes integer not null default 0)',
+		'create table partial_tags (id integer primary key autoincrement, name text not null)',
+		"create table partial_post_tag (post_id integer not null, tag_id integer not null, role text not null default 'tag', pinned integer not null default 0)",
+	] {
+		db.exec(ctx, statement)!
+	}
+
+	mut post := PartialPost{
+		title: 'First'
+		body:  'Original'
+		votes: 5
+	}
+	create(ctx, mut post)!
+
+	update(ctx, mut post, {
+		'title': validation.Sometimes[string]{
+			value:   'Renamed'
+			present: true
+		}.db_value()
+		'body':  validation.Sometimes[?string]{}.db_value()
+	})!
+	assert post.title == 'Renamed' && post.body or { '' } == 'Original', 'after a partial update: ${post}'
+
+	update(ctx, mut post, {
+		'body': validation.Sometimes[?string]{
+			value:   none
+			present: true
+		}.db_value()
+	})!
+	assert post.body == none, 'expected the body to be cleared, got ${post.body}'
+
+	n := query[PartialPost]().where_eq('id', post.id).update(ctx, {
+		'votes': validation.Sometimes[i64]{}.db_value()
+	})!
+	assert n == 0, 'an update of nothing changed ${n} rows'
+
+	mut go_tag := PartialTag{
+		name: 'go'
+	}
+	mut web_tag := PartialTag{
+		name: 'web'
+	}
+	create(ctx, mut go_tag)!
+	create(ctx, mut web_tag)!
+
+	attach(ctx, post, 'tags', [go_tag, web_tag])!
+	update_join_row(ctx, post, 'tags', go_tag, {
+		'role':   validation.Sometimes[string]{
+			value:   'primary'
+			present: true
+		}.db_value()
+		'pinned': validation.Sometimes[bool]{
+			value: true
+		}.db_value()
+	})!
+
+	load(ctx, mut post, ['tags'])!
+	tags := post.tags or { [] }
+	assert tags.len == 2, 'expected 2 tags, got ${tags.len}'
+	for tag in tags {
+		if tag.id == go_tag.id {
+			assert tag.join.role == 'primary' && !tag.join.pinned, 'go tag join row: ${tag.join}'
+		}
+	}
+
+	changes := sync_with(ctx, post, 'tags', {
+		go_tag.id:  db.Values({
+			'role': validation.Sometimes[string]{}.db_value()
+		})
+		web_tag.id: db.Values({
+			'pinned': validation.Sometimes[bool]{
+				value:   true
+				present: true
+			}.db_value()
+		})
+	})!
+	assert changes.updated == [web_tag.id], 'sync_with updated ${changes.updated}, want [${web_tag.id}]'
+
+	removed := detach(ctx, post, 'tags', [web_tag])!
+	assert removed == 1, 'detach of a model removed ${removed}'
 }
