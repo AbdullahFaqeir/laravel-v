@@ -759,7 +759,7 @@ Filters, tests and functions are V functions of the state and their
 arguments; `jinja.string_arg` and friends read arguments as MiniJinja's
 typed parameters do, failing on undefined in strict mode.
 
-It is checked against MiniJinja's own tests: all 22 lexer snapshots and
+It is checked against MiniJinja's own tests: the 20 lexer snapshots without custom syntax and
 all 158 template snapshots that don't use custom syntax render byte for
 byte the same, errors and `debug()` output included; the six block
 fragment snapshots; all 191 checks of the format filter; and 82 of the
