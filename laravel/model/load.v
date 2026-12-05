@@ -337,3 +337,166 @@ pub fn (mut l Lazy[T]) next() !bool {
 	l.at++
 	return true
 }
+
+// load_missing loads the relationships named whose fields don't hold a
+// value yet, and keeps the ones that do, without a query for them:
+//
+//	model.load_missing(r, mut post, ['user', 'comments.user'])!
+//
+// A dot loads the nested relationship into every related model whose
+// field for it is empty, even when the first relationship was held. A
+// BelongsTo or HasOne relationship that found no model is empty too, so
+// load_missing reads it again.
+pub fn load_missing[T](ctx context.Context, mut m T, relations []string) ! {
+	mut models := [m]
+	load_many_missing(ctx, mut models, relations)!
+	m = models[0]
+}
+
+// load_many_missing loads the missing relationships of every model of a
+// list, with one query for each relationship, for the models that need
+// it.
+pub fn load_many_missing[T](ctx context.Context, mut models []T, relations []string) ! {
+	schema := schema_of[T]()!
+	mut loads := []Load{}
+	for relation in relations {
+		schema.path(relation)!
+		loads << Load{
+			path: relation
+		}
+	}
+	load_missing_models(ctx, mut models, loads)!
+}
+
+fn load_missing_models[T](ctx context.Context, mut models []T, loads []Load) ! {
+	if models.len == 0 {
+		return
+	}
+	for g in groups(loads) {
+		mut found := false
+		$for field in T.fields {
+			$if field.typ is $option {
+				if field.name == g.name {
+					found = true
+					missing_relation(ctx, mut models, g, models[0].$(field.name))!
+				}
+			}
+		}
+		if !found {
+			s := schema_of[T]()!
+			s.relation(g.name)!
+		}
+	}
+}
+
+// is_held reports whether an optional field holds a value.
+fn is_held[B](value ?B) bool {
+	if _ := value {
+		return true
+	}
+	return false
+}
+
+// field_of returns a pointer to a model's optional field called name,
+// whose type is ?B: the field a relationship's name and sample came from.
+fn field_of[T, B](m &T, name string, _ ?B) &?B {
+	$for field in T.fields {
+		$if field.typ is $option {
+			if field.name == name {
+				return unsafe { &?B(voidptr(&m.$(field.name))) }
+			}
+		}
+	}
+	panic('model: ${name_of[T]()} has no field ${name}')
+}
+
+// missing_relation loads a relationship into the models whose field for
+// it is empty, then its nested relationships into every related model.
+fn missing_relation[T, B](ctx context.Context, mut models []T, g Group, sample ?B) ! {
+	mut missing := []int{}
+	for i in 0 .. models.len {
+		if !is_held(*field_of(&models[i], g.name, sample)) {
+			missing << i
+		}
+	}
+	if missing.len > 0 {
+		mut subset := []T{cap: missing.len}
+		for i in missing {
+			subset << models[i]
+		}
+		load_relation(ctx, mut subset, Group{
+			name: g.name
+		})!
+		for j, i in missing {
+			mut dest := field_of(&models[i], g.name, sample)
+			unsafe {
+				*dest = *field_of(&subset[j], g.name, sample)
+			}
+		}
+	}
+	if g.nested.len > 0 {
+		holder := []B{len: 1}
+		$if B is $array {
+			nested_missing_many(ctx, mut models, g, holder[0])!
+		} $else $if B is $pointer {
+			nested_missing_one(ctx, mut models, g, holder[0])!
+		}
+	}
+}
+
+// nested_missing_many loads the nested relationships of a list
+// relationship's models, held by every model, in one query each.
+fn nested_missing_many[T, R](ctx context.Context, mut models []T, g Group, _ []R) ! {
+	$if R is $struct {
+		$if R !is time.Time {
+			sample := ?[]R(none)
+			mut flat := []R{}
+			mut counts := []int{cap: models.len}
+			for i in 0 .. models.len {
+				if list := *field_of(&models[i], g.name, sample) {
+					flat << list
+					counts << list.len
+				} else {
+					counts << -1
+				}
+			}
+			load_missing_models[R](ctx, mut flat, g.nested)!
+			mut at := 0
+			for i in 0 .. models.len {
+				if counts[i] < 0 {
+					continue
+				}
+				mut dest := field_of(&models[i], g.name, sample)
+				unsafe {
+					*dest = flat[at..at + counts[i]].clone()
+				}
+				at += counts[i]
+			}
+		}
+	}
+}
+
+// nested_missing_one loads the nested relationships of a single-model
+// relationship's models, held by every model, in one query each.
+fn nested_missing_one[T, R](ctx context.Context, mut models []T, g Group, _ &R) ! {
+	$if R is $struct {
+		$if R !is time.Time {
+			sample := ?&R(none)
+			mut flat := []R{}
+			mut owners := []int{}
+			for i in 0 .. models.len {
+				if one := *field_of(&models[i], g.name, sample) {
+					flat << *one
+					owners << i
+				}
+			}
+			load_missing_models[R](ctx, mut flat, g.nested)!
+			for k, i in owners {
+				mut dest := field_of(&models[i], g.name, sample)
+				unsafe {
+					*dest = &flat[k]
+				}
+			}
+		}
+	}
+}
