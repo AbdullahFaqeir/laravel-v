@@ -75,7 +75,7 @@ fn (mut s Session) failed(err IError) {
 	}
 }
 
-fn (mut s Session) query(stmt string, args []Value) ![]Row {
+fn (mut s Session) query(stmt string, args []Value) !RowSet {
 	s.begin_statement()
 	start := time.now()
 	found := s.conn.query(stmt, args) or {
@@ -306,6 +306,12 @@ fn placeholder(dialect Dialect, n int) string {
 }
 
 fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
+	return run_set(ctx, stmt, args)!.rows
+}
+
+// run_set runs a query and returns its rows with its columns' names, which
+// say what the query read even when no row matched.
+fn run_set(ctx context.Context, stmt string, args []Value) !RowSet {
 	mut s := open_session(ctx, stmt)!
 	defer {
 		s.close()

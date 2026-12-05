@@ -316,7 +316,7 @@ fn convert(oid u32, text string) db.Value {
 	}
 }
 
-pub fn (mut c Conn) query(stmt string, args []db.Value) ![]db.Row {
+pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
 	res := c.run(stmt, args)!
 	defer {
 		C.PQclear(res)
@@ -346,7 +346,10 @@ pub fn (mut c Conn) query(stmt string, args []db.Value) ![]db.Row {
 			values:  values
 		}
 	}
-	return found
+	return db.RowSet{
+		columns: columns
+		rows:    found
+	}
 }
 
 pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {

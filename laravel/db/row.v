@@ -350,14 +350,38 @@ pub:
 // total_currency.
 pub fn fill[T](row Row, source Source) !T {
 	mut missing := []string{}
-	m := fill_fields[T](row, '', T.name.all_after_last('.'), source.every_column, mut missing)!
+	m := fill_fields[T](row, '', T.name.all_after_last('.'), source.every_column, false, mut
+		missing)!
 	if missing.len > 0 {
 		return error("db: ${source.table} has no column ${missing.join(', ')}: name the column with @[laravel.db.Column(name: 'column_name')], or mark a field that isn't a column @[laravel.db.Skip]")
 	}
 	return m
 }
 
-fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing []string) !T {
+// check_fields is fill's check without a row to read: when the query read
+// every column, each of T's fields must have one among the columns.
+pub fn check_fields[T](columns []string, source Source) ! {
+	if !source.every_column {
+		return
+	}
+	$if T is $struct {
+		$if T !is time.Time {
+			row := Row{
+				columns: columns
+				values:  []Value{len: columns.len, init: Value(Null{})}
+			}
+			mut missing := []string{}
+			fill_fields[T](row, '', T.name.all_after_last('.'), true, true, mut missing)!
+			if missing.len > 0 {
+				return error("db: ${source.table} has no column ${missing.join(', ')}: name the column with @[laravel.db.Column(name: 'column_name')], or mark a field that isn't a column @[laravel.db.Skip]")
+			}
+		}
+	}
+}
+
+// fill_fields reads a row's values into a T's fields. With only_check it
+// reads nothing, and just lists the fields that have no column.
+fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check bool, mut missing []string) !T {
 	mut m := T{}
 	$for field in T.fields {
 		column := column_name(field.attrs, field.name)
@@ -366,25 +390,31 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing
 		if !skip && meta.has(field.attrs, 'JsonColumn') {
 			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
 			if v := row.get(name) {
-				decode_json(mut m.$(field.name), v, name, '${owner}.${field.name}')!
+				if !only_check {
+					decode_json(mut m.$(field.name), v, name, '${owner}.${field.name}')!
+				}
 			} else if strict {
 				missing << '${name} for ${owner}.${field.name}'
 			}
 		} else if !skip {
 			$if field.is_embed {
-				m.$(field.name) = fill_as(m.$(field.name), row, prefix, owner, strict, mut
+				m.$(field.name) = fill_as(m.$(field.name), row, prefix, owner, strict, only_check, mut
 					missing)!
 			} $else $if field.typ is $option {
 				name := prefix + column
 				if v := row.get(name) {
-					scan(mut m.$(field.name), v, name)!
+					if !only_check {
+						scan(mut m.$(field.name), v, name)!
+					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
 				}
 			} $else $if field.typ is time.Time {
 				name := prefix + column
 				if v := row.get(name) {
-					scan(mut m.$(field.name), v, name)!
+					if !only_check {
+						scan(mut m.$(field.name), v, name)!
+					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
 				}
@@ -392,14 +422,16 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing
 				if embed {
 					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
 					m.$(field.name) = fill_as(m.$(field.name), row, prefix + inner + '_',
-						owner, strict, mut missing)!
+						owner, strict, only_check, mut missing)!
 				} else {
 					return error("db: the field ${owner}.${field.name} is a struct, which one column can't fill: mark it @[laravel.db.Embed] to read its fields from columns named ${prefix}${column}_..., or @[laravel.db.Skip] if it isn't stored")
 				}
 			} $else {
 				name := prefix + column
 				if v := row.get(name) {
-					scan(mut m.$(field.name), v, name)!
+					if !only_check {
+						scan(mut m.$(field.name), v, name)!
+					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
 				}
@@ -410,8 +442,8 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, mut missing
 }
 
 // fill_as fills a struct of the type of its first argument.
-fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, mut missing []string) !T {
-	return fill_fields[T](row, prefix, owner, strict, mut missing)
+fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, only_check bool, mut missing []string) !T {
+	return fill_fields[T](row, prefix, owner, strict, only_check, mut missing)
 }
 
 // read builds a T from a row: a struct by column names, or a plain value

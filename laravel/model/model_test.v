@@ -619,3 +619,328 @@ fn test_insert_many_inserts_in_batches_and_leaves_the_models_alone() {
 		assert false, 'a repeated slug was inserted'
 	}
 }
+
+struct Misspelled {
+	id           i64
+	title        string
+	published_on ?time.Time
+}
+
+fn (m Misspelled) table_name() string {
+	return 'modeltest_posts'
+}
+
+fn titles_of(q Builder[Post], ctx context.Context) []string {
+	found := q.get(ctx) or { panic(err) }
+	return found.map(it.title)
+}
+
+fn sorted(items []string) []string {
+	mut out := items.clone()
+	out.sort()
+	return out
+}
+
+fn test_model_queries_have_the_query_builders_clauses() {
+	for ctx in contexts() {
+		db.table('modeltest_posts').where('title', '=', 'Popular').update(ctx, {
+			'published_at': published.add_days(-365)
+		})!
+		posts := query[Post]()
+		assert sorted(titles_of(posts.where_year('published_at', '=', 2026), ctx)) == ['Hello']
+		assert sorted(titles_of(posts.where_month('published_at', '=', 11), ctx)) == [
+			'Hello',
+			'Popular',
+		]
+		assert sorted(titles_of(posts.where_day('published_at', '<>', 11), ctx)) == [
+			'Hello',
+			'Popular',
+		]
+		assert titles_of(posts.where_date('published_at', '<', '2026-01-01'), ctx) == ['Popular']
+		assert sorted(titles_of(posts.where_time('published_at', '=', '12:00:00'), ctx)) == [
+			'Hello',
+			'Popular',
+		]
+		assert titles_of(posts.where('votes', '>', 400).union(posts.where('title', '=', 'Hello')).order_by('title'), ctx) == [
+			'Draft',
+			'Hello',
+		]
+		assert titles_of(posts.where('votes', '>', 400).union_all(posts.where('votes', '>', 400)), ctx) == [
+			'Draft',
+			'Draft',
+		]
+		assert titles_of(posts.order_by_desc('votes').limit(1).limit_per('status'), ctx) == ['Draft']
+		assert titles_of(posts.join('modeltest_posts as others', 'others.votes', '>=', 'votes').distinct().order_by('title'), ctx) == [
+			'Draft',
+			'Hello',
+			'Popular',
+		]
+		assert sorted(titles_of(posts.where_past('published_at'), ctx)) == ['Hello', 'Popular']
+		assert sorted(titles_of(posts.where_like('title', '%o%', false), ctx)) == [
+			'Hello',
+			'Popular',
+		]
+		assert titles_of(posts.where_like('title', 'hel%', false).or_where_like('title', 'dra%', false).order_by('title'), ctx) == [
+			'Draft',
+			'Hello',
+		]
+		assert titles_of(posts.where_like('title', 'hel%', false).or_where_not_like('title', '%o%', false).order_by('title'), ctx) == [
+			'Draft',
+			'Hello',
+		]
+		assert titles_of(posts.order_by('votes').for_page(2, 1), ctx) == ['Popular']
+		assert titles_of(posts.order_by('title').reorder().order_by_desc('votes').limit(1), ctx) == ['Draft']
+		assert sorted(titles_of(posts.where_distinct_from('published_at', db.null), ctx)) == [
+			'Hello',
+			'Popular',
+		]
+		assert sorted(titles_of(posts.where_exists(db.table('modeltest_posts as others').where_column('others.votes', '>', 'modeltest_posts.votes')), ctx)) == [
+			'Hello',
+			'Popular',
+		]
+		assert titles_of(posts.in_order_of('title', ['Popular', 'Draft', 'Hello']), ctx) == [
+			'Popular',
+			'Draft',
+			'Hello',
+		]
+		assert titles_of(posts.join('modeltest_posts as others', 'others.votes', '>=', 'votes').group_by([
+			'id',
+			'title',
+			'slug',
+			'body',
+			'votes',
+			'status',
+			'published_at',
+			'created_at',
+			'updated_at',
+		]).having_raw('count(*) >= ?', [2]).order_by('title'), ctx) == ['Hello', 'Popular']
+	}
+}
+
+// A method of Builder can't take the type an aggregate returns, so these
+// read through to_query, where the Go port has Sum, Avg and the others on
+// the builder itself.
+fn test_model_queries_aggregate_a_column() {
+	for ctx in contexts() {
+		posts := query[Post]()
+		assert posts.to_query().sum[i64](ctx, 'votes')! == 611
+		assert posts.where('votes', '>', 1000).to_query().sum[i64](ctx, 'votes')! == 0
+		assert posts.scope(only_published).to_query().avg[f64](ctx, 'votes')! == 55.5
+		assert posts.to_query().min[i64](ctx, 'votes')! == 12
+		assert posts.scope(only_published).to_query().max[i64](ctx, 'votes')! == 99
+		assert posts.to_query().max[time.Time](ctx, 'published_at')!.unix() == published.unix()
+		assert posts.latest('votes').to_query().value[string](ctx, 'title')! == 'Draft'
+		posts.where('votes', '>', 1000).to_query().value[string](ctx, 'title') or {
+			assert db.is_not_found(err)
+			assert posts.count_distinct(ctx, 'status')! == 1
+			continue
+		}
+		assert false, 'the value of no post was found'
+	}
+}
+
+fn test_model_query_clauses_check_and_qualify_their_columns() {
+	search := db.FullText{
+		columns: ['title', 'body']
+		terms:   'laravel'
+	}
+	posts := query[Post]()
+	wants := {
+		'where_json_contains': [posts.where_json_contains('body->tags', 'go'),
+			posts.where_json_doesnt_contain('body', 'go'),
+			posts.where_full_text(search).order_by_relevance(search)]
+	}
+	for _, queries in wants {
+		for q in queries {
+			text, _ := q.to_sql(.postgres)!
+			assert text.contains('"modeltest_posts"."body"') || text.contains('"modeltest_posts"."title"'), text
+		}
+	}
+	mut text, _ := posts.where_json_length('body->tags', '>', 1).to_sql(.postgres)!
+	assert text.contains('jsonb_array_length(("modeltest_posts"."body"::jsonb->\'tags\')) > $1'), text
+	text, _ = posts.order_by('body->rank').to_sql(.postgres)!
+	assert text.contains('order by ("modeltest_posts"."body"::jsonb->\'rank\') asc'), text
+	text, _ = posts.order_by_vector_distance('body', [f32(1), 0]).to_sql(.postgres)!
+	assert text.contains('"modeltest_posts"."body"'), text
+	text, _ = posts.group_by(['id']).to_sql(.postgres)!
+	assert text.contains('group by "modeltest_posts"."id"'), text
+
+	want := 'model: Post has no column "titel": its columns are id, title, slug, body, votes, status, published_at, created_at, updated_at'
+	for q in [
+		posts.where_json_contains('titel->tags', 'go'),
+		posts.where_full_text(db.FullText{ columns: ['titel'] }),
+		posts.where_date('titel', '=', '2026-01-01'),
+		posts.limit_per('titel'),
+		posts.group_by(['id', 'titel']),
+		posts.where_vector_similar_to('titel', [f32(1)], 0.5),
+		posts.where('titel', '=', 'Hello'),
+		posts.order_by('modeltest_posts.titel'),
+		posts.where_group(fn (q Builder[Post]) Builder[Post] {
+			return q.where_null('titel')
+		}),
+	] {
+		q.to_sql(.postgres) or {
+			assert err.msg() == want
+			continue
+		}
+		assert false, 'a clause on a column the model lacks built a query'
+	}
+
+	// Another table's columns aren't the model's to check.
+	joined, _ := posts.join('users', 'users.id', '=', 'votes').where('users.name', '=', 'Taylor').to_sql(.sqlite)!
+	assert joined == 'select "modeltest_posts".* from "modeltest_posts" inner join "users" on "users"."id" = "modeltest_posts"."votes" where "users"."name" = ?'
+}
+
+// message returns the error of work that fails, and '' when it doesn't.
+fn message(work fn () !) string {
+	work() or { return err.msg() }
+	return ''
+}
+
+fn test_unknown_columns_fail_with_the_models_columns() {
+	for ctx in contexts() {
+		want := 'model: Post has no column "titel": its columns are id, title, slug, body, votes, status, published_at, created_at, updated_at'
+		assert message(fn [ctx] () ! {
+			mut post := find_post(ctx, 'hello')
+			update(ctx, mut post, {
+				'titel': 'Hello'
+			})!
+		}) == want
+		assert message(fn [ctx] () ! {
+			upsert(ctx, []Post{}, ['titel'])!
+		}) == want
+		assert message(fn [ctx] () ! {
+			query[Post]().where('titel', '=', 'Hello').get(ctx)!
+		}) == want
+		assert message(fn [ctx] () ! {
+			query[Post]().where('titel', '=', 'Hello').update(ctx, {
+				'title': 'x'
+			})!
+		}) == want
+	}
+}
+
+fn test_a_field_without_a_column_is_an_error() {
+	for ctx in contexts() {
+		want := 'modeltest_posts has no column published_on for Misspelled.published_on'
+		query[Misspelled]().order_by('id').get(ctx) or {
+			assert err.msg().contains(want), err.msg()
+			// A row that isn't there is no reason to miss the mistake.
+			find[Misspelled](ctx, '999999') or {
+				assert err.msg().contains(want), err.msg()
+				continue
+			}
+			assert false, 'a find of a model with a field that has no column ran'
+		}
+		assert false, 'a model with a field that has no column was read'
+	}
+}
+
+fn test_find_parses_the_key_to_the_id_fields_type() {
+	for ctx in contexts() {
+		popular := find_post(ctx, 'popular')
+		assert find[Post](ctx, popular.id.str())!.title == 'Popular'
+		assert find[Post](ctx, popular.id)!.title == 'Popular'
+		// PostgreSQL refuses text that isn't a number for a bigint column,
+		// so these would be server errors without parsing.
+		for key in ['hello', '1.5', '99999999999999999999', '', '1000'] {
+			find[Post](ctx, key) or {
+				assert err is db.NotFoundError, 'find("${key}") returned ${err.msg()}'
+				continue
+			}
+			assert false, 'find("${key}") found a post'
+		}
+	}
+}
+
+fn test_model_queries_read_backwards_and_by_cursor() {
+	for ctx in contexts() {
+		mut pages := [][]string{}
+		mut chunks := query[Post]().chunk_by_id_desc(ctx, 2)
+		for {
+			page := chunks.next()!
+			if page.len == 0 {
+				break
+			}
+			pages << page.map(it.title)
+		}
+		assert pages == [['Draft', 'Popular'], ['Hello']]
+
+		mut lazy := []string{}
+		mut one := query[Post]().lazy_by_id_desc(ctx, 2)
+		for one.next()! {
+			lazy << one.row.title
+		}
+		assert lazy == ['Draft', 'Popular', 'Hello']
+
+		mut read := []string{}
+		mut cursor := query[Post]().order_by('votes').cursor(ctx)!
+		for cursor.next()! {
+			read << cursor.row.title
+		}
+		cursor.close()
+		assert read == ['Hello', 'Popular', 'Draft']
+
+		mut forward := []string{}
+		mut by_page := query[Post]().chunk(ctx, 2)
+		for {
+			page := by_page.next()!
+			if page.len == 0 {
+				break
+			}
+			forward << page.map(it.title)
+		}
+		assert forward == ['Hello', 'Popular', 'Draft']
+	}
+}
+
+fn test_select_of_a_union_is_a_subquery() {
+	for ctx in contexts() {
+		either := query[Post]().scope(only_published).where('votes', '<', 50).union(query[Post]().where('votes', '>', 400))
+		posts := query[Post]().where_in_sub('id', either.select(['id'])).order_by('title').get(ctx)!
+		assert posts.map(it.title) == ['Draft', 'Hello']
+		slugs := db.table('modeltest_posts').where_not_in_sub('id', either.select(['id'])).pluck[string](ctx, 'slug')!
+		assert slugs == ['popular']
+	}
+}
+
+fn extreme(q Builder[Post]) Builder[Post] {
+	return q.where('votes', '>', 400).or_where('votes', '<', 20)
+}
+
+fn test_a_scopes_conditions_stay_in_parentheses() {
+	for ctx in contexts() {
+		assert titles_of(query[Post]().scope(extreme).scope(only_published).order_by('title'), ctx) == ['Hello'], 'a condition after the scope'
+		assert titles_of(query[Post]().where('votes', '>', 50).scope(extreme).order_by('title'), ctx) == ['Draft'], 'a condition before the scope'
+		assert titles_of(query[Post]().where('votes', '>', 400).or_where('votes', '<', 20).scope(only_published).order_by('title'), ctx) == ['Hello'], 'an or before the scope'
+	}
+}
+
+fn test_model_where_comparison_shorthands() {
+	for ctx in contexts() {
+		posts := query[Post]()
+		assert titles_of(posts.where_eq('votes', 12).order_by('votes'), ctx) == ['Hello']
+		assert titles_of(posts.where_ne('votes', 12).order_by('votes'), ctx) == [
+			'Popular',
+			'Draft',
+		]
+		assert titles_of(posts.where_gt('votes', 99).order_by('votes'), ctx) == ['Draft']
+		assert titles_of(posts.where_ge('votes', 99).order_by('votes'), ctx) == [
+			'Popular',
+			'Draft',
+		]
+		assert titles_of(posts.where_lt('votes', 99).order_by('votes'), ctx) == ['Hello']
+		assert titles_of(posts.where_le('votes', 99).order_by('votes'), ctx) == [
+			'Hello',
+			'Popular',
+		]
+		assert titles_of(posts.where_eq('votes', 12).or_where_eq('votes', 500).order_by('votes'), ctx) == [
+			'Hello',
+			'Draft',
+		]
+		assert titles_of(posts.where_lt('votes', 20).or_where_gt('votes', 200).order_by('votes'), ctx) == [
+			'Hello',
+			'Draft',
+		]
+	}
+}

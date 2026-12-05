@@ -288,6 +288,15 @@ fn test_mistakes_are_reported_when_the_query_runs() {
 	assert failure(fn [ctx] () ! {
 		db.table('posts').get[Misspelled](ctx)!
 	}) == "db: posts has no column titel for Misspelled.titel: name the column with @[laravel.db.Column(name: 'column_name')], or mark a field that isn't a column @[laravel.db.Skip]"
+	// and as loudly when no row matches, where there is no row to read
+	assert failure(fn [ctx] () ! {
+		db.table('posts').where_eq('id', -1).get[Misspelled](ctx)!
+	}) == "db: posts has no column titel for Misspelled.titel: name the column with @[laravel.db.Column(name: 'column_name')], or mark a field that isn't a column @[laravel.db.Skip]"
+	assert failure(fn [ctx] () ! {
+		db.table('posts').find[Misspelled](ctx, -1)!
+	}).starts_with('db: posts has no column titel for Misspelled.titel')
+	// a query of some columns leaves the others out on purpose
+	assert db.table('posts').select('id').where_eq('id', -1).get[Misspelled](ctx)!.len == 0
 }
 
 struct Misspelled {

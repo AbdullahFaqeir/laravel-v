@@ -117,10 +117,11 @@ fn hold(url string, driver db.Driver) !Held {
 	} else {
 		"select get_lock(left(concat('laraveltest:', database()), 64), 0) = 1"
 	}
-	found := conn.query(stmt, []db.Value{}) or {
+	answer := conn.query(stmt, []db.Value{}) or {
 		conn.close()
 		return err
 	}
+	found := answer.rows
 	claimed := found.len > 0 && found[0].values.len > 0 && match found[0].values[0] {
 		bool { found[0].values[0] as bool }
 		else { found[0].values[0].i64_or(0) == 1 }
@@ -141,10 +142,10 @@ fn last_build(mut conn db.Conn, dialect db.Dialect) !Build {
 	} else {
 		"select 1 from information_schema.tables where table_schema = database() and table_name = '${build_table}'"
 	}, []db.Value{})!
-	if exists.len == 0 {
+	if exists.rows.len == 0 {
 		return Build{}
 	}
-	builds := conn.query('select package, binary_sha256, seeders from ${build_table}', []db.Value{})!
+	builds := conn.query('select package, binary_sha256, seeders from ${build_table}', []db.Value{})!.rows
 	if builds.len != 1 {
 		return Build{}
 	}

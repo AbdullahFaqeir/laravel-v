@@ -160,7 +160,7 @@ fn (q &Query) custom(boolean string, build Build) Query {
 }
 
 // fail keeps a clause's mistake, which the query reports when it runs.
-fn (q &Query) fail(problem string) Query {
+pub fn (q &Query) fail(problem string) Query {
 	mut f := q.fork()
 	if f.problem == '' {
 		f.problem = problem
