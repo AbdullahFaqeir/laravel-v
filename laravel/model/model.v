@@ -27,6 +27,7 @@ import strconv
 import time
 import laravel.date
 import laravel.db
+import laravel.event
 import laravel.schema
 import laravel.str
 
@@ -172,6 +173,9 @@ pub fn create[T](ctx context.Context, mut m T) ! {
 	refuse_join_row[T]('create')!
 	if !has_hook[T]('creating') {
 		create_row(ctx, mut m)!
+		dispatch_event(ctx, Created[T]{
+			model: m
+		})!
 		return
 	}
 	// The hook and the insert share a transaction. The model keeps what
@@ -190,6 +194,9 @@ pub fn create[T](ctx context.Context, mut m T) ! {
 		unsafe {
 			*target = held
 		}
+		dispatch_event(tx, Created[T]{
+			model: held
+		})!
 	}) or {
 		m = one
 		return err
@@ -292,7 +299,23 @@ pub fn save[T](ctx context.Context, mut m T) ! {
 	mut values := db.values_of(m)
 	values.delete(key_column)
 	values.delete('created_at')
-	updating(ctx, mut m, values, false)!
+	if !event.has_listeners[Updated[T]](ctx) {
+		updating(ctx, mut m, values, false, none)!
+		return
+	}
+	// The Updated event lists the changes, so the row as it was is read,
+	// locked, in a transaction with the write.
+	mut one := m
+	mut target := &one
+	db.transaction(ctx, fn [mut target, values] [T](tx context.Context) ! {
+		mut held := *target
+		before := query[T]().where(key_column, '=', key_of(held)).lock_for_update().first(tx)!
+		updating(tx, mut held, values, false, before)!
+		unsafe {
+			*target = held
+		}
+	})!
+	m = one
 }
 
 // update writes the columns named to a model's row, sets updated_at, and
@@ -319,32 +342,48 @@ pub fn update[T](ctx context.Context, mut m T, given db.Values) ! {
 	if 'updated_at' in columns_of[T]() && 'updated_at' !in dirty {
 		dirty['updated_at'] = db.Value(stamp_time(ctx)!)
 	}
-	updating(ctx, mut m, dirty, true)!
+	before := m
+	updating(ctx, mut m, dirty, true, before)!
 }
 
 // updating writes values to a model's row, after its updating hook when
 // it has one, in a transaction with the write. With named it reads back
-// only the columns it writes, and otherwise every column.
-fn updating[T](ctx context.Context, mut m T, values db.Values, named bool) ! {
+// only the columns it writes, and otherwise every column. Given the model
+// as its row was, it then dispatches an Updated event.
+fn updating[T](ctx context.Context, mut m T, values db.Values, named bool, before ?T) ! {
 	if !has_hook[T]('updating') {
-		write_values(ctx, mut m, values, named)!
+		write_updated(ctx, mut m, values, named, before)!
 		return
 	}
 	mut one := m
 	mut target := &one
-	db.transaction(ctx, fn [mut target, values, named] [T](tx context.Context) ! {
+	db.transaction(ctx, fn [mut target, values, named, before] [T](tx context.Context) ! {
 		mut held := *target
 		mut changed := values.clone()
 		run_updating(tx, mut held, mut changed)!
 		for column, _ in changed {
 			check_column[T](column)!
 		}
-		write_values(tx, mut held, changed, named)!
+		write_updated(tx, mut held, changed, named, before)!
 		unsafe {
 			*target = held
 		}
 	})!
 	m = one
+}
+
+// write_updated writes values to a model's row and, given the model as
+// its row was, dispatches an Updated event.
+fn write_updated[T](ctx context.Context, mut m T, values db.Values, named bool, before ?T) ! {
+	if values.len == 0 {
+		return
+	}
+	write_values(ctx, mut m, values, named)!
+	was := before or { return }
+	dispatch_event(ctx, Updated[T]{
+		model:   m
+		changes: changes(was, m, values)
+	})!
 }
 
 // write_values updates a model's row with values, and reads back the
@@ -416,12 +455,18 @@ pub fn delete[T](ctx context.Context, m T) ! {
 	refuse_join_row[T]('delete')!
 	if !has_hook[T]('deleting') {
 		remove(ctx, m)!
+		dispatch_event(ctx, Deleted[T]{
+			model: m
+		})!
 		return
 	}
 	db.transaction(ctx, fn [m] [T](tx context.Context) ! {
 		mut held := m
 		run_deleting(tx, mut held)!
 		remove(tx, held)!
+		dispatch_event(tx, Deleted[T]{
+			model: held
+		})!
 	})!
 }
 
@@ -566,10 +611,16 @@ pub fn first_or_create[T](ctx context.Context, attributes db.Values, given db.Va
 			unsafe {
 				*target = one
 			}
+			dispatch_event(tx, Created[T]{
+				model: one
+			})!
 		}) or { return raced(found, on_writer, err) }
 		return created, true
 	}
 	insert(ctx, mut created, row) or { return raced(found, on_writer, err) }
+	dispatch_event(ctx, Created[T]{
+		model: created
+	})!
 	return created, true
 }
 

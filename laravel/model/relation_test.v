@@ -10,6 +10,7 @@ import laravel.validation
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
+import laravel.event
 import laravel.schema
 
 // These are the Go port's relation_test.go tests. A relationship that
@@ -1367,11 +1368,25 @@ fn (o OptionalStamps) stamps() Stamps {
 	}
 }
 
+@[heap]
+struct RelatedHeard {
+mut:
+	lines []string
+}
+
 fn test_create_related_sets_the_keys_that_link_the_models() {
 	for b in blogs() {
-		ctx := b.ctx
-		// The Go port's test also checks the Created events, which wait for
-		// the event package.
+		heard := &RelatedHeard{}
+		ctx := event.with_dispatcher(b.ctx, event.new([
+			event.listen(fn [heard] (_ context.Context, e Created[Comment]) ! {
+				mut h := unsafe { heard }
+				h.lines << 'comment ${e.model.body}'
+			}),
+			event.listen(fn [heard] (_ context.Context, e Created[Tag]) ! {
+				mut h := unsafe { heard }
+				h.lines << 'tag ${e.model.name}'
+			}),
+		]))
 		mut comment := Comment{
 			user_id: b.nuno.id
 			body:    'First!'
@@ -1416,8 +1431,13 @@ fn test_create_related_sets_the_keys_that_link_the_models() {
 		create_many_related(ctx, b.guest, 'comments', mut comments)!
 		assert comments[0].article_id == b.guest.id && comments[1].article_id == b.guest.id
 		assert comments[1].id != 0
+		assert heard.lines == ['comment First!', 'tag laravel', 'tag label', 'comment One',
+			'comment Two'], 'the Created events: ${heard.lines}'
 
-		// When the join row can't be inserted, the tag rolls back with it.
+		// When the join row can't be inserted, the tag rolls back with it,
+		// and its event is dropped.
+		mut cleared := unsafe { heard }
+		cleared.lines = []
 		db.exec(ctx, 'drop table modeltest_labels')!
 		mut lost := Tag{
 			name: 'lost'
@@ -1427,6 +1447,7 @@ fn test_create_related_sets_the_keys_that_link_the_models() {
 			create_related(ctx, hello, 'labels', mut lost)!
 		}) != ''
 		assert !query[Tag]().where('name', '=', 'lost').exists(ctx)!
+		assert heard.lines.len == 0, 'a failed join row heard ${heard.lines}'
 
 		assert failure(fn [ctx] () ! {
 			mut empty := Comment{}

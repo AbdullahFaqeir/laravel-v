@@ -8,6 +8,7 @@ import commands
 import database.migrations
 import database.schema
 import database.seeders
+import listeners
 import routes
 import services
 
@@ -27,6 +28,7 @@ pub fn options() laravel.Options {
 		migrations: migrations.all
 		schema:     schema.dumps
 		seeders:    seeders.all
+		listeners:  listeners.all()
 		commands:   [console.Command(commands.Inspire{})]
 		services:   laravel.build_services(services.new)
 	}

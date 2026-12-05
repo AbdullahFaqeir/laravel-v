@@ -9,6 +9,7 @@ import laravel.container
 import laravel.crypt
 import laravel.date
 import laravel.db
+import laravel.event
 import laravel.log
 import laravel.foundation
 import laravel.middleware
@@ -87,6 +88,11 @@ pub:
 	// on disk.
 	schema  map[string]string
 	seeders []Seeder
+	// listeners registers the application's event listeners (typically
+	// listeners.all), which run after any that packages register:
+	//
+	//	listeners: [event.listen(send_receipt), event.listen_at_dispatch(reserve_stock)]
+	listeners []event.Listener
 	// logger receives what the application logs: for now, the statements
 	// of its database connections, at the debug level. Logging from
 	// LOG_CHANNEL, request logs and reported errors are still to come.
@@ -285,6 +291,9 @@ pub fn new(opts Options) !&Application {
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
+	mut listeners := registrar.listeners.clone()
+	listeners << opts.listeners
+	app.events = event.new(listeners)
 	mut bg := context.background()
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)

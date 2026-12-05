@@ -7,6 +7,7 @@ import laravel.db
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
+import laravel.event
 import laravel.pagination
 import laravel.schema
 import laravel.validation
@@ -340,7 +341,9 @@ fn test_query_writes_set_updated_at() {
 }
 
 fn test_create_many_creates_every_model_or_none() {
-	for ctx in contexts() {
+	for base in contexts() {
+		heard := &Heard{}
+		ctx := listening(base, heard)
 		mut posts := [Post{
 			title: 'One'
 			slug:  'one'
@@ -350,6 +353,9 @@ fn test_create_many_creates_every_model_or_none() {
 		}]
 		create_many(ctx, mut posts)!
 		assert posts[0].id != 0 && posts[1].id == posts[0].id + 1 && posts[1].status == 'draft'
+		assert heard.lines == ['created One', 'created Two'], 'create_many heard ${heard.lines}'
+		mut cleared := unsafe { heard }
+		cleared.lines = []
 
 		// The second repeats a slug, so neither is created.
 		mut clashing := [Post{
@@ -363,6 +369,7 @@ fn test_create_many_creates_every_model_or_none() {
 			assert db.is_unique_violation(err)
 			assert clashing[0].id == 0, 'the list is left as it was'
 			assert !query[Post]().where('slug', '=', 'three').exists(ctx)!
+			assert heard.lines.len == 0, 'a failed create_many heard ${heard.lines}'
 			continue
 		}
 		assert false, 'a repeated slug was created'
@@ -1292,12 +1299,15 @@ fn test_fresh_reads_the_row_into_a_new_model() {
 }
 
 fn test_destroy_deletes_each_model_with_its_hooks() {
-	for ctx in contexts() {
+	for base in contexts() {
+		heard := &Heard{}
+		ctx := listening(base, heard)
 		hello := find_post(ctx, 'hello')
 		draft := find_post(ctx, 'draft')
 		assert destroy[Post](ctx, hello.id, draft.id, i64(9999))! == 2
 		left := query[Post]().to_query().pluck[string](ctx, 'slug')!
 		assert left == ['popular']
+		assert heard.lines == ['deleted Hello', 'deleted Draft'], 'destroy heard ${heard.lines}'
 
 		// A deleting hook that refuses rolls back every delete.
 		mut locked := Story{
@@ -1307,8 +1317,8 @@ fn test_destroy_deletes_each_model_with_its_hooks() {
 		mut other := Story{
 			title: 'Other'
 		}
-		create(ctx, mut locked)!
-		create(ctx, mut other)!
+		create(event.muted(ctx), mut locked)!
+		create(event.muted(ctx), mut other)!
 		assert message(fn [ctx, other, locked] () ! {
 			destroy[Story](ctx, other.id, locked.id)!
 		}) == 'the story is locked'
@@ -2061,5 +2071,144 @@ fn test_unique_ignore_case_across_dialects() {
 		assert errs.messages('rule_slug').len == 1, 'rule_slug: ${errs}'
 		assert errs.messages('ignored_slug').len == 0, 'ignored_slug: ${errs}'
 		assert errs.messages('fresh_slug').len == 0, 'fresh_slug: ${errs}'
+	}
+}
+
+// Heard records the model events that listeners heard.
+@[heap]
+struct Heard {
+mut:
+	lines []string
+}
+
+fn (mut h Heard) add(line string) {
+	h.lines << line
+}
+
+fn value_shown(v db.Value) string {
+	return match v {
+		string { v }
+		i64 { v.str() }
+		int { v.str() }
+		db.Null { 'NULL' }
+		else { v.str() }
+	}
+}
+
+// listening returns ctx with listeners that record each model event of a
+// Post, as "created Hello", "updated Hello: title Hello→Hi" or "deleted
+// Hello".
+fn listening(ctx context.Context, heard &Heard) context.Context {
+	return event.with_dispatcher(ctx, event.new([
+		event.listen(fn [heard] (_ context.Context, e Created[Post]) ! {
+			mut h := unsafe { heard }
+			h.add('created ${e.model.title}')
+		}),
+		event.listen(fn [heard] (_ context.Context, e Updated[Post]) ! {
+			mut line := 'updated ${e.model.title}:'
+			for change in e.changes {
+				if change.column != 'updated_at' {
+					line += ' ${change.column} ${value_shown(change.old)}→${value_shown(change.new)}'
+				}
+			}
+			mut h := unsafe { heard }
+			h.add(line)
+		}),
+		event.listen(fn [heard] (_ context.Context, e Deleted[Post]) ! {
+			mut h := unsafe { heard }
+			h.add('deleted ${e.model.title}')
+		}),
+	]))
+}
+
+fn test_writes_of_one_model_dispatch_model_events() {
+	for base in contexts() {
+		heard := &Heard{}
+		ctx := listening(base, heard)
+
+		mut post := Post{
+			title: 'Events'
+			slug:  'events'
+		}
+		create(ctx, mut post)!
+		update(ctx, mut post, {
+			'title': 'Listeners'
+			'votes': 0
+		})!
+		post.votes = 7
+		save(ctx, mut post)!
+		delete(ctx, post)!
+		first_or_create[Post](ctx, {
+			'slug': 'hello'
+		}, {
+			'title': 'Not created'
+		})!
+		update_or_create[Post](ctx, {
+			'slug': 'new'
+		}, {
+			'title': 'New'
+		})!
+		update_or_create[Post](ctx, {
+			'slug': 'new'
+		}, {
+			'title': 'Renamed'
+		})!
+		db.table('modeltest_posts').where('slug', '=', 'hello').update(ctx, {
+			'votes': 1
+		})!
+		mut quiet := Post{
+			title: 'Quiet'
+			slug:  'quiet'
+		}
+		create(event.muted(ctx), mut quiet)!
+
+		assert heard.lines == [
+			'created Events',
+			'updated Listeners: title Events→Listeners',
+			'updated Listeners: votes 0→7',
+			'deleted Listeners',
+			'created New',
+			'updated Renamed: title New→Renamed',
+		]
+	}
+}
+
+fn test_model_events_wait_for_the_transaction_to_commit() {
+	for base in contexts() {
+		heard := &Heard{}
+		ctx := event.with_dispatcher(base, event.new([
+			event.listen(fn [heard] (_ context.Context, e Created[Post]) ! {
+				mut h := unsafe { heard }
+				h.add('created ${e.model.title}')
+			}),
+			event.listen_at_dispatch(fn [heard] (ctx context.Context, e Created[Post]) ! {
+				mut h := unsafe { heard }
+				h.add('reserved ${e.model.title}')
+				db.table('modeltest_tickets').insert(ctx, {
+					'priority': 1
+				})!
+			}),
+		]))
+
+		db.transaction(ctx, fn [heard] (ctx context.Context) ! {
+			mut post := Post{
+				title: 'Committed'
+				slug:  'committed'
+			}
+			create(ctx, mut post)!
+			assert heard.lines == ['reserved Committed'], 'before the commit, heard ${heard.lines}'
+		})!
+		db.transaction(ctx, fn (ctx context.Context) ! {
+			mut post := Post{
+				title: 'Rolled back'
+				slug:  'rolled-back'
+			}
+			create(ctx, mut post)!
+			return error('failed')
+		}) or {}
+
+		assert heard.lines == ['reserved Committed', 'created Committed', 'reserved Rolled back']
+		tickets := db.table('modeltest_tickets').count(ctx)!
+		assert tickets == 1, 'found ${tickets} tickets, want the rolled-back listener\'s write rolled back'
 	}
 }

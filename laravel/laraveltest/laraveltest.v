@@ -488,6 +488,14 @@ pub fn (t TestResponse) assert_status(code int) TestResponse {
 	return t
 }
 
+// assert_no_content checks for a 204 No Content with an empty body.
+pub fn (t TestResponse) assert_no_content() TestResponse {
+	if t.res.status != 204 || t.res.body != '' {
+		t.fail('want status 204 No Content with an empty body, got ${t.res.status}')
+	}
+	return t
+}
+
 pub fn (t TestResponse) assert_ok() TestResponse {
 	return t.assert_status(200)
 }
