@@ -100,3 +100,22 @@ fn test_maps_of_maps_and_options_reach_their_items() {
 	errs := validate(context.background(), &f) or { panic(err) }
 	assert errs.map(it.field) == ['users.a.role', 'nested.x.y.role', 'list.0.role']
 }
+
+struct WithFunctionFields {
+	flag    u8
+	on_save fn () int = unsafe { nil } @[skip]
+	count   int
+	label   string
+	on_done fn () = unsafe { nil } @[skip]
+	last    u8
+}
+
+fn test_function_fields_get_their_true_offsets() {
+	s := shape_of[WithFunctionFields]()
+	all := s.every_field()
+	assert all.map(it.name) == ['flag', 'on_save', 'count', 'label', 'on_done', 'last']
+	assert all[1].offset == int(__offsetof(WithFunctionFields, on_save))
+	assert all[2].offset == int(__offsetof(WithFunctionFields, count))
+	assert all[4].offset == int(__offsetof(WithFunctionFields, on_done))
+	assert all[5].offset == int(__offsetof(WithFunctionFields, last))
+}

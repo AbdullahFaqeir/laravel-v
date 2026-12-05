@@ -70,9 +70,16 @@ pub fn (mut r Request) validate_in_into[T](bag string, mut dst T, fields ...vali
 // authorize runs the form's authorize method, and those of the structs it
 // embeds, each its own.
 fn (mut r Request) authorize[T](mut dst T) ! {
+	// The form's own method runs, then those of the structs it embeds:
+	// two embedded authorize methods leave none promoted to the form, so
+	// each is called on its own struct.
 	$if T is Authorizer {
 		if validation.declares_method[T]('authorize') {
-			dst.authorize(mut r)!
+			// Through the interface: with two embedded authorize methods
+			// and none of its own, V still counts the form an Authorizer
+			// but can't name the method on it.
+			mut own := Authorizer(dst)
+			own.authorize(mut r)!
 		}
 	}
 	$for field in T.fields {
@@ -94,7 +101,16 @@ fn authorize_embedded[E](mut r Request, mut embedded E) ! {
 fn (mut r Request) check[T](mut dst T, validate bool, fields []validation.FieldRules) ! {
 	r.parse_input()!
 	register_request_rules[T]()
-	target := validation.target(dst)
+	// bind also fills a map or a list, as Go's Bind[map[string]any] does;
+	// validate takes only a struct.
+	target := $if T is $struct {
+		validation.target(dst)
+	} $else {
+		validation.Target{
+			ptr:   voidptr(&dst)
+			shape: validation.shape_of[T]()
+		}
+	}
 	data, mixed := shaped(r.input.data, r.input.files)
 	mut failed := &BindFailures{}
 	mut b := Binder{
@@ -224,7 +240,9 @@ fn register_type[F](mut found map[string]RequestRulesFn, mut seen map[string]boo
 		return
 	}
 	seen[name] = true
-	$if F is $array_fixed {
+	$if F is $interface {
+		// An interface holds no form to bind.
+	} $else $if F is $array_fixed {
 		probe := F{}
 		register_field(&probe[0], mut found, mut seen)
 	} $else $if F is $array {
@@ -248,7 +266,11 @@ fn register_type[F](mut found map[string]RequestRulesFn, mut seen map[string]boo
 		}
 		probe := unsafe { &F(nil) }
 		$for field in F.fields {
-			register_field(unsafe { &probe.$(field.name) }, mut found, mut seen)
+			// V reads a function field through the nil probe rather than
+			// taking its address, and a function holds no form anyway.
+			$if field.typ !is $function {
+				register_field(unsafe { &probe.$(field.name) }, mut found, mut seen)
+			}
 		}
 	}
 }
