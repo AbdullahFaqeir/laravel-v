@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Started: single models, model queries, hooks, generated keys and most of relationships are done (51 of the Go port's 107 model tests pass on four databases); polymorphic relationships, join-row models, events and validation are next |
+| 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation is next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -339,7 +339,24 @@ JSON leaves out the ones that aren't loaded.
 - **One model's related models**:
   `model.related[Comment, Post](post, 'comments').latest('id').limit(5).get(r)!`.
 - **Join tables**: `attach`, `attach_with`, `detach`, `sync`, `sync_with`,
-  `toggle`, `update_join_row`.
+  `toggle`, `update_join_row`. A join-row model reads a related model with
+  its row of the join table: a struct that embeds the model and marks a
+  struct of the join row's columns,
+
+  ```v
+  struct ArticleTag {
+  	Tag
+  	join Tagging @[laravel.model.Join]
+  }
+  ```
+
+  and a join row that declares `created_at` and `updated_at` gets them
+  stamped.
+- **Creating related models**: `create_related`, `create_many_related`,
+  `relate`, `associate`, `associated`.
+- **Loading what's missing**: `load_missing` and `load_many_missing` load
+  only the relationships whose fields are empty; `refresh` reloads the
+  ones the model holds.
 - **Scopes**: a relationship with `scope: 'popular'` holds the related
   rows that the related model's scope keeps. The related model names its
   scopes in one method:
@@ -353,10 +370,57 @@ JSON leaves out the ones that aren't loaded.
   }
   ```
 
-Not built yet: polymorphic relationships (`MorphTo` and its relatives),
-join-row models, creating related models (`create_related`, `associate`),
-`load_missing`, model events, route binding, factories, encrypted
-columns, and the validation package.
+### Polymorphic relationships
+
+A `MorphTo` field holds one of several models, as an optional sum type
+of them. Its columns are the field's name followed by `_type` and `_id`,
+and the type column holds each model's morph name: its name in snake
+case, or what a `morph_name` method returns.
+
+```v
+type Commentable = Post | Video
+
+struct Comment {
+pub mut:
+	id               i64
+	body             string
+	commentable_type string
+	commentable_id   i64
+	commentable      ?Commentable @[laravel.model.MorphTo]
+}
+
+struct Post {
+pub mut:
+	id       i64
+	title    string
+	comments ?[]Comment @[laravel.model.MorphMany(name: 'commentable')]
+	tags     ?[]Tag     @[laravel.model.MorphToMany(name: 'taggable')]
+}
+```
+
+`MorphOne`, `MorphMany`, `MorphToMany` and `MorphedByMany` read their
+rows by the parent's morph name. Loading a `MorphTo` relationship runs one
+query for each type of model, `model.with_query` constrains one type,
+`has` and `doesnt_have` look in each type's table, and
+`model.find_morph[Commentable](r, 'post', key)` finds a model by its
+morph name and key.
+
+### Route binding
+
+```v
+post := model.from_route[Post](r, 'post')!
+comment := model.related[Comment, Post](post, 'comments').from_route(r, 'comment')!
+```
+
+`from_route` finds a model by the column a route names after a colon
+(`/posts/{post:slug}`), or the column the model's `route_key_name` method
+names, or its id. The parameter is read as the column's field type, and
+text that can't be one, or a key that finds no row, answers 404. On a
+model query it keeps the query's clauses, so a nested route finds only
+its parent's own child. `from_route_by` names the column itself.
+
+Not built yet: model events, factories, encrypted columns, and the
+validation package.
 
 Where models differ from the Go port's:
 
@@ -391,6 +455,10 @@ Where models differ from the Go port's:
   by a name it learns when the program runs without a cost to every
   build.
 - An empty optional column is left out of JSON, where Go writes `null`.
+- A `MorphTo` field is a sum type that lists its models, where Go has an
+  interface and a list of models in `laravel.Options.Morphs`. A sum type
+  has two models or more. V's JSON writes a sum type's value with its
+  type's name in `_type`, which the Go port doesn't.
 
 ## Differences from the Go port
 
