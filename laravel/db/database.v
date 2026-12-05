@@ -41,6 +41,10 @@ pub mut:
 	// listener is called after every query that completes without an
 	// error, with what ran and how long it took.
 	listener Listener = unsafe { nil }
+	// max_lifetime is how long a connection stays open before the pool
+	// replaces it, which spreads connections across replicas again after
+	// a failover. Zero keeps a connection open while it's used.
+	max_lifetime time.Duration
 	// logger logs every statement at the debug level, the ones that fail
 	// too, with its SQL as written, how long it took and the dialect:
 	// `msg=query sql="select ..." duration_ms=0.25 dialect=sqlite`.
@@ -109,6 +113,7 @@ struct Pool {
 	size         int
 	init         []string
 	idle_timeout time.Duration
+	max_lifetime time.Duration
 	digits       int = 6
 	// readers are the pools of the connection's read replicas.
 	readers  []&Pool
@@ -237,6 +242,7 @@ fn new_pool(name string, url string, driver Driver, conn Connection, settings Se
 		size:         size
 		init:         conn.init
 		idle_timeout: if conn.idle_timeout > 0 { conn.idle_timeout } else { 5 * time.minute }
+		max_lifetime: conn.max_lifetime
 		digits:       conn.time_precision
 		listener:     conn.listener
 		logger:       conn.logger
@@ -372,9 +378,10 @@ fn (mut p Pool) acquire() !Conn {
 		}
 		mut entry := p.idle.pop()
 		p.mu.unlock()
-		// A connection that sat too long, or that the server closed,
-		// isn't handed out again.
-		if !p.single && (time.since(entry.since) > p.idle_timeout || !entry.conn.alive()) {
+		// A connection that sat too long, that has lived past its lifetime,
+		// or that the server closed, isn't handed out again.
+		if !p.single && (time.since(entry.since) > p.idle_timeout || p.expired(entry.conn)
+			|| !entry.conn.alive()) {
 			entry.conn.close()
 			continue
 		}
@@ -398,8 +405,21 @@ fn (mut p Pool) acquire() !Conn {
 	return conn
 }
 
-// release gives a connection back for the next query.
+// expired reports whether a connection has lived past the pool's
+// max_lifetime.
+fn (p &Pool) expired(conn Conn) bool {
+	return p.max_lifetime > 0 && time.since(conn.opened_at()) > p.max_lifetime
+}
+
+// release gives a connection back for the next query. One that has lived
+// past its lifetime closes instead.
 fn (mut p Pool) release(conn Conn) {
+	if !p.single && p.expired(conn) {
+		mut done := conn
+		done.close()
+		_ := <-p.slots
+		return
+	}
 	p.mu.lock()
 	p.idle << Idle{
 		since: time.now()

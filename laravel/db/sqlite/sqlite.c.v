@@ -108,6 +108,8 @@ mut:
 	// live guards the handle against interrupt, which another thread
 	// calls, while close frees it.
 	live &sync.Mutex = sync.new_mutex()
+	// opened is when the connection opened.
+	opened time.Time = time.now()
 }
 
 fn open(options db.Options) !db.Conn {
@@ -142,6 +144,11 @@ fn open(options db.Options) !db.Conn {
 // server can close.
 pub fn (c &Conn) alive() bool {
 	return c.handle != unsafe { nil }
+}
+
+// opened_at is when the connection opened.
+pub fn (c &Conn) opened_at() time.Time {
+	return c.opened
 }
 
 pub fn (mut c Conn) close() {

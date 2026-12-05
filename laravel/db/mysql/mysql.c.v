@@ -156,6 +156,8 @@ mut:
 	// another thread, under live.
 	socket i64 = -1
 	live   &sync.Mutex = sync.new_mutex()
+	// opened is when the connection opened.
+	opened time.Time = time.now()
 }
 
 // Settings are a connection's settings, read from its URL.
@@ -302,6 +304,11 @@ pub fn (c &Conn) alive() bool {
 		return false
 	}
 	return C.laravel_socket_alive(C.laravel_mysql_socket(c.handle)) == 1
+}
+
+// opened_at is when the connection opened.
+pub fn (c &Conn) opened_at() time.Time {
+	return c.opened
 }
 
 pub fn (mut c Conn) close() {

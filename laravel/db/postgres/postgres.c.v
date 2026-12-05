@@ -108,6 +108,8 @@ mut:
 	live   &sync.Mutex = sync.new_mutex()
 	// prepared counts the statements prepared, which names each one.
 	prepared int
+	// opened is when the connection opened.
+	opened time.Time = time.now()
 }
 
 // split_time_zone takes the timezone parameter out of a URL's query, since
@@ -171,6 +173,11 @@ pub fn (c &Conn) alive() bool {
 		return false
 	}
 	return C.laravel_socket_alive(i64(C.PQsocket(c.handle))) == 1
+}
+
+// opened_at is when the connection opened.
+pub fn (c &Conn) opened_at() time.Time {
+	return c.opened
 }
 
 pub fn (mut c Conn) close() {

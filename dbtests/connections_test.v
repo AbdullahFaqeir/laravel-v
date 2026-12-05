@@ -2,6 +2,7 @@ module main
 
 import context
 import os
+import time
 import laravel.db
 import laravel.db.mysql
 import laravel.db.postgres
@@ -194,4 +195,33 @@ fn test_queries_without_a_database_explain_why() {
 		return
 	}
 	assert false, 'a query without a database ran'
+}
+
+// max_lifetime replaces a connection that has been open too long, which
+// the Go port's MaxLifetime does through database/sql.
+fn test_a_connection_past_its_lifetime_is_replaced() {
+	dir := os.join_path(os.vtmp_dir(), 'laravel_lifetime_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	url := 'sqlite:' + os.join_path(dir, 'lifetime.sqlite')
+	setup := open_with(db.Connection{ url: url }, '')!
+	db.exec(setup, 'create table opens (n integer)')!
+	for lifetime, want in {
+		time.Duration(0):    1
+		30 * time.millisecond: 2
+	} {
+		db.exec(setup, 'delete from opens')!
+		ctx := open_with(db.Connection{
+			url:          url
+			init:         ['insert into opens (n) values (1)']
+			max_lifetime: lifetime
+		}, '')!
+		db.select_one[int](ctx, 'select 1')!
+		time.sleep(60 * time.millisecond)
+		db.select_one[int](ctx, 'select 1')!
+		opens := db.select_one[int](ctx, 'select count(*) from opens')!
+		assert opens == want, 'with a lifetime of ${lifetime}, ${opens} connections opened'
+	}
 }
