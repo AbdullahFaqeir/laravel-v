@@ -311,12 +311,11 @@ fn (p &Pool) finish(ctx context.Context, stmt string, start time.Time, failed ?I
 		}
 		span.end(failed)
 	}
-	if p.logger == unsafe { nil } || is_quiet(ctx) || !p.logger.enabled(.debug) {
+	if p.logger == unsafe { nil } || is_quiet(ctx) || !p.logger.enabled(ctx, log.level_debug) {
 		return
 	}
 	elapsed := f64(time.since(start).microseconds()) / 1000
-	mut logger := unsafe { p.logger }
-	logger.debug(ctx, 'query', log.attr('sql', stmt), log.attr('duration_ms', elapsed),
+	p.logger.debug(ctx, 'query', log.attr('sql', stmt), log.attr('duration_ms', elapsed),
 		log.attr('dialect', p.dialect.str()))
 }
 

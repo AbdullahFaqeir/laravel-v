@@ -44,11 +44,11 @@ fn listening(url string, mut executed Executed) !context.Context {
 			executed.durations << i64(q.duration)
 			executed.mu.unlock()
 		}
-		logger:   log.new(log.text_handler(fn [mut executed] (line string) {
+		logger:   log.new(log.new_text_handler(log.line_writer(fn [mut executed] (line string) {
 			executed.mu.lock()
 			executed.logs << line
 			executed.mu.unlock()
-		}, .debug))
+		}), level: log.level_debug))
 	})
 }
 

@@ -585,10 +585,10 @@ fn test_the_application_logger_logs_its_statements() {
 	logged := &LoggedLines{}
 	c := new(laravel.Options{
 		...db_options()
-		logger: log.new(log.text_handler(fn [logged] (line string) {
+		logger: log.new(log.new_text_handler(log.line_writer(fn [logged] (line string) {
 			mut lines := unsafe { logged }
 			lines.lines << line
-		}, .debug))
+		}), level: log.level_debug))
 	}, refresh_database: true)
 	c.seed()
 	assert logged.lines.any(it.contains('msg=query sql="insert into \\"subscribers\\"')), 'the logger logged ${logged.lines}'
