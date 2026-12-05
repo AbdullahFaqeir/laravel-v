@@ -224,7 +224,10 @@ fn register_type[F](mut found map[string]RequestRulesFn, mut seen map[string]boo
 		return
 	}
 	seen[name] = true
-	$if F is $array {
+	$if F is $array_fixed {
+		probe := F{}
+		register_field(&probe[0], mut found, mut seen)
+	} $else $if F is $array {
 		register_elem(F{}, mut found, mut seen)
 	} $else $if F is $map {
 		register_map_elem(F{}, mut found, mut seen)

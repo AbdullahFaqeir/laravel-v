@@ -1,5 +1,6 @@
 module web
 
+import context
 import time
 import laravel.date as civil
 import laravel.numeric as num
@@ -856,4 +857,189 @@ fn test_validate_into_and_query_into_accept_inline_rules() {
 	res = get_query(q, '/')
 	assert res.status == 400
 	assert json_path(res, 'errors.status.0') == '"The status field is required."'
+}
+
+// Ported from the Go port's web/validate_transform_test.go. A transform is
+// an attribute here: @[laravel.validation.Lowercase].
+
+fn tsend(h Handler, body string) Response {
+	mut r := new_request('POST', '/')
+	r.header.add_custom('Accept', 'application/json') or { panic(err) }
+	r.header.add_custom('Content-Type', 'application/json') or { panic(err) }
+	r.body = body
+	return respond(h, mut r)
+}
+
+fn tnorm(text string) string {
+	return validation.to_json(validation.decode_json(text) or { panic('bad JSON: ${text}') })
+}
+
+struct NestedContact {
+	email string @[laravel.validation.Lowercase]
+}
+
+fn (f &NestedContact) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.email, rule.required, rule.email, rule.lowercase))
+}
+
+struct EmbeddedTransform {
+	region string @[laravel.validation.Uppercase]
+}
+
+struct TransformShapes {
+	EmbeddedTransform
+	email         string                        @[laravel.validation.Lowercase]
+	country       string                        @[laravel.validation.Uppercase]
+	nickname      ?string                       @[laravel.validation.Lowercase]
+	code          validation.Sometimes[string]  @[laravel.validation.Uppercase]
+	optional_code validation.Sometimes[?string] @[json: 'optional_code'; laravel.validation.Lowercase]
+	invites       []string                      @[laravel.validation.Lowercase]
+	pair          [2]string                     @[laravel.validation.Uppercase]
+	aliases       map[string]string             @[laravel.validation.Lowercase]
+	contact       NestedContact
+}
+
+fn (f &TransformShapes) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.email, rule.required, rule.email, rule.lowercase),
+		rule.field(&f.country, rule.required, rule.size(2), rule.uppercase, rule.one_of('US',
+		'CA')), rule.field(&f.invites, rule.each(rule.email, rule.distinct)))
+}
+
+fn opt_json(v ?string) string {
+	if s := v {
+		return validation.to_json(s)
+	}
+	return 'null'
+}
+
+fn test_transforms_apply_to_strings_wrappers_collections_embedded_and_nested_structs() {
+	h := through(fn (mut r Request) Response {
+		form := r.validate[TransformShapes]() or { return fail(err) }
+		mut aliases := map[string]validation.Value{}
+		for k, v in form.aliases {
+			aliases[k] = v
+		}
+		return Response{
+			body: '{"aliases":${validation.to_json(aliases)},"code":${validation.to_json(form.code.value)},"contact":{"email":${validation.to_json(form.contact.email)}},"country":${validation.to_json(form.country)},"email":${validation.to_json(form.email)},"invites":${validation.to_json(form.invites.map(validation.Value(it)))},"nickname":${opt_json(form.nickname)},"optional_code":${opt_json(form.optional_code.value)},"pair":${validation.to_json(form.pair[..].map(validation.Value(it)))},"region":${validation.to_json(form.region)}}'
+		}
+	}, [Middleware(TrimStringsForTest{}), ConvertEmptyStringsForTest{}])
+	mut res := tsend(h, '{"region": "us-east", "email": "  Taylor@Example.COM  ", "country": "us", "nickname": "ÜBER", "code": "ab-1", "optional_code": "XyZ", "invites": ["Alice@Example.com", "BOB@EXAMPLE.COM"], "pair": ["aa", "über"], "aliases": {"Primary": "Admin@Example.com"}, "contact": {"email": "Nested@Example.com"}}')
+	assert res.status == 200, res.body
+	assert tnorm(res.body) == tnorm('{"region": "US-EAST", "email": "taylor@example.com", "country": "US", "nickname": "über", "code": "AB-1", "optional_code": "xyz", "invites": ["alice@example.com", "bob@example.com"], "pair": ["AA", "ÜBER"], "aliases": {"Primary": "admin@example.com"}, "contact": {"email": "nested@example.com"}}')
+	// distinct sees the duplicates that lower case makes.
+	res = tsend(h, '{"email": "taylor@example.com", "country": "us", "invites": ["Alice@Example.com", "alice@example.com"], "pair": ["a", "b"], "contact": {"email": "b@example.com"}}')
+	assert_invalid(res, 'invites.0', 'invites.1')
+}
+
+struct DynamicTransformForm {
+	email        string @[laravel.validation.Lowercase]
+	backup_email string @[json: 'backup_email'; laravel.validation.Lowercase]
+	role         string @[laravel.validation.Lowercase]
+	badge        string
+	note         string
+}
+
+fn (f &DynamicTransformForm) request_rules(mut r Request) !validation.Rules {
+	exact_domain := rule.func(fn (_ context.Context, f validation.Field) ! {
+		if !f.str().ends_with('@example.com') {
+			return f.fail('The :attribute domain is not allowed.')
+		}
+	})
+	mut note_rules := [validation.Rule(rule.required)]
+	if f.role == 'admin' {
+		note_rules << rule.min(5)
+	}
+	return validation.rules_for(f, rule.field(&f.email, rule.required, rule.email, rule.confirmed,
+		exact_domain), rule.field(&f.backup_email, rule.email, rule.different(&f.email)),
+		rule.field(&f.role, rule.required), rule.field(&f.badge, rule.when(f.role == 'admin',
+		rule.required)), rule.field(&f.note, ...note_rules))
+}
+
+fn test_transforms_run_before_confirmed_custom_dynamic_and_cross_field_rules() {
+	h := fn (mut r Request) Response {
+		form := r.validate[DynamicTransformForm]() or { return fail(err) }
+		return Response{
+			body: '{"backup_email":${validation.to_json(form.backup_email)},"badge":${validation.to_json(form.badge)},"email":${validation.to_json(form.email)},"note":${validation.to_json(form.note)},"role":${validation.to_json(form.role)}}'
+		}
+	}
+	mut res := tsend(h, '{"email": "Taylor@EXAMPLE.COM", "email_confirmation": "taylor@Example.com", "backup_email": "Backup@Example.com", "role": "ADMIN", "badge": "A-1", "note": "hello world"}')
+	assert res.status == 200, res.body
+	assert res.body == '{"backup_email":"backup@example.com","badge":"A-1","email":"taylor@example.com","note":"hello world","role":"admin"}'
+	res = tsend(h, '{"email": "Taylor@EXAMPLE.COM", "email_confirmation": "other@example.com", "backup_email": "taylor@example.com", "role": "ADMIN", "note": "hi"}')
+	assert_invalid(res, 'email', 'backup_email', 'badge', 'note')
+}
+
+struct BindTransformItem {
+	sku   string  @[laravel.validation.Uppercase]
+	email ?string @[laravel.validation.Lowercase]
+}
+
+struct QueryTransformFilters {
+	status  string  @[laravel.validation.Lowercase]
+	country ?string @[laravel.validation.Uppercase]
+}
+
+fn (f &QueryTransformFilters) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.status, rule.one_of('all', 'active', 'archived')))
+}
+
+fn test_transforms_apply_in_bind_middleware_and_query() {
+	capture := MiddlewareFunc{
+		f: fn (mut r Request, next Next) Response {
+			item := r.bind[BindTransformItem]() or { return fail(err) }
+			return next(mut r).with_header('X-Middleware-SKU', item.sku)
+		}
+	}
+	h := through(fn (mut r Request) Response {
+		item := r.bind[BindTransformItem]() or { return fail(err) }
+		return Response{
+			body: '{"email":${opt_json(item.email)},"sku":${validation.to_json(item.sku)}}'
+		}
+	}, [Middleware(capture)])
+	res := tsend(h, '{"sku": "ab-12", "email": "Sales@Example.com"}')
+	assert res.status == 200, res.body
+	assert res.header.get_custom('X-Middleware-SKU') or { '' } == 'AB-12'
+	assert res.body == '{"email":"sales@example.com","sku":"AB-12"}'
+	q := fn (mut r Request) Response {
+		mut f := QueryTransformFilters{
+			status: 'all'
+		}
+		r.query_into(mut f) or { return fail(err) }
+		return Response{
+			body: '{"country":${opt_json(f.country)},"status":${validation.to_json(f.status)}}'
+		}
+	}
+	mut r := new_request('GET', '/?status=ACTIVE&country=us')
+	assert respond(q, mut r).body == '{"country":"US","status":"active"}'
+	r = new_request('GET', '/?status=INVALID')
+	assert respond(q, mut r).body == '{"country":null,"status":"all"}'
+}
+
+struct EachConfirmedTransformForm {
+	tags map[string]string @[laravel.validation.Lowercase]
+}
+
+fn (f &EachConfirmedTransformForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.tags, rule.each(rule.confirmed)))
+}
+
+fn test_transformed_confirmation_scales_linearly() {
+	h := fn (mut r Request) Response {
+		r.validate[EachConfirmedTransformForm]() or { return fail(err) }
+		return no_content()
+	}
+	mut tags := []string{}
+	for i in 0 .. 900 {
+		tags << '"${i}": "a"'
+	}
+	tags << '"*_confirmation": "${'A'.repeat(200_000)}"'
+	sw := time.new_stopwatch()
+	assert tsend(h, '{"tags": {${tags.join(',')}}}').status == 422
+	assert sw.elapsed() < 2 * time.second, '${sw.elapsed()}'
+	email := fn (mut r Request) Response {
+		r.validate[DynamicTransformForm]() or { return fail(err) }
+		return no_content()
+	}
+	res := tsend(email, '{"email": "Taylor@Example.COM", "email_confirmation": {"nested": ["Taylor@Example.COM"]}, "role": "member", "note": "hello"}')
+	assert_invalid(res, 'email')
 }
