@@ -25,6 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests waits for sessions: see "What Phase 2 doesn't have yet" |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging is done (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors) |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -622,6 +623,43 @@ The Go port's web validation tests are ported in `web/validate_test.v`
 (67 tests, with its upload sniffing test), but for big integers, text
 unmarshalers, embedded interfaces and pointers, and panics, which V
 doesn't have or can't test.
+
+## Phase 4: logging (started)
+
+`laravel.log` is a port of Go's `log/slog`, which the Go port logs with:
+the same levels, attributes, groups, and text and JSON handlers. 3,000
+cases run through Go's slog (`tools/slog`) print the same bytes in V.
+
+```v
+log.from(r).info(r, 'Order placed.', log.attr('order', order.id), log.group('customer',
+	log.attr('id', user.id)))
+ctx := log.with(r, log.attr('tenant', 'acme')) // every later line carries tenant=acme
+```
+
+The application builds its logger from LOG_CHANNEL as the Go port does:
+`stderr`, `stdout`, `daily` (a file a day in `storage/logs`, keeping
+LOG_DAILY_DAYS of them) and `laravel-cloud-socket`, with LOG_LEVEL,
+LOG_FORMAT and each channel's own LOG_<NAME>_LEVEL and LOG_<NAME>_FORMAT.
+JSON lines have UTC times, lowercase levels, `message`, and `log.with`
+values under `context`. Every line logged with a request's context carries
+its `request_id` (and Laravel Cloud's `cloud_request_id`), and a command's
+lines carry `command`. Each request is logged with its status and
+duration, as a short line on a local terminal; server errors and failed
+commands are reported at the error level with their type; a command's
+report is left out of the terminal, where the console prints it.
+`Options.logger` replaces the logger and `Options.log_handler` wraps it.
+`laravel.terminal` paints console output with the Go port's tones.
+
+Where it differs from the Go port:
+
+- A level for a package (`LOG_LEVEL=info,sms=debug`) applies to a logger
+  that names its package with `in_package('app/sms')`: V can't see who
+  called a function. Database statements are logged as `laravel/db`.
+- A time.Duration is a number to V, so `log.attr` logs it as one; write
+  `log.duration(key, d)` for Go's 1.5s.
+- Lines carry no `trace_id` and `span_id`, and records aren't added to
+  spans as events: `laravel.tracing` has no span IDs yet. A reported error
+  has no `location` or `stack`, which Go reads from its runtime.
 
 ## Differences from the Go port
 

@@ -107,6 +107,8 @@ pub mut:
 	server   Server
 	database Database
 	hashing  Hashing
+	log      Log
+	cloud    LaravelCloud
 }
 
 // Hashing holds the password hashing configuration.
@@ -185,6 +187,10 @@ pub fn from_env(mut env Env) Config {
 		}
 		hashing:  Hashing{
 			rounds: env.value('BCRYPT_ROUNDS', 12, parse_rounds)
+		}
+		log:      log_from_env(mut env)
+		cloud:    LaravelCloud{
+			socket: env.string('LARAVEL_CLOUD_LOG_SOCKET', 'unix:///tmp/cloud-init.sock')
 		}
 	}
 }
