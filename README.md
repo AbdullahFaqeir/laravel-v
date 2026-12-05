@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation: the rules, messages, labels, nested and wildcard fields and database rules are done; typed request input is next |
+| 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation: the rules, messages, labels, nested and wildcard fields, database rules and typed request input are done; upload content detection is next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
