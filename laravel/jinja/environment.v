@@ -1,0 +1,254 @@
+module jinja
+
+// The environment: templates, filters, tests and globals, as MiniJinja's.
+
+const max_recursion_depth = 500
+
+pub type FormatterFn = fn (mut out Output, state &State, value Value) !
+
+pub type UnknownMethodFn = fn (mut state State, value Value, name string, args []Value) !Value
+
+// LoaderFn returns a template's source, and false when there is none.
+pub type LoaderFn = fn (name string) !(string, bool)
+
+pub type PathJoinFn = fn (name string, parent string) string
+
+pub type AutoEscapeFn = fn (name string) AutoEscape
+
+@[heap]
+pub struct Environment {
+pub mut:
+	filters                 map[string]Value
+	tests                   map[string]Value
+	globals                 map[string]Value
+	undefined_behavior      UndefinedBehavior
+	debug                   bool = true
+	recursion_limit         int  = max_recursion_depth
+	ws_config               WhitespaceConfig
+	default_auto_escape     AutoEscapeFn = default_auto_escape_callback
+	formatter               FormatterFn  = unsafe { nil }
+	unknown_method_callback ?UnknownMethodFn
+	path_join_callback      ?PathJoinFn
+	loader                  ?LoaderFn
+mut:
+	templates map[string]&CompiledTemplate
+}
+
+// new_environment returns an environment with the built-in filters,
+// tests and functions, as MiniJinja's Environment::new.
+pub fn new_environment() &Environment {
+	return &Environment{
+		filters: builtin_filters()
+		tests:   builtin_tests()
+		globals: builtin_globals()
+	}
+}
+
+// default_auto_escape_callback escapes HTML for .html, .htm and .xml
+// templates and JSON for .json, .json5, .js, .yaml and .yml ones, looking
+// past a .j2, .jinja2 or .jinja ending.
+pub fn default_auto_escape_callback(name string) AutoEscape {
+	mut n := name
+	for ext in ['.j2', '.jinja2', '.jinja'] {
+		if n.ends_with(ext) {
+			n = n[..n.len - ext.len]
+			break
+		}
+	}
+	last := n.all_after_last('.')
+	return match last {
+		'html', 'htm', 'xml' { .html }
+		'json', 'json5', 'js', 'yaml', 'yml' { .json }
+		else { .none_ }
+	}
+}
+
+// add_template compiles a template and keeps it under a name.
+pub fn (mut e Environment) add_template(name string, source string) ! {
+	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	e.templates[name] = t
+}
+
+pub fn (mut e Environment) remove_template(name string) {
+	e.templates.delete(name)
+}
+
+pub fn (mut e Environment) clear_templates() {
+	e.templates = map[string]&CompiledTemplate{}
+}
+
+pub fn (mut e Environment) set_loader(f LoaderFn) {
+	e.loader = f
+}
+
+pub fn (mut e Environment) add_filter(name string, f fn (mut state State, args []Value) !Value) {
+	e.filters[name] = from_function(name, f)
+}
+
+pub fn (mut e Environment) add_test(name string, f fn (mut state State, args []Value) !Value) {
+	e.tests[name] = from_function(name, f)
+}
+
+pub fn (mut e Environment) add_function(name string, f fn (mut state State, args []Value) !Value) {
+	e.globals[name] = from_function(name, f)
+}
+
+pub fn (mut e Environment) add_global(name string, value Value) {
+	e.globals[name] = value
+}
+
+// get_template returns a template by name, loading and compiling it with
+// the loader the first time.
+pub fn (mut e Environment) get_template(name string) !&Template {
+	if t := e.templates[name] {
+		return &Template{
+			env:      e
+			compiled: t
+		}
+	}
+	loader := e.loader or { return new_not_found(name) }
+	source, found := loader(name)!
+	if !found {
+		return new_not_found(name)
+	}
+	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	e.templates[name] = t
+	return &Template{
+		env:      e
+		compiled: t
+	}
+}
+
+// template_from_named_str compiles a template that isn't kept.
+pub fn (e &Environment) template_from_named_str(name string, source string) !&Template {
+	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	return &Template{
+		env:      unsafe { e }
+		compiled: t
+		owned:    true
+	}
+}
+
+pub fn (e &Environment) template_from_str(source string) !&Template {
+	return e.template_from_named_str('<string>', source)
+}
+
+pub fn (e &Environment) render_str(source string, ctx Value) !string {
+	t := e.template_from_str(source)!
+	return t.render(ctx)
+}
+
+fn (e &Environment) get_global(name string) ?Value {
+	return e.globals[name] or { return none }
+}
+
+fn (e &Environment) get_filter(name string) ?Value {
+	return e.filters[name] or { return none }
+}
+
+fn (e &Environment) get_test(name string) ?Value {
+	return e.tests[name] or { return none }
+}
+
+fn (e &Environment) initial_auto_escape(name string) AutoEscape {
+	return e.default_auto_escape(name)
+}
+
+// format prints a value with the environment's formatter.
+fn (e &Environment) format(value Value, state &State, mut out Output) ! {
+	if (e.undefined_behavior == .strict || e.undefined_behavior == .semi_strict)
+		&& value.repr == .undefined && !value.flag {
+		return error_of(.undefined_error)
+	}
+	if e.formatter == unsafe { nil } {
+		write_escaped(mut out, state.auto_escape, value)!
+		return
+	}
+	e.formatter(mut out, state, value)!
+}
+
+fn (e &Environment) join_template_path(name string, parent string) string {
+	if cb := e.path_join_callback {
+		return cb(name, parent)
+	}
+	return name
+}
+
+// compile_expression compiles an expression, such as `user.age > 18`.
+pub fn (e &Environment) compile_expression(expr string) !&Expression {
+	ast := parse_expr(expr) or {
+		mut te := as_template_error(err)
+		te.debug_info = &DebugInfo{
+			template_source: expr
+		}
+		return te
+	}
+	mut g := new_code_generator('<expression>', expr)
+	g.compile_expr(ast)
+	instructions, _ := g.finish()
+	return &Expression{
+		env:          unsafe { e }
+		instructions: instructions
+	}
+}
+
+fn sorted_keys(m map[string]Value) []string {
+	mut keys := m.keys()
+	keys.sort()
+	return keys
+}
+
+// debug is the environment as Rust's alternate Debug writes it at a
+// depth, for debug().
+fn (e &Environment) debug(depth int) string {
+	pad := '    '.repeat(depth)
+	inner := '    '.repeat(depth + 1)
+	item := '    '.repeat(depth + 2)
+	mut lines := ['Environment {']
+	globals := sorted_keys(e.globals)
+	if globals.len == 0 {
+		lines << '${inner}globals: {},'
+	} else {
+		lines << '${inner}globals: {'
+		for k in globals {
+			lines << '${item}${debug_str(k)}: ${pretty_debug(e.globals[k] or { undefined }, depth + 2)},'
+		}
+		lines << '${inner}},'
+	}
+	for label, names in {
+		'tests':     sorted_keys(e.tests)
+		'filters':   sorted_keys(e.filters)
+		'templates': e.template_names()
+	} {
+		if names.len == 0 {
+			lines << '${inner}${label}: [],'
+			continue
+		}
+		lines << '${inner}${label}: ['
+		for n in names {
+			lines << '${item}${debug_str(n)},'
+		}
+		lines << '${inner}],'
+	}
+	lines << '${pad}}'
+	return lines.join('\n')
+}
+
+fn (e &Environment) template_names() []string {
+	mut names := e.templates.keys()
+	names.sort()
+	return names
+}
+
+// Expression is a compiled expression.
+pub struct Expression {
+	env          &Environment
+	instructions &Instructions
+}
+
+// eval evaluates the expression with a context.
+pub fn (x &Expression) eval(ctx Value) !Value {
+	mut out := null_output()
+	rv, _ := vm_eval(x.env, x.instructions, ctx, map[string]&Instructions{}, mut out, .none_)!
+	return rv
+}
