@@ -5,6 +5,8 @@ module db
 
 import json2
 import time
+import laravel.date as civil
+import laravel.numeric
 
 // Null is SQL NULL.
 pub struct Null {}
@@ -87,6 +89,8 @@ pub type Value = Clock
 	| Raw
 	| Vector
 	| []u8
+	| civil.Date
+	| numeric.Decimal
 	| bool
 	| f64
 	| i64
@@ -185,6 +189,10 @@ pub fn normalize(v Value) Value {
 		u64 { if v <= u64(max_i64) { Value(i64(v)) } else { Value(v.str()) } }
 		Vector { Value(v.text()) }
 		Json { Value(v.text) }
+		// A decimal binds as its text, so no digit is lost, and a date as
+		// YYYY-MM-DD, as the Go port's types bind.
+		numeric.Decimal { Value(v.str()) }
+		civil.Date { Value(v.str()) }
 		else { v }
 	}
 }

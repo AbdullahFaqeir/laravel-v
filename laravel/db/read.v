@@ -221,7 +221,7 @@ pub fn (q Query) count_distinct(ctx context.Context, column string) !i64 {
 
 // sum adds up a column and returns the total as the type in brackets:
 // q.sum[i64](r, 'votes')!. It is 0 when no row matches. Read a decimal
-// column's total as a string to keep every digit.
+// column's total as a numeric.Decimal to keep every digit.
 pub fn (q Query) sum[T](ctx context.Context, column string) !T {
 	return read[T](q.aggregate(ctx, 'coalesce(sum(%s), 0)', column)!, Source{})
 }
