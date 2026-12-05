@@ -407,6 +407,41 @@ fn test_rules() {
 			})
 			data:  '{"agree": "on"}'
 		},
+		RuleCase{
+			name:  'date_format takes Go layouts and names them in its message'
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field(&o.starts_on, date_format('02/01/2006', '2006-01-02')),
+					field(&o.ends_on, date_format('02/01/2006', '2006-01-02')),
+					field(&o.street, date_format('Jan _2 15:04'))]
+			})
+			data:  '{"starts_on": "29/02/2024", "ends_on": "29/02/2023", "street": "Feb  3 09:30"}'
+			want:  {
+				'ends_on': ['The ends on field must match the format 02/01/2006, 2006-01-02.']
+			}
+		},
+		RuleCase{
+			name:  'date_format fails text that parses but formats otherwise'
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field(&o.starts_on, date_format('02/01/2006')), field(&o.age, date_format('2006'))]
+			})
+			data:  '{"starts_on": "1/02/2024", "age": 2024}'
+			want:  {
+				'starts_on': ['The starts on field must match the format 02/01/2006.']
+				'age':       ['The age field must match the format 2006.']
+			}
+		},
+		RuleCase{
+			name:  'timezone takes IANA names and UTC, not Local or links that Go lacks'
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field(&o.name, timezone), field(&o.street, timezone),
+					field(&o.delivery, timezone), field(&o.email, timezone), field_named('bio', timezone)]
+			})
+			data:  '{"name": "America/Chicago", "street": "UTC", "delivery": "Local", "email": "america/chicago", "bio": "Etc/GMT+5"}'
+			want:  {
+				'delivery': ['The delivery field must be a valid timezone.']
+				'email':    ['The email field must be a valid timezone.']
+			}
+		},
 	]
 	for c in cases {
 		got := check(c.rules, c.data)

@@ -1,5 +1,6 @@
 module rule
 
+import laravel.unicode
 import laravel.validation
 
 // file needs the field to be an upload.
@@ -97,8 +98,8 @@ fn eq_fold(a string, b string) bool {
 		if ra[i] == rb[i] {
 			continue
 		}
-		if validation.to_lower(ra[i]) != validation.to_lower(rb[i])
-			&& validation.to_upper(ra[i]) != validation.to_upper(rb[i]) {
+		if unicode.to_lower(ra[i]) != unicode.to_lower(rb[i])
+			&& unicode.to_upper(ra[i]) != unicode.to_upper(rb[i]) {
 			return false
 		}
 	}

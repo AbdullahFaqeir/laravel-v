@@ -1,6 +1,7 @@
 module rule
 
 import laravel.numeric as num
+import laravel.regexp
 import laravel.validation
 
 // uuid needs a hyphenated UUID of 36 characters.
@@ -692,4 +693,31 @@ fn (p &JsonCheck) hex4(at int) ?int {
 		v = v * 16 + int(hex_value(c))
 	}
 	return v
+}
+
+// regex needs text that matches the regular expression, written in the
+// syntax of Go's regexp package (RE2). It panics when the pattern doesn't
+// parse.
+pub fn regex(pattern string) Check {
+	compiled := regexp.must_compile(pattern)
+	return Check{
+		name:   'regex'
+		passes: fn [compiled] (f validation.Field) bool {
+			value := text_of(f) or { return false }
+			return compiled.match_string(value)
+		}
+	}
+}
+
+// not_regex needs text that doesn't match the regular expression. It
+// panics when the pattern doesn't parse.
+pub fn not_regex(pattern string) Check {
+	compiled := regexp.must_compile(pattern)
+	return Check{
+		name:   'not_regex'
+		passes: fn [compiled] (f validation.Field) bool {
+			value := text_of(f) or { return false }
+			return !compiled.match_string(value)
+		}
+	}
 }

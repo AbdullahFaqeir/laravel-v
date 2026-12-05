@@ -25,6 +25,44 @@ pub const date_time = Check{
 	}
 }
 
+// date_format needs text that matches one of the Go time layouts (as Go's
+// time.Parse takes them) exactly: it parses with the layout and formats back
+// to the same text. date_format('02/01/2006') passes "29/02/2024" and fails
+// "29/02/2023" and "1/02/2024".
+pub fn date_format(layouts ...string) Check {
+	return Check{
+		name:    'date_format'
+		passes:  fn [layouts] (f validation.Field) bool {
+			txt := string_value(f.value) or { return false }
+			for layout in layouts {
+				t := parse_layout(layout, txt) or { continue }
+				if format_layout(t, layout) == txt {
+					return true
+				}
+			}
+			return false
+		}
+		replace: fixed({
+			'format': layouts.join(', ')
+		})
+	}
+}
+
+// timezone needs a time zone name from the IANA database, such as
+// "America/Chicago", as Go's time.LoadLocation takes it: the names of Go
+// 1.27's embedded database (tzdata 2026c) and UTC. Empty text and "Local"
+// fail.
+pub const timezone = Check{
+	name:   'timezone'
+	passes: fn (f validation.Field) bool {
+		name := string_value(f.value) or { return false }
+		if name == '' || name == 'Local' {
+			return false
+		}
+		return name == 'UTC' || name in timezone_names
+	}
+}
+
 // after_today needs a date after today. Today is the application clock's
 // date in UTC, and a timestamp counts by its date in UTC.
 pub const after_today = today_rule('after_today', fn (order int) bool {

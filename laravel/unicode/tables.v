@@ -1,6 +1,6 @@
 // Code generated from Go 1.27's unicode package (Unicode 17.0.0); DO NOT EDIT.
 
-module validation
+module unicode
 
 const letter_ranges = [
 	u32(0x41), 0x5A, u32(0x61), 0x7A, u32(0xAA), 0xAA, u32(0xB5), 0xB5, u32(0xBA), 0xBA, u32(0xC0), 0xD6,

@@ -1,6 +1,7 @@
 module rule
 
 import laravel.idna
+import laravel.unicode
 import laravel.validation
 
 // email needs one email address, such as taylor@example.com. Unicode and
@@ -33,7 +34,7 @@ pub fn url_schemes(schemes ...string) Check {
 
 fn valid_email(text string) bool {
 	for r in validation.runes_of(text) {
-		if validation.is_control(r) {
+		if unicode.is_control(r) {
 			return false
 		}
 	}
@@ -106,7 +107,7 @@ fn valid_url(text string, schemes []string) bool {
 	for r in validation.runes_of(text) {
 		if (r < 0x80 && !((r >= `a` && r <= `z`) || (r >= `A` && r <= `Z`)
 			|| (r >= `0` && r <= `9`) || "!$&'()*+,-./:;=?@_~%#[]".contains_u8(u8(r))))
-			|| validation.is_control(r) || validation.is_space(r) {
+			|| unicode.is_control(r) || validation.is_space(r) {
 			return false
 		}
 	}
