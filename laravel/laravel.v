@@ -3,6 +3,7 @@ module laravel
 
 import context
 import os
+import laravel.auth
 import laravel.cache
 import laravel.config
 import laravel.console
@@ -378,6 +379,9 @@ pub fn new(opts Options) !&Application {
 	mut problems := env.problems()
 	problems << log_problems
 	problems << table.compile()
+	problems << auth.check_pages(fn [table] (name string) ?string {
+		return table.lookup(name)
+	})
 	problems << database_problems
 	problems << provider_problems
 	problems << users_problems
