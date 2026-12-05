@@ -1714,3 +1714,562 @@ fn test_a_huge_decimal_mantissa_fails_quickly() {
 	elapsed := time.since(start)
 	assert elapsed < time.second, 'validating a huge decimal took ${elapsed}'
 }
+
+// Ported from the Go port's web/validate_query_test.go: query_into keeps
+// a field's default when what the query sent fails an optional rule, and
+// checks the rules against the defaults it keeps. V has no big integer
+// field type and can't embed a pointer, so Go's big.Int case and its
+// embedded *NestedEmbedPaging (embedded by value here) differ.
+
+// form_json writes a bound form as Go's web.JSON writes a struct: fields
+// by their input names, a Sometimes as its value, nil as null.
+fn form_json[T](f &T) string {
+	return shape_json(voidptr(f), validation.shape_of[T]())
+}
+
+fn shape_json(ptr voidptr, s &validation.Shape) string {
+	match s.kind {
+		.pointer, .option {
+			target := s.deref(ptr)
+			if isnil(target) {
+				return 'null'
+			}
+			return shape_json(target, s.elem)
+		}
+		.sometimes {
+			return shape_json(ptr, s.elem)
+		}
+		.list {
+			mut items := []string{}
+			for i in 0 .. s.list_len(ptr) {
+				items << shape_json(s.list_at(ptr, i), s.elem)
+			}
+			return '[' + items.join(',') + ']'
+		}
+		.array {
+			mut items := []string{}
+			for i in 0 .. s.len {
+				items << shape_json(validation.at(ptr, i * s.elem.size), s.elem)
+			}
+			return '[' + items.join(',') + ']'
+		}
+		.dict {
+			mut items := []string{}
+			for key in s.map_keys(ptr) {
+				items << validation.to_json(key) + ':' + shape_json(s.map_at(ptr, key), s.elem)
+			}
+			return '{' + items.join(',') + '}'
+		}
+		.structure {
+			mut items := []string{}
+			for field in s.named {
+				items << validation.to_json(field.name) + ':' +
+					shape_json(validation.at(ptr, field.offset), field.shape)
+			}
+			return '{' + items.join(',') + '}'
+		}
+		else {
+			return validation.to_json(s.read(ptr))
+		}
+	}
+}
+
+fn query_into_handler[T](defaults fn () T) Handler {
+	return fn [defaults] [T](mut r Request) Response {
+		mut form := defaults()
+		r.query_into(mut form) or { return fail(err) }
+		return Response{
+			body: form_json(&form)
+		}
+	}
+}
+
+// query_ok sends a GET and checks for a 200 with the JSON want.
+fn query_ok(h Handler, target string, want string) {
+	res := get_query(h, target)
+	assert res.status == 200, '${target}: ${res.body}'
+	assert norm(res.body) == norm(want), target
+}
+
+// query_bad sends a GET and checks for a 400 with want at path.
+fn query_bad(h Handler, target string, path string, want string) {
+	res := get_query(h, target)
+	assert res.status == 400, '${target}: ${res.body}'
+	assert json_path(res, path) == norm(want), target
+}
+
+fn jan(day int) civil.Date {
+	return civil.Date{
+		year:  2026
+		month: 1
+		day:   day
+	}
+}
+
+struct QueryBlankDefaultForm {
+	mode   string
+	status ?string
+	role   validation.Sometimes[string]
+	secret string
+}
+
+fn (f &QueryBlankDefaultForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.mode, rule.one_of('strict', 'relaxed')), rule.field(&f.secret,
+		rule.when(f.mode == 'strict', rule.required)))
+}
+
+fn test_query_into_keeps_text_defaults_on_blanks_without_convert_empty_strings() {
+	h := query_into_handler(fn () QueryBlankDefaultForm {
+		return QueryBlankDefaultForm{
+			mode:   'strict'
+			status: 'active'
+			role:   validation.Sometimes[string]{
+				value:   'user'
+				present: true
+			}
+		}
+	})
+	for target in ['/?mode=', '/?mode=%20%20', '/?mode=&secret='] {
+		query_bad(h, target, 'errors.secret', '["The secret field is required."]')
+	}
+	query_ok(h, '/?mode=&status=&role=&secret=ok', '{"mode":"strict","status":"active","role":"user","secret":"ok"}')
+	query_ok(h, '/?mode=relaxed&status=paused&role=admin', '{"mode":"relaxed","status":"paused","role":"admin","secret":""}')
+}
+
+struct QueryF32DecimalForm {
+	step f32
+	page int
+}
+
+fn (f &QueryF32DecimalForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.step, rule.decimal(1), rule.multiple_of(0.1)),
+		rule.field(&f.page, rule.min(1)))
+}
+
+fn test_query_into_keeps_an_f32_defaults_precision_for_decimal() {
+	h := query_into_handler(fn () QueryF32DecimalForm {
+		return QueryF32DecimalForm{
+			step: f32(0.1)
+			page: 1
+		}
+	})
+	query_ok(h, '/', '{"step":0.1,"page":1}')
+	query_ok(h, '/?page=2', '{"step":0.1,"page":2}')
+	query_ok(h, '/?step=0.25&page=3', '{"step":0.1,"page":3}')
+	query_ok(h, '/?step=0.5&page=4', '{"step":0.5,"page":4}')
+}
+
+struct NestedQueryRangeDiff {
+	min int
+	max int
+}
+
+fn (r &NestedQueryRangeDiff) rules() validation.Rules {
+	return validation.rules_for(r, rule.field(&r.max, rule.different(&r.min)))
+}
+
+struct NestedQueryRangeGte {
+	min int
+	max int
+}
+
+fn (r &NestedQueryRangeGte) rules() validation.Rules {
+	return validation.rules_for(r, rule.field(&r.max, rule.gte(&r.min)))
+}
+
+struct NestedQuerySearch {
+	range NestedQueryRangeDiff
+	limit int
+}
+
+fn (s &NestedQuerySearch) rules() validation.Rules {
+	return validation.rules_for(s, rule.field(&s.limit, rule.required, rule.different(&s.range.min)))
+}
+
+struct NestedQuerySearchGte {
+	range NestedQueryRangeGte
+}
+
+struct NestedQueryPtrSearch {
+	range ?&NestedQueryRangeGte
+}
+
+fn test_query_into_keeps_nested_struct_defaults_when_partly_sent() {
+	diff := query_into_handler(fn () NestedQuerySearch {
+		return NestedQuerySearch{
+			range: NestedQueryRangeDiff{
+				min: 10
+				max: 20
+			}
+			limit: 5
+		}
+	})
+	query_ok(diff, '/?range[max]=10&limit=5', '{"range":{"min":10,"max":20},"limit":5}')
+	query_bad(diff, '/?range[max]=30&limit=10', 'errors.limit', '["The limit field and range.min must be different."]')
+	gte := query_into_handler(fn () NestedQuerySearchGte {
+		return NestedQuerySearchGte{
+			range: NestedQueryRangeGte{
+				min: 10
+				max: 20
+			}
+		}
+	})
+	query_ok(gte, '/?range[max]=25', '{"range":{"min":10,"max":25}}')
+	query_ok(gte, '/?range[max]=5', '{"range":{"min":10,"max":20}}')
+	shared := &NestedQueryRangeGte{
+		min: 10
+		max: 20
+	}
+	ptr := query_into_handler(fn [shared] () NestedQueryPtrSearch {
+		return NestedQueryPtrSearch{
+			range: shared
+		}
+	})
+	query_ok(ptr, '/?range[max]=25', '{"range":{"min":10,"max":25}}')
+	query_ok(ptr, '/?range[max]=5', '{"range":{"min":10,"max":20}}')
+	assert shared.min == 10 && shared.max == 20, 'the shared range changed to ${shared}'
+}
+
+struct NestedEmbedPaging {
+	page     int
+	per_page int
+}
+
+fn (p &NestedEmbedPaging) rules() validation.Rules {
+	return validation.rules_for(p, rule.field(&p.page, rule.min(1), rule.max(100), rule.different(&p.per_page)),
+		rule.field(&p.per_page, rule.min(1), rule.max(100)))
+}
+
+struct NestedEmbedFilter {
+	NestedEmbedPaging
+	sort string
+}
+
+struct NestedEmbedSearch {
+	filter NestedEmbedFilter
+}
+
+fn test_query_into_keeps_embedded_struct_defaults() {
+	h := query_into_handler(fn () NestedEmbedSearch {
+		return NestedEmbedSearch{
+			filter: NestedEmbedFilter{
+				NestedEmbedPaging: NestedEmbedPaging{
+					page:     1
+					per_page: 20
+				}
+				sort:              'asc'
+			}
+		}
+	})
+	query_ok(h, '/?filter[page]=999999', '{"filter":{"page":1,"per_page":20,"sort":"asc"}}')
+	query_ok(h, '/?filter[page]=20', '{"filter":{"page":1,"per_page":20,"sort":"asc"}}')
+	query_ok(h, '/?filter[page]=5', '{"filter":{"page":5,"per_page":20,"sort":"asc"}}')
+}
+
+struct SometimesRangeForm {
+	range validation.Sometimes[NestedQueryRangeDiff]
+}
+
+struct SometimesPtrRangeForm {
+	range validation.Sometimes[?&NestedQueryRangeDiff]
+}
+
+fn sometimes_range_json(present bool, r NestedQueryRangeDiff) string {
+	return '{"max":${r.max},"min":${r.min},"present":${present}}'
+}
+
+fn test_query_into_keeps_sometimes_struct_defaults() {
+	val := fn (mut r Request) Response {
+		mut f := SometimesRangeForm{
+			range: validation.Sometimes[NestedQueryRangeDiff]{
+				value:   NestedQueryRangeDiff{
+					min: 50
+					max: 100
+				}
+				present: true
+			}
+		}
+		r.query_into(mut f) or { return fail(err) }
+		return Response{
+			body: sometimes_range_json(f.range.present, f.range.value)
+		}
+	}
+	query_ok(val, '/?range[max]=50', '{"present":true,"min":50,"max":100}')
+	query_ok(val, '/?range[max]=75', '{"present":true,"min":50,"max":75}')
+	shared := &NestedQueryRangeDiff{
+		min: 50
+		max: 100
+	}
+	ptr := fn [shared] (mut r Request) Response {
+		mut f := SometimesPtrRangeForm{
+			range: validation.Sometimes[?&NestedQueryRangeDiff]{
+				value:   shared
+				present: true
+			}
+		}
+		r.query_into(mut f) or { return fail(err) }
+		value := f.range.value or { return Response{
+			body: 'nil'
+		} }
+		return Response{
+			body: sometimes_range_json(f.range.present, *value)
+		}
+	}
+	query_ok(ptr, '/?range[max]=50', '{"present":true,"min":50,"max":100}')
+	query_ok(ptr, '/?range[max]=75', '{"present":true,"min":50,"max":75}')
+	assert shared.max == 100, 'the shared range changed to ${shared}'
+	absent := fn (mut r Request) Response {
+		mut f := SometimesRangeForm{
+			range: validation.Sometimes[NestedQueryRangeDiff]{
+				value: NestedQueryRangeDiff{
+					min: 50
+					max: 100
+				}
+			}
+		}
+		r.query_into(mut f) or { return fail(err) }
+		return Response{
+			body: sometimes_range_json(f.range.present, f.range.value)
+		}
+	}
+	query_ok(absent, '/?range[max]=50', '{"present":true,"min":0,"max":50}')
+}
+
+struct QueryRequiredDateRange {
+	start civil.Date
+	end   civil.Date
+}
+
+fn (d &QueryRequiredDateRange) rules() validation.Rules {
+	return validation.rules_for(d, rule.field(&d.start, rule.required), rule.field(&d.end,
+		rule.required, rule.after_or_equal(&d.start)))
+}
+
+struct QueryDateRangeRequiredStart {
+	start civil.Date
+	end   civil.Date
+}
+
+fn (q &QueryDateRangeRequiredStart) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.start, rule.required), rule.field(&q.end,
+		rule.after_or_equal(&q.start)))
+}
+
+struct QueryPtrNestedRequiredForm {
+	page  int
+	range ?&QueryRequiredDateRange
+}
+
+struct QueryPtrNestedPartialForm {
+	page  int
+	range ?&QueryDateRangeRequiredStart
+}
+
+struct QueryPtrNestedStrictParentForm {
+	range ?&QueryRequiredDateRange
+}
+
+fn (f &QueryPtrNestedStrictParentForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field_named('range', rule.required))
+}
+
+fn test_query_into_allows_left_out_nested_pointer_defaults_with_required() {
+	h := query_into_handler(fn () QueryPtrNestedRequiredForm {
+		return QueryPtrNestedRequiredForm{
+			page:  1
+			range: &QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}
+		}
+	})
+	query_ok(h, '/', '{"page":1,"range":{"start":"2026-01-01","end":"2026-01-31"}}')
+	query_ok(h, '/?page=2', '{"page":2,"range":{"start":"2026-01-01","end":"2026-01-31"}}')
+	query_ok(h, '/?range[start]=2026-01-10&range[end]=2026-01-20', '{"page":1,"range":{"start":"2026-01-10","end":"2026-01-20"}}')
+	query_ok(h, '/?range[start]=2026-01-10', '{"page":1,"range":{"start":"2026-01-01","end":"2026-01-31"}}')
+	partial := query_into_handler(fn () QueryPtrNestedPartialForm {
+		return QueryPtrNestedPartialForm{
+			page:  1
+			range: &QueryDateRangeRequiredStart{
+				start: jan(1)
+				end:   jan(31)
+			}
+		}
+	})
+	query_ok(partial, '/?range[start]=2026-01-10', '{"page":1,"range":{"start":"2026-01-10","end":"2026-01-31"}}')
+	query_ok(partial, '/?range[start]=2026-02-10', '{"page":1,"range":{"start":"2026-01-01","end":"2026-01-31"}}')
+	empty := query_into_handler(fn () QueryPtrNestedRequiredForm {
+		return QueryPtrNestedRequiredForm{
+			range: &QueryRequiredDateRange{}
+		}
+	})
+	res := get_query(empty, '/')
+	assert res.status == 200, res.body
+	assert json_path(res, 'range') != 'null'
+	strict := query_into_handler(fn () QueryPtrNestedStrictParentForm {
+		return QueryPtrNestedStrictParentForm{
+			range: &QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}
+		}
+	})
+	query_bad(strict, '/', 'errors.range', '["The range field is required."]')
+	post := fn (mut r Request) Response {
+		mut f := QueryPtrNestedRequiredForm{
+			range: &QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}
+		}
+		r.validate_into(mut f) or { return fail(err) }
+		nil_range := if _ := f.range { false } else { true }
+		return Response{
+			body: '{"nil_range":${nil_range}}'
+		}
+	}
+	got := post_json(post, '/', '{}')
+	assert got.status == 200, got.body
+	assert got.body == '{"nil_range":true}'
+	assert_invalid(post_json(post, '/', '{"range": {"start": "2026-01-10"}}'), 'range.end')
+}
+
+struct QueryArrayRequiredStructForm {
+	page   int
+	ranges [2]QueryRequiredDateRange
+	tags   [2]string
+}
+
+fn (f &QueryArrayRequiredStructForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.tags, rule.each(rule.required, rule.min(1))))
+}
+
+struct QueryArrayZeroElementForm {
+	codes [2]int
+}
+
+fn (f &QueryArrayZeroElementForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.codes, rule.each(rule.min(1))))
+}
+
+struct QueryArrayStrictParentForm {
+	ranges [2]QueryRequiredDateRange
+}
+
+fn (f &QueryArrayStrictParentForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.ranges, rule.required))
+}
+
+fn test_query_into_keeps_left_out_fixed_array_defaults() {
+	h := fn (mut r Request) Response {
+		mut f := QueryArrayRequiredStructForm{
+			page:   1
+			ranges: [QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}, QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}]!
+			tags:   ['a', 'b']!
+		}
+		r.query_into(mut f) or { return fail(err) }
+		return Response{
+			body: '{"page":${f.page},"tags":["${f.tags[0]}","${f.tags[1]}"]}'
+		}
+	}
+	query_ok(h, '/', '{"page":1,"tags":["a","b"]}')
+	query_ok(h, '/?page=2', '{"page":2,"tags":["a","b"]}')
+	zero_elem := query_into_handler(fn () QueryArrayZeroElementForm {
+		return QueryArrayZeroElementForm{
+			codes: [0, 5]!
+		}
+	})
+	query_bad(zero_elem, '/', 'errors', '{"codes.0":["The codes.0 field must be at least 1."]}')
+	unset := query_into_handler(fn () QueryArrayZeroElementForm {
+		return QueryArrayZeroElementForm{}
+	})
+	query_ok(unset, '/', '{"codes":[0,0]}')
+	strict := query_into_handler(fn () QueryArrayStrictParentForm {
+		return QueryArrayStrictParentForm{
+			ranges: [QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}, QueryRequiredDateRange{
+				start: jan(1)
+				end:   jan(31)
+			}]!
+		}
+	})
+	query_bad(strict, '/', 'errors.ranges', '["The ranges field is required."]')
+}
+
+struct QueryArrayRange {
+	min int
+	max int
+}
+
+fn (rg &QueryArrayRange) rules() validation.Rules {
+	return validation.rules_for(rg, rule.field(&rg.max, rule.different(&rg.min), rule.func(fn (_ context.Context, f validation.Field) ! {
+		raw, ok := validation.child_of(f.input(), 'cap')
+		if !ok {
+			return
+		}
+		limit := validation.field_of(raw).number() or { return }
+		if val := f.number() {
+			if val > limit {
+				return f.fail('The :attribute exceeds cap.')
+			}
+		}
+	})))
+}
+
+struct QueryArrayStructForm {
+	cap    int
+	ranges [2]QueryArrayRange
+}
+
+struct QueryArrayPtrStructForm {
+	cap    int
+	ranges [2]?&QueryArrayRange
+}
+
+fn test_fixed_array_structs_clear_stale_defaults_and_validate_slots_left_out() {
+	val := query_into_handler(fn () QueryArrayStructForm {
+		return QueryArrayStructForm{
+			cap:    200
+			ranges: [QueryArrayRange{
+				min: 50
+				max: 100
+			}, QueryArrayRange{
+				min: 60
+				max: 120
+			}]!
+		}
+	})
+	cleared := '{"cap":200,"ranges":[{"min":0,"max":50},{"min":0,"max":0}]}'
+	kept := '{"cap":200,"ranges":[{"min":50,"max":100},{"min":60,"max":120}]}'
+	query_ok(val, '/?ranges[0][max]=50', cleared)
+	query_ok(val, '/?ranges[1][max]=50', cleared)
+	query_ok(val, '/?ranges[0][min]=30&ranges[0][max]=30', kept)
+	query_ok(val, '/?cap=10', kept)
+	query_ok(val, '/?cap=150', '{"cap":150,"ranges":[{"min":50,"max":100},{"min":60,"max":120}]}')
+	shared0 := &QueryArrayRange{
+		min: 50
+		max: 100
+	}
+	shared1 := &QueryArrayRange{
+		min: 60
+		max: 120
+	}
+	ptr := query_into_handler(fn [shared0, shared1] () QueryArrayPtrStructForm {
+		return QueryArrayPtrStructForm{
+			cap:    200
+			ranges: [?&QueryArrayRange(shared0), ?&QueryArrayRange(shared1)]!
+		}
+	})
+	query_ok(ptr, '/?ranges[0][max]=50', '{"cap":200,"ranges":[{"min":0,"max":50},null]}')
+	query_ok(ptr, '/?ranges[1][max]=50', '{"cap":200,"ranges":[{"min":0,"max":50},null]}')
+	query_ok(ptr, '/?cap=10', kept)
+	assert shared0.min == 50 && shared0.max == 100 && shared1.min == 60 && shared1.max == 120
+}
