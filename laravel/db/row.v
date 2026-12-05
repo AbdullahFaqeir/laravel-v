@@ -715,3 +715,16 @@ pub fn same_value(a Value, b Value) bool {
 	}
 	return false
 }
+
+// embed returns the values of the columns that an embedded struct spans,
+// to write one in an update or to compare with one:
+//
+//	model.update(r, mut order, db.embed('refund', Money{500, 'USD'}))!
+//
+// The prefix is the one the field's Embed attribute names, or the field's
+// name.
+pub fn embed[T](prefix string, value T) Values {
+	mut out := Values{}
+	collect_values(value, prefix + '_', mut out)
+	return out
+}
