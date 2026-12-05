@@ -245,3 +245,36 @@ fn arg_i32(v Value) !i64 {
 	}
 	return i
 }
+
+// string_arg reads an argument as a Rust filter's String parameter does:
+// any value as its text, except undefined in strict and semi-strict mode.
+pub fn string_arg(state &State, v Value) !string {
+	state.undefined_behavior().assert_value_not_undefined(v)!
+	return arg_string(v)
+}
+
+// string_list_arg reads a sequence argument as a Vec<String> parameter
+// does, each item as string_arg reads it.
+pub fn string_list_arg(state &State, v Value) ![]string {
+	o := v.as_object() or { return new_error(.invalid_operation, 'not iterable') }
+	if o.repr() !in [.seq, .iterable] {
+		return new_error(.invalid_operation, 'not iterable')
+	}
+	mut it := object_try_iter(o) or { return new_error(.invalid_operation, 'not iterable') }
+	mut rv := []string{}
+	for {
+		item := it.next() or { break }
+		rv << string_arg(state, item)!
+	}
+	return rv
+}
+
+// string_rest_args reads the remaining arguments as a Rest<String>
+// parameter does.
+pub fn string_rest_args(state &State, values []Value) ![]string {
+	mut rv := []string{}
+	for v in values {
+		rv << string_arg(state, v)!
+	}
+	return rv
+}

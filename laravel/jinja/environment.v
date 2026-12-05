@@ -252,3 +252,9 @@ pub fn (x &Expression) eval(ctx Value) !Value {
 	rv, _ := vm_eval(x.env, x.instructions, ctx, map[string]&Instructions{}, mut out, .none_)!
 	return rv
 }
+
+// empty_state is a state with no template, for calling filters, tests and
+// functions outside of a template.
+pub fn (e &Environment) empty_state() &State {
+	return new_state(new_context(e), .none_, new_instructions('<unknown>', ''), map[string]&BlockStack{})
+}

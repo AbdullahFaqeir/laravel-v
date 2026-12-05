@@ -214,3 +214,59 @@ fn f64_debug(f f64) string {
 	}
 	return sign + fixed_from_digits(digits, point)
 }
+
+// utf8_lossy is Rust's String::from_utf8_lossy: each maximal invalid
+// subsequence becomes U+FFFD.
+fn utf8_lossy(b []u8) string {
+	mut out := []u8{cap: b.len}
+	mut i := 0
+	for i < b.len {
+		c := b[i]
+		if c < 0x80 {
+			out << c
+			i++
+			continue
+		}
+		valid := utf8_valid_len(b, i)
+		if valid > 0 {
+			out << b[i..i + valid]
+			i += valid
+		} else {
+			out << [u8(0xef), 0xbf, 0xbd]
+			i += -valid
+		}
+	}
+	return out.bytestr()
+}
+
+// utf8_valid_len is the length of the valid character at i, or minus the
+// length of the invalid prefix to replace.
+fn utf8_valid_len(b []u8, i int) int {
+	c := b[i]
+	cont := fn [b] (j int, lo u8, hi u8) bool {
+		return j < b.len && b[j] >= lo && b[j] <= hi
+	}
+	if c >= 0xc2 && c <= 0xdf {
+		return if cont(i + 1, 0x80, 0xbf) { 2 } else { -1 }
+	}
+	if c >= 0xe0 && c <= 0xef {
+		lo := if c == 0xe0 { u8(0xa0) } else { u8(0x80) }
+		hi := if c == 0xed { u8(0x9f) } else { u8(0xbf) }
+		if !cont(i + 1, lo, hi) {
+			return -1
+		}
+		return if cont(i + 2, 0x80, 0xbf) { 3 } else { -2 }
+	}
+	if c >= 0xf0 && c <= 0xf4 {
+		lo := if c == 0xf0 { u8(0x90) } else { u8(0x80) }
+		hi := if c == 0xf4 { u8(0x8f) } else { u8(0xbf) }
+		if !cont(i + 1, lo, hi) {
+			return -1
+		}
+		if !cont(i + 2, 0x80, 0xbf) {
+			return -2
+		}
+		return if cont(i + 3, 0x80, 0xbf) { 4 } else { -3 }
+	}
+	return -1
+}

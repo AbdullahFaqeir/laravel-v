@@ -44,6 +44,15 @@ fn vm_eval(env &Environment, instructions &Instructions, root Value, blocks map[
 
 // eval_macro runs a macro's body in a state of its own.
 fn eval_macro(mut state State, macro_id int, mut out Output, closure Value, caller ?Value, args []Value) !Value {
+	mut inner := macro_state(mut state, macro_id, closure, caller)!
+	return do_eval(mut inner, mut out, Stack{
+		values: args.clone()
+	}, state.macros.refs[macro_id].offset)
+}
+
+// macro_state is the state a macro's body runs in.
+@[noinline]
+fn macro_state(mut state State, macro_id int, closure Value, caller ?Value) !&State {
 	mref := state.macros.refs[macro_id]
 	context_base := state.ctx.clone_base()
 	mut ctx := new_context_with_frame(state.env, new_frame(context_base))
@@ -52,7 +61,7 @@ fn eval_macro(mut state State, macro_id int, mut out Output, closure Value, call
 		ctx.store('caller', c)
 	}
 	ctx.incr_depth(state.ctx.depth() + macro_recursion_cost)!
-	mut inner := &State{
+	return &State{
 		env:          state.env
 		ctx:          ctx
 		auto_escape:  state.auto_escape
@@ -63,9 +72,6 @@ fn eval_macro(mut state State, macro_id int, mut out Output, closure Value, call
 			refs: state.macros.refs.clone()
 		}
 	}
-	return do_eval(mut inner, mut out, Stack{
-		values: args.clone()
-	}, mref.offset)
 }
 
 fn eval_state(mut state State, mut out Output) !Value {
@@ -148,175 +154,338 @@ fn do_eval(mut state State, mut out Output, initial_stack Stack, initial_pc int)
 	return m.stack.try_pop() or { undefined }
 }
 
+// OpHandler runs one instruction.
+type OpHandler = fn (mut m Machine, mut state State, mut out Output, instr &Instr) !Flow
+
 fn (mut m Machine) step(mut state State, mut out Output) !Flow {
 	instr := &state.instructions.instructions[m.pc]
-	match instr.op {
-		.swap {
-			m.swap()
-		}
-		.emit_raw {
-			out.write_str(instr.name)
-		}
-		.emit {
-			m.emit(mut state, mut out)!
-		}
-		.store_local {
-			state.ctx.store(instr.name, m.stack.pop())
-		}
-		.lookup {
-			m.lookup(mut state, instr)!
-		}
-		.get_attr {
-			m.get_attr(instr)!
-		}
-		.set_attr {
-			m.set_attr(instr)!
-		}
-		.get_item {
-			m.get_item()!
-		}
-		.slice {
-			m.slice()!
-		}
-		.load_const {
-			m.stack.push(instr.value)
-		}
-		.build_map, .build_kwargs {
-			m.build_map(instr)
-		}
-		.merge_kwargs {
-			m.merge_kwargs(state, instr)!
-		}
-		.build_list {
-			m.build_list(instr)
-		}
-		.unpack_list {
-			unpack_list(mut m.stack, instr.n)!
-		}
-		.unpack_lists {
-			m.unpack_lists(instr)!
-		}
-		.add, .sub, .mul, .div, .int_div, .rem, .pow {
-			m.binary(instr.op)!
-		}
-		.eq, .ne, .gt, .gte, .lt, .lte {
-			m.compare(instr.op)!
-		}
-		.not {
-			m.not()!
-		}
-		.string_concat {
-			m.string_concat()!
-		}
-		.in_ {
-			m.contains()!
-		}
-		.compare_and_preserve {
-			m.compare_and_preserve(instr)!
-		}
-		.neg {
-			m.neg()!
-		}
-		.push_with {
-			state.ctx.push_frame(Frame{})!
-		}
-		.pop_frame {
-			state.ctx.pop_frame()
-		}
-		.pop_loop_frame {
-			return m.pop_loop_frame(mut state, mut out)
-		}
-		.is_undefined {
-			m.is_undefined()
-		}
-		.push_loop {
-			m.push_loop(mut state)!
-		}
-		.iterate {
-			return m.iterate(mut state, instr)
-		}
-		.push_did_not_iterate {
-			m.push_did_not_iterate(state)
-		}
-		.jump {
-			m.pc = instr.n
-			return .jump
-		}
-		.jump_if_false {
-			return m.jump_if_false(instr)
-		}
-		.jump_if_false_or_pop {
-			return m.jump_if_false_or_pop(instr)
-		}
-		.jump_if_true_or_pop {
-			return m.jump_if_true_or_pop(instr)
-		}
-		.push_auto_escape {
-			m.push_auto_escape(mut state)!
-		}
-		.pop_auto_escape {
-			state.auto_escape = m.auto_escape_stack.pop()
-		}
-		.begin_capture {
-			out.begin_capture(instr.mode)
-		}
-		.end_capture {
-			m.stack.push(out.end_capture(state.auto_escape))
-		}
-		.apply_filter {
-			m.apply_filter(mut state, instr)!
-		}
-		.perform_test {
-			m.perform_test(mut state, instr)!
-		}
-		.call_function {
-			return m.call_function(mut state, mut out, instr)
-		}
-		.call_method {
-			m.call_method(mut state, instr)!
-		}
-		.call_object {
-			m.call_object(mut state, instr)!
-		}
-		.dup_top {
-			m.stack.push(m.stack.peek())
-		}
-		.discard_top {
-			m.stack.pop()
-		}
-		.fast_super {
-			perform_super(mut state, mut out, false)!
-		}
-		.fast_recurse {
-			return m.fast_recurse(state)
-		}
-		.load_blocks {
-			m.load_blocks(mut state, mut out)!
-		}
-		.include {
-			m.include(mut state, mut out, instr)!
-		}
-		.export_locals {
-			m.export_locals(state)
-		}
-		.call_block {
-			if m.parent_instructions == none && !out.is_discarding() {
-				call_block(instr.name, mut state, mut out)!
-			}
-		}
-		.build_macro {
-			build_macro(mut m.stack, mut state, instr.n, instr.name, instr.n2)
-		}
-		.return_ {
-			return .done
-		}
-		.enclose {
-			m.enclose(mut state, instr)
-		}
-		.get_closure {
-			m.get_closure(state)
-		}
+	h := op_handler(instr.op)
+	return h(mut m, mut state, mut out, instr)
+}
+
+// op_handler is the function that runs an instruction. Dispatching through
+// it keeps step's frame (which is on the stack of every recursive call)
+// to one call.
+fn op_handler(op Op) OpHandler {
+	return match op {
+		.swap { run_swap }
+		.emit_raw { run_emit_raw }
+		.emit { run_emit }
+		.store_local { run_store_local }
+		.lookup { run_lookup }
+		.get_attr { run_get_attr }
+		.set_attr { run_set_attr }
+		.get_item { run_get_item }
+		.slice { run_slice }
+		.load_const { run_load_const }
+		.build_map, .build_kwargs { run_build_map }
+		.merge_kwargs { run_merge_kwargs }
+		.build_list { run_build_list }
+		.unpack_list { run_unpack_list }
+		.unpack_lists { run_unpack_lists }
+		.add, .sub, .mul, .div, .int_div, .rem, .pow { run_add }
+		.eq, .ne, .gt, .gte, .lt, .lte { run_eq }
+		.not { run_not }
+		.string_concat { run_string_concat }
+		.in_ { run_in }
+		.compare_and_preserve { run_compare_and_preserve }
+		.neg { run_neg }
+		.push_with { run_push_with }
+		.pop_frame { run_pop_frame }
+		.pop_loop_frame { run_pop_loop_frame }
+		.is_undefined { run_is_undefined }
+		.push_loop { run_push_loop }
+		.iterate { run_iterate }
+		.push_did_not_iterate { run_push_did_not_iterate }
+		.jump { run_jump }
+		.jump_if_false { run_jump_if_false }
+		.jump_if_false_or_pop { run_jump_if_false_or_pop }
+		.jump_if_true_or_pop { run_jump_if_true_or_pop }
+		.push_auto_escape { run_push_auto_escape }
+		.pop_auto_escape { run_pop_auto_escape }
+		.begin_capture { run_begin_capture }
+		.end_capture { run_end_capture }
+		.apply_filter { run_apply_filter }
+		.perform_test { run_perform_test }
+		.call_function { run_call_function }
+		.call_method { run_call_method }
+		.call_object { run_call_object }
+		.dup_top { run_dup_top }
+		.discard_top { run_discard_top }
+		.fast_super { run_fast_super }
+		.fast_recurse { run_fast_recurse }
+		.load_blocks { run_load_blocks }
+		.include { run_include }
+		.export_locals { run_export_locals }
+		.call_block { run_call_block }
+		.build_macro { run_build_macro }
+		.return_ { run_return }
+		.enclose { run_enclose }
+		.get_closure { run_get_closure }
 	}
+}
+
+fn run_swap(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.swap()
+	return .next
+}
+
+fn run_emit_raw(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		out.write_str(instr.name)
+	return .next
+}
+
+fn run_emit(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.emit(mut state, mut out)!
+	return .next
+}
+
+fn run_store_local(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		state.ctx.store(instr.name, m.stack.pop())
+	return .next
+}
+
+fn run_lookup(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.lookup(mut state, instr)!
+	return .next
+}
+
+fn run_get_attr(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.get_attr(instr)!
+	return .next
+}
+
+fn run_set_attr(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.set_attr(instr)!
+	return .next
+}
+
+fn run_get_item(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.get_item()!
+	return .next
+}
+
+fn run_slice(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.slice()!
+	return .next
+}
+
+fn run_load_const(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.stack.push(instr.value)
+	return .next
+}
+
+fn run_build_map(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.build_map(instr)
+	return .next
+}
+
+fn run_merge_kwargs(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.merge_kwargs(state, instr)!
+	return .next
+}
+
+fn run_build_list(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.build_list(instr)
+	return .next
+}
+
+fn run_unpack_list(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		unpack_list(mut m.stack, instr.n)!
+	return .next
+}
+
+fn run_unpack_lists(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.unpack_lists(instr)!
+	return .next
+}
+
+fn run_add(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.binary(instr.op)!
+	return .next
+}
+
+fn run_eq(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.compare(instr.op)!
+	return .next
+}
+
+fn run_not(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.not()!
+	return .next
+}
+
+fn run_string_concat(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.string_concat()!
+	return .next
+}
+
+fn run_in(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.contains()!
+	return .next
+}
+
+fn run_compare_and_preserve(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.compare_and_preserve(instr)!
+	return .next
+}
+
+fn run_neg(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.neg()!
+	return .next
+}
+
+fn run_push_with(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		state.ctx.push_frame(Frame{})!
+	return .next
+}
+
+fn run_pop_frame(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		state.ctx.pop_frame()
+	return .next
+}
+
+fn run_pop_loop_frame(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.pop_loop_frame(mut state, mut out)
+}
+
+fn run_is_undefined(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.is_undefined()
+	return .next
+}
+
+fn run_push_loop(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.push_loop(mut state)!
+	return .next
+}
+
+fn run_iterate(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.iterate(mut state, instr)
+}
+
+fn run_push_did_not_iterate(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.push_did_not_iterate(state)
+	return .next
+}
+
+fn run_jump(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.pc = instr.n
+		return .jump
+}
+
+fn run_jump_if_false(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.jump_if_false(instr)
+}
+
+fn run_jump_if_false_or_pop(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.jump_if_false_or_pop(instr)
+}
+
+fn run_jump_if_true_or_pop(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.jump_if_true_or_pop(instr)
+}
+
+fn run_push_auto_escape(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.push_auto_escape(mut state)!
+	return .next
+}
+
+fn run_pop_auto_escape(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		state.auto_escape = m.auto_escape_stack.pop()
+	return .next
+}
+
+fn run_begin_capture(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		out.begin_capture(instr.mode)
+	return .next
+}
+
+fn run_end_capture(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.stack.push(out.end_capture(state.auto_escape))
+	return .next
+}
+
+fn run_apply_filter(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.apply_filter(mut state, instr)!
+	return .next
+}
+
+fn run_perform_test(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.perform_test(mut state, instr)!
+	return .next
+}
+
+fn run_call_function(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.call_function(mut state, mut out, instr)
+}
+
+fn run_call_method(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.call_method(mut state, instr)!
+	return .next
+}
+
+fn run_call_object(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.call_object(mut state, instr)!
+	return .next
+}
+
+fn run_dup_top(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.stack.push(m.stack.peek())
+	return .next
+}
+
+fn run_discard_top(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.stack.pop()
+	return .next
+}
+
+fn run_fast_super(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		perform_super(mut state, mut out, false)!
+	return .next
+}
+
+fn run_fast_recurse(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return m.fast_recurse(state)
+}
+
+fn run_load_blocks(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.load_blocks(mut state, mut out)!
+	return .next
+}
+
+fn run_include(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.include(mut state, mut out, instr)!
+	return .next
+}
+
+fn run_export_locals(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.export_locals(state)
+	return .next
+}
+
+fn run_call_block(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		if m.parent_instructions == none && !out.is_discarding() {
+			call_block(instr.name, mut state, mut out)!
+		}
+	return .next
+}
+
+fn run_build_macro(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		build_macro(mut m.stack, mut state, instr.n, instr.name, instr.n2)
+	return .next
+}
+
+fn run_return(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		return .done
+}
+
+fn run_enclose(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.enclose(mut state, instr)
+	return .next
+}
+
+fn run_get_closure(mut m Machine, mut state State, mut out Output, instr &Instr) !Flow {
+		m.get_closure(state)
 	return .next
 }
 
@@ -596,35 +765,53 @@ fn (mut m Machine) perform_test(mut state State, instr &Instr) ! {
 }
 
 fn (mut m Machine) call_function(mut state State, mut out Output, instr &Instr) !Flow {
-	args := m.stack.get_call_args(instr)
-	mut rv := undefined
 	if instr.name == 'super' {
-		if args.len > 0 {
-			return new_error(.invalid_operation, 'super() takes no arguments')
-		}
-		rv = perform_super(mut state, mut out, true)!
-	} else if func := state.lookup(instr.name) {
-		if o := func.as_object() {
-			if o is LoopObject {
-				if args.len != 1 {
-					return new_error(.invalid_operation, 'loop() takes one argument')
-				}
-				target := o.recurse_jump_target or {
-					return new_error(.invalid_operation, 'cannot recurse outside of recursive loop')
-				}
-				m.next_loop_recursion_jump = RecursionJump{m.pc + 1, true}
-				out.begin_capture(.capture)
-				m.pc = target
-				return .jump
-			}
-		}
-		rv = func.call(mut state, args)!
-	} else {
+		return m.call_super(mut state, mut out, instr)
+	}
+	func := state.lookup(instr.name) or {
 		return new_error(.unknown_function, '${instr.name} is unknown')
 	}
+	if func.is_loop_object() {
+		return m.call_loop(mut out, instr, func)
+	}
+	args := m.stack.get_call_args(instr)
+	rv := func.call(mut state, args)!
 	m.stack.drop_top(args.len)
 	m.stack.push(rv)
 	return .next
+}
+
+@[noinline]
+fn (mut m Machine) call_super(mut state State, mut out Output, instr &Instr) !Flow {
+	args := m.stack.get_call_args(instr)
+	if args.len > 0 {
+		return new_error(.invalid_operation, 'super() takes no arguments')
+	}
+	rv := perform_super(mut state, mut out, true)!
+	m.stack.drop_top(args.len)
+	m.stack.push(rv)
+	return .next
+}
+
+// call_loop starts a recursive loop: loop(items) jumps back to the loop's
+// start instead of calling anything.
+@[noinline]
+fn (mut m Machine) call_loop(mut out Output, instr &Instr, func Value) !Flow {
+	args := m.stack.get_call_args(instr)
+	o := func.as_object() or { return new_error(.invalid_operation, 'not a loop') }
+	if o is LoopObject {
+		if args.len != 1 {
+			return new_error(.invalid_operation, 'loop() takes one argument')
+		}
+		target := o.recurse_jump_target or {
+			return new_error(.invalid_operation, 'cannot recurse outside of recursive loop')
+		}
+		m.next_loop_recursion_jump = RecursionJump{m.pc + 1, true}
+		out.begin_capture(.capture)
+		m.pc = target
+		return .jump
+	}
+	return new_error(.invalid_operation, 'not a loop')
 }
 
 fn (mut m Machine) call_method(mut state State, instr &Instr) ! {

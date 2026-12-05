@@ -212,7 +212,31 @@ pub fn (o &MacroObject) get_value(key Value) ?Value {
 	}
 }
 
+// MacroCall is a macro call's arguments, bound to the macro's parameters.
+struct MacroCall {
+	caller ?Value
+	args   []Value
+}
+
 pub fn (o &MacroObject) call(mut state State, all_args []Value) !Value {
+	// Binding runs in a frame of its own, so that its temporaries are off
+	// the stack while the macro (which may call itself) runs.
+	bound := o.bind_args(state, all_args)!
+	return o.invoke(mut state, bound)
+}
+
+fn (o &MacroObject) invoke(mut state State, bound MacroCall) !Value {
+	mut out := new_output()
+	eval_macro(mut state, o.macro_ref_id, mut out, o.closure, bound.caller, bound.args)!
+	rv := out.result()
+	if state.auto_escape != .none_ {
+		return from_safe_string(rv)
+	}
+	return from_str(rv)
+}
+
+@[noinline]
+fn (o &MacroObject) bind_args(state &State, all_args []Value) !MacroCall {
 	if state.id != o.state_id {
 		return new_error(.invalid_operation, 'cannot call this macro. template state went away.')
 	}
@@ -268,13 +292,10 @@ pub fn (o &MacroObject) call(mut state State, all_args []Value) !Value {
 			}
 		}
 	}
-	mut out := new_output()
-	eval_macro(mut state, o.macro_ref_id, mut out, o.closure, caller, arg_values)!
-	rv := out.result()
-	if state.auto_escape != .none_ {
-		return from_safe_string(rv)
+	return MacroCall{
+		caller: caller
+		args:   arg_values
 	}
-	return from_str(rv)
 }
 
 pub fn (o &MacroObject) render() ?string {

@@ -95,3 +95,10 @@ pub fn (s &State) exports() []string {
 	keys.sort()
 	return keys
 }
+
+// new_state is a state for the template without rendering it, for
+// calling filters with the template's auto escaping.
+pub fn (t &Template) new_state() &State {
+	return new_state(new_context(t.env), t.compiled.initial_auto_escape, t.compiled.instructions,
+		prepare_blocks(t.compiled.blocks))
+}
