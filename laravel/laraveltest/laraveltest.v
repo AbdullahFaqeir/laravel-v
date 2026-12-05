@@ -77,6 +77,18 @@ mut:
 	jar &Jar = &Jar{}
 	// plain are the cookies with_cookie sends as they are, escaped.
 	plain map[string]string
+	// headers go with every request that doesn't set them itself.
+	headers map[string]string
+}
+
+// with_header returns a copy of c that sends a header with every request.
+pub fn (c &Client) with_header(name string, value string) &Client {
+	mut clone := &Client{
+		...*c
+		headers: c.headers.clone()
+	}
+	clone.headers[name] = value
+	return clone
 }
 
 // Jar holds the cookies responses set, escaped, as a browser holds them.
@@ -148,8 +160,11 @@ pub fn (c &Client) set_cookie(name string, value string) {
 pub fn (c &Client) new_browser() &Client {
 	return &Client{
 		...*c
-		jar:   &Jar{}
-		plain: map[string]string{}
+		jar:     &Jar{}
+		plain:   map[string]string{}
+		headers: {
+			'Sec-Fetch-Site': 'same-origin'
+		}
 	}
 }
 
@@ -208,7 +223,12 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 	app_ctx := app.context()
 	base := if setup.faker != unsafe { nil } { setup.faker } else { &factory.Faker{} }
 	mut client := &Client{
-		app:   app
+		// A browser sends Sec-Fetch-Site, so a test's forms pass the CSRF
+		// check as a page of the application's own would.
+		headers: {
+			'Sec-Fetch-Site': 'same-origin'
+		}
+		app:     app
 		faker: base.with(fn [app_ctx] () time.Time {
 			return date.now(app_ctx)
 		}, hash.from(app_ctx))
@@ -297,6 +317,11 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 	for k, v in opts.headers {
 		r.header.add_custom(k, v) or {}
 	}
+	for k, v in c.headers {
+		if k !in opts.headers {
+			r.header.add_custom(k, v) or {}
+		}
+	}
 	r.body = opts.body
 	mut jar := c.jar
 	mut sent := jar.all()
@@ -338,6 +363,7 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 		target:  target
 		cookies: set
 		ctx:     r.ctx
+		request: r
 	}
 }
 
@@ -605,6 +631,9 @@ pub:
 	// cookies are the cookies the response set, as sent.
 	cookies []cookie.Cookie
 	ctx     context.Context = context.background()
+	// request is the request as the application handled it, with its
+	// session.
+	request web.Request
 }
 
 // cookie returns the last cookie the response set under name, its value

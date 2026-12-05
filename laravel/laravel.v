@@ -14,6 +14,7 @@ import laravel.log
 import laravel.foundation
 import laravel.middleware
 import laravel.routing
+import laravel.session
 import laravel.web
 
 pub const version = foundation.version
@@ -253,14 +254,23 @@ pub fn new(opts Options) !&Application {
 		opts.register(mut registrar)
 	}
 
+	store, store_problem := session_store(&app.config, root, settings)
 	mut m := Middleware{
 		global: [web.Middleware(middleware.SpoofMethods{})]
+		web:    [web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{
+			store: store
+		}, middleware.ValidateCSRFToken{}]
 	}
 	for change in registrar.middleware {
 		change(mut m, &app.config)
 	}
 	if opts.middleware != unsafe { nil } {
 		opts.middleware(mut m, &app.config)
+	}
+	// An unknown driver is fine once the application has replaced
+	// StartSession with one that has a store of its own.
+	if store_problem != '' && keeps_cookie_sessions(m) {
+		provider_problems << store_problem
 	}
 
 	mut web_files := registrar.web.clone()
@@ -373,6 +383,53 @@ pub fn new(opts Options) !&Application {
 		logger:     logger
 		logs:       log_outputs
 	}
+}
+
+// session_store returns the store SESSION_DRIVER names, or none for the
+// cookie driver, and what is wrong with it.
+fn session_store(cfg &config.Config, root string, settings db.Settings) (?session.Store, string) {
+	s := cfg.session
+	match s.driver {
+		'cookie' {
+			return none, ''
+		}
+		'database' {
+			if settings.connections.len == 0 {
+				return none, 'laravel: SESSION_DRIVER is set to database, but the application has no database: set DATABASE_URL'
+			}
+			if s.connection != '' && s.connection !in settings.connections {
+				return none, 'laravel: SESSION_CONNECTION is set to "${s.connection}", but no database connection has that name'
+			}
+			return session.Store(session.new_database_store(s.connection, s.table, s.lifetime)), ''
+		}
+		'file' {
+			return session.Store(session.new_file_store(os.join_path(root, 'storage', 'framework',
+				'sessions'), s.lifetime)), ''
+		}
+		'memory' {
+			return session.Store(session.new_memory_store(s.lifetime)), ''
+		}
+		else {
+			return none, 'laravel: SESSION_DRIVER is set to "${s.driver}", which isn\'t a session driver: use cookie, file, database, or memory, or replace the StartSession middleware with one that has your store'
+		}
+	}
+}
+
+// keeps_cookie_sessions reports whether the middleware still has a
+// StartSession without a store, which keeps each session in a cookie.
+fn keeps_cookie_sessions(m Middleware) bool {
+	mut all := m.global.clone()
+	all << m.web
+	all << m.api
+	for mw in all {
+		if mw is middleware.StartSession {
+			if _ := mw.store {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // container is the application's service container.

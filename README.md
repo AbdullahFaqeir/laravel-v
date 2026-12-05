@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests waits for sessions: see "What Phase 2 doesn't have yet" |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging is done (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors) |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions and CSRF protection are done |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -660,6 +660,44 @@ Where it differs from the Go port:
 - Lines carry no `trace_id` and `span_id`, and records aren't added to
   spans as events: `laravel.tracing` has no span IDs yet. A reported error
   has no `location` or `stack`, which Go reads from its runtime.
+
+## Phase 4: cookies, sessions and CSRF
+
+The web group runs `EncryptCookies`, `StartSession` and
+`ValidateCSRFToken`, as the Go port's does.
+
+```v
+return web.text('Saved').with_cookie(cookie.forever('theme', 'dark'))
+theme := r.cookie_value('theme')
+
+mut s := r.session()
+session.put(mut s, 'cart.items', items)
+count := session.value[int](mut s, 'cart.count') or { 0 }
+return web.back().with('status', 'Profile saved.')
+```
+
+- `laravel.cookie` writes and reads cookies as Go's `net/http` does, and
+  encrypts them with Laravel's prefix; a response's cookie takes the
+  session cookie's path, domain, Secure and SameSite, and one too large
+  for a browser fails in debug and testing.
+- `laravel.session` keeps values under dot paths, flash data, old input
+  without passwords, error bags and the CSRF token. SESSION_DRIVER picks
+  the store: `cookie` (the whole session in the encrypted cookie),
+  `file` (`storage/framework/sessions`), `database`
+  (`session.create_table` makes the table) or `memory`; SESSION_ENCRYPT
+  encrypts what a store keeps, and SESSION_LIFETIME's expired sessions
+  are swept by a lottery. Redis isn't ported.
+- `ValidateCSRFToken` passes requests the browser marks same-origin
+  (`Sec-Fetch-Site`) and ones that carry the session's token in `_token`,
+  `X-CSRF-TOKEN` or `X-XSRF-TOKEN`; it sets the `XSRF-TOKEN` cookie.
+- The test client keeps a cookie jar, sends `Sec-Fetch-Site: same-origin`
+  as a browser would, and has `with_cookie`, `with_header`,
+  `new_browser` and the cookie assertions; a test response holds the
+  request it answered, with its session.
+
+The Go port's cookie, session, session store, cookie middleware, session
+middleware and CSRF tests are ported, the database store's on four
+databases.
 
 ## Differences from the Go port
 
