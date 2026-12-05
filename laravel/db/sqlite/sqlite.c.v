@@ -224,7 +224,7 @@ fn (c &Conn) prepare(stmt string, args []db.Value) !&C.sqlite3_stmt {
 	return prepared
 }
 
-pub fn (mut c Conn) query(stmt string, args []db.Value) ![]db.Row {
+pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
 	prepared := c.prepare(stmt, args)!
 	defer {
 		C.sqlite3_finalize(prepared)
@@ -272,7 +272,10 @@ pub fn (mut c Conn) query(stmt string, args []db.Value) ![]db.Row {
 			values:  values
 		}
 	}
-	return found
+	return db.RowSet{
+		columns: columns
+		rows:    found
+	}
 }
 
 pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {

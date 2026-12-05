@@ -331,11 +331,12 @@ fn (m Migrator) lock(ctx context.Context) !MigrationLock {
 	}
 	// pg_advisory_xact_lock waits as long as it takes, and get_lock
 	// returns 0 when its wait times out.
-	found := conn.query(acquire, []Value{}) or {
+	locked := conn.query(acquire, []Value{}) or {
 		conn.exec('rollback', []Value{}) or {}
 		pool.discard(mut conn)
 		return wrap(err, acquire)
 	}
+	found := locked.rows
 	if found.len == 0 || found[0].values.len == 0 || found[0].values[0].i64_or(0) != 1 {
 		conn.exec('rollback', []Value{}) or {}
 		pool.release(conn)

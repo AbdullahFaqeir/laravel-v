@@ -389,8 +389,9 @@ fn columns_of(meta &C.MYSQL_RES) []string {
 // changed.
 struct Outcome {
 mut:
-	rows   []db.Row
-	result db.Result
+	columns []string
+	rows    []db.Row
+	result  db.Result
 }
 
 // plain runs a statement without values, as text.
@@ -419,6 +420,7 @@ fn (mut c Conn) read_result() !Outcome {
 		C.mysql_free_result(result)
 	}
 	columns := columns_of(result)
+	outcome.columns = columns
 	for {
 		row := C.mysql_fetch_row(result)
 		if row == unsafe { nil } {
@@ -549,6 +551,7 @@ fn (mut c Conn) prepared(stmt string, args []db.Value) !Outcome {
 		C.laravel_columns_free(bound)
 	}
 	columns := columns_of(meta)
+	outcome.columns = columns
 	for {
 		status := C.mysql_stmt_fetch(statement)
 		if status == no_data {
@@ -589,8 +592,12 @@ fn (mut c Conn) run(stmt string, args []db.Value) !Outcome {
 	return c.prepared(stmt, args)
 }
 
-pub fn (mut c Conn) query(stmt string, args []db.Value) ![]db.Row {
-	return c.run(stmt, args)!.rows
+pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
+	outcome := c.run(stmt, args)!
+	return db.RowSet{
+		columns: outcome.columns
+		rows:    outcome.rows
+	}
 }
 
 pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {

@@ -19,6 +19,23 @@ fn (q &Query) every_column() bool {
 	return q.picks.all(it.wildcard())
 }
 
+// fetch_set runs the query and returns its rows with its columns' names.
+fn (q &Query) fetch_set(ctx context.Context) !RowSet {
+	scoped := q.scoped(ctx)
+	stmt, args := q.select_sql(dialect_of(scoped)!)!
+	return run_set(scoped, stmt, args)
+}
+
+// read_set returns a result's rows as Ts. A result without rows is still
+// checked against T's fields, so a misspelled field is caught by a query
+// that matches nothing, as it is by one that does.
+fn read_set[T](set RowSet, source Source) ![]T {
+	if set.rows.len == 0 {
+		check_fields[T](set.columns, source)!
+	}
+	return read_all[T](set.rows, source)
+}
+
 fn read_all[T](found []Row, source Source) ![]T {
 	mut out := []T{cap: found.len}
 	for row in found {
@@ -37,7 +54,7 @@ fn (q &Query) origin() Source {
 
 // get runs the query and returns every row as a T.
 pub fn (q Query) get[T](ctx context.Context) ![]T {
-	return read_all[T](q.fetch(ctx)!, q.origin())
+	return read_set[T](q.fetch_set(ctx)!, q.origin())
 }
 
 // rows runs the query and returns every row with its columns' names and

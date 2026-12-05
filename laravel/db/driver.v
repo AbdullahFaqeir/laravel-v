@@ -15,12 +15,20 @@ pub:
 	last_insert_id i64
 }
 
+// RowSet is what a query returned: its rows, and the names of its columns,
+// which a result without rows still has.
+pub struct RowSet {
+pub:
+	columns []string
+	rows    []Row
+}
+
 // Conn is one open connection, which a driver provides. Statements use
 // `?` placeholders on SQLite and MySQL and `$1` on PostgreSQL; the values
 // are already normalized (see normalize).
 pub interface Conn {
 mut:
-	query(stmt string, args []Value) ![]Row
+	query(stmt string, args []Value) !RowSet
 	exec(stmt string, args []Value) !Result
 	// script runs several statements separated by semicolons, without
 	// binding values.
