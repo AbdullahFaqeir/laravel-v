@@ -47,6 +47,17 @@ pub:
 	name string
 }
 
+// Uuid marks a model's string id that an insert fills with a version 7
+// UUID when it is empty: `id string @[laravel.db.Uuid]`. The ids sort by
+// the time they were made.
+@[attribute]
+pub struct Uuid {}
+
+// Ulid marks a model's string id that an insert fills with a ULID when it
+// is empty: `id string @[laravel.db.Ulid]`.
+@[attribute]
+pub struct Ulid {}
+
 // Skip marks a field that isn't a column: `unread int @[laravel.db.Skip]`.
 @[attribute]
 pub struct Skip {}
@@ -520,6 +531,11 @@ pub:
 	field string
 	// fallback is a column that has a default in the database.
 	fallback bool
+	// generate is what makes the value of a field left empty: 'uuid' for
+	// a field marked Uuid, 'ulid' for one marked Ulid, and otherwise ''.
+	generate string
+	// text reports whether the field is a string.
+	text bool
 }
 
 // columns_of lists the columns that the fields of T map to, in the
@@ -548,20 +564,52 @@ fn collect_columns[T](m T, prefix string, path string, mut out []ColumnInfo) {
 			$if field.is_embed {
 				collect_columns(m.$(field.name), prefix, path, mut out)
 			} $else $if field.typ is $option {
-				out << ColumnInfo{prefix + column, path + field.name, fallback}
+				out << ColumnInfo{
+					name:     prefix + column
+					field:    path + field.name
+					fallback: fallback
+				}
 			} $else $if field.typ is time.Time {
-				out << ColumnInfo{prefix + column, path + field.name, fallback}
+				out << ColumnInfo{
+					name:     prefix + column
+					field:    path + field.name
+					fallback: fallback
+				}
 			} $else $if field.typ is $struct {
 				if meta.has(field.attrs, 'Embed') {
 					inner := meta.value(field.attrs, 'Embed', 'prefix') or { column }
 					collect_columns(m.$(field.name), prefix + inner + '_', path + field.name + '.', mut
 						out)
 				}
+			} $else $if field.typ is string {
+				out << ColumnInfo{
+					name:     prefix + column
+					field:    path + field.name
+					fallback: fallback
+					generate: generator(field.attrs)
+					text:     true
+				}
 			} $else {
-				out << ColumnInfo{prefix + column, path + field.name, fallback}
+				out << ColumnInfo{
+					name:     prefix + column
+					field:    path + field.name
+					fallback: fallback
+					generate: generator(field.attrs)
+				}
 			}
 		}
 	}
+}
+
+// generator returns what a field's mark says makes its value.
+fn generator(attrs []string) string {
+	if meta.has(attrs, 'Uuid') {
+		return 'uuid'
+	}
+	if meta.has(attrs, 'Ulid') {
+		return 'ulid'
+	}
+	return ''
 }
 
 // column_name returns the column a field reads: the one its Column or

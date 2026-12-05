@@ -7,6 +7,7 @@ import laravel.db
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
+import laravel.schema
 
 // These are the Go port's model_test.go tests of single models.
 
@@ -943,4 +944,243 @@ fn test_model_where_comparison_shorthands() {
 			'Draft',
 		]
 	}
+}
+
+// Story is a post with hooks: its slug follows its title, a locked one
+// can't change or be deleted, and each create records a ticket in the
+// same transaction.
+struct Story {
+mut:
+	id         i64
+	title      string
+	slug       string
+	status     string @[laravel.db.Default]
+	created_at time.Time
+	updated_at ?time.Time
+}
+
+fn (s Story) table_name() string {
+	return 'modeltest_posts'
+}
+
+fn (mut s Story) creating(ctx context.Context) ! {
+	if s.title == '' {
+		return error('a story needs a title')
+	}
+	s.slug = s.title.to_lower().replace(' ', '-')
+	db.table('modeltest_tickets').insert(ctx, {
+		'priority': db.Value(s.title.len)
+	})!
+}
+
+fn (s Story) updating(_ context.Context, mut values db.Values) ! {
+	if s.status == 'locked' {
+		return error('the story is locked')
+	}
+	if title := values['title'] {
+		values['slug'] = title.string_or('').to_lower().replace(' ', '-')
+	}
+}
+
+fn (s Story) deleting(_ context.Context) ! {
+	if s.status == 'locked' {
+		return error('the story is locked')
+	}
+}
+
+// Almost has a method with a hook's name and other parameters, which is
+// not a hook.
+struct Almost {
+	id i64
+}
+
+fn (a Almost) creating() ! {
+}
+
+fn test_hooks_of_lists_a_models_hooks() {
+	assert hooks_of[Story]() == ['creating', 'updating', 'deleting']
+	assert hooks_of[Post]() == []
+	assert hooks_of[Almost]() == []
+	assert table_of[Story]() == 'modeltest_posts'
+	assert table_of[Almost]() == 'almosts'
+}
+
+fn ticket_count(ctx context.Context) int {
+	return int(db.table('modeltest_tickets').count(ctx) or { panic(err) })
+}
+
+fn test_hooks_run_in_the_writes_transaction() {
+	for ctx in contexts() {
+		mut story := Story{
+			title: 'Laravel for V'
+		}
+		create(ctx, mut story)!
+		assert story.slug == 'laravel-for-v'
+		assert find_post(ctx, 'laravel-for-v').id == story.id
+		assert ticket_count(ctx) == 1
+
+		// The slug is taken, so the insert fails, and the hook's ticket
+		// rolls back with it. A hook's own error stops the insert.
+		mut second := Story{
+			title: 'Laravel for V'
+		}
+		create(ctx, mut second) or { assert db.is_unique_violation(err), err.msg() }
+		assert second.id == 0 && second.slug == 'laravel-for-v'
+		assert ticket_count(ctx) == 1
+		mut untitled := Story{}
+		assert message(fn [ctx, mut untitled] () ! {
+			create(ctx, mut untitled)!
+		}) == 'a story needs a title'
+
+		// update and save write the slug the hook adds.
+		update(ctx, mut story, {
+			'title': 'Hooks in V'
+		})!
+		assert story.slug == 'hooks-in-v'
+		story.title = 'Saved Hooks'
+		save(ctx, mut story)!
+		assert find_post(ctx, 'saved-hooks').title == 'Saved Hooks'
+		assert story.slug == 'saved-hooks'
+
+		// first_or_create runs creating on the row it inserts, and
+		// update_or_create runs updating on the row it finds.
+		made, was_made := first_or_create[Story](ctx, {
+			'title': 'Found Or Made'
+		}, db.Values(map[string]db.Value{}))!
+		assert was_made && made.slug == 'found-or-made' && made.id > 0
+		assert ticket_count(ctx) == 2
+		remade, was_remade := update_or_create[Story](ctx, {
+			'slug': 'found-or-made'
+		}, {
+			'title': 'Remade'
+		})!
+		assert !was_remade && remade.slug == 'remade' && remade.id == made.id
+		assert ticket_count(ctx) == 2
+
+		// A locked story can't change or be deleted.
+		update(ctx, mut story, {
+			'status': 'locked'
+		})!
+		assert message(fn [ctx, story] () ! {
+			mut locked := story
+			update(ctx, mut locked, {
+				'title': 'Changed'
+			})!
+		}) == 'the story is locked'
+		assert find_post(ctx, 'saved-hooks').title == 'Saved Hooks'
+		assert message(fn [ctx, story] () ! {
+			delete(ctx, story)!
+		}) == 'the story is locked'
+		assert message(fn [ctx, story] () ! {
+			destroy[Story](ctx, story.id)!
+		}) == 'the story is locked'
+		assert query[Story]().where('id', '=', story.id).exists(ctx)!
+		story.status = 'draft'
+		delete(ctx, story)!
+		assert !query[Story]().where('id', '=', story.id).exists(ctx)!
+	}
+}
+
+struct UuidInvoice {
+mut:
+	id     string @[laravel.db.Uuid]
+	number string
+}
+
+fn (i UuidInvoice) table_name() string {
+	return 'modeltest_uuid_invoices'
+}
+
+struct UlidOrder {
+mut:
+	id     string @[laravel.db.Ulid]
+	number string
+}
+
+fn (o UlidOrder) table_name() string {
+	return 'modeltest_ulid_orders'
+}
+
+struct NumberMarked {
+	id i64 @[laravel.db.Uuid]
+}
+
+// version returns the version digit of a UUID, or 0 for text that isn't
+// one.
+fn version(id string) u8 {
+	if id.len != 36 || id[8] != `-` || id[13] != `-` || id[18] != `-` || id[23] != `-` {
+		return 0
+	}
+	return id[14]
+}
+
+// The Go port also fills a uuid.UUID field without a mark. A model here
+// holds its key as a string, marked with what makes it.
+fn test_auto_generated_uuid_and_ulid_primary_keys() {
+	for ctx in contexts() {
+		schema.drop_if_exists(ctx, 'modeltest_uuid_invoices')!
+		schema.create(ctx, 'modeltest_uuid_invoices', fn (mut table schema.Blueprint) {
+			table.uuid('id').primary()
+			table.string('number')
+		})!
+		schema.drop_if_exists(ctx, 'modeltest_ulid_orders')!
+		schema.create(ctx, 'modeltest_ulid_orders', fn (mut table schema.Blueprint) {
+			table.ulid('id').primary()
+			table.string('number')
+		})!
+
+		// A marked id gets a version 7 UUID on create.
+		mut first := UuidInvoice{
+			number: 'INV-1'
+		}
+		create(ctx, mut first)!
+		assert version(first.id) == `7`, first.id
+		assert find[UuidInvoice](ctx, first.id)!.number == 'INV-1'
+
+		// An id the caller set is kept.
+		explicit := '019a6c1e-7b2d-7c3e-8f4a-5b6c7d8e9f01'
+		mut kept := UuidInvoice{
+			id:     explicit
+			number: 'INV-2'
+		}
+		create(ctx, mut kept)!
+		assert kept.id == explicit
+
+		// first_or_create and insert_many make keys too.
+		found, created := first_or_create[UuidInvoice](ctx, {
+			'number': 'INV-3'
+		}, db.Values(map[string]db.Value{}))!
+		assert created && version(found.id) == `7`, found.id
+		insert_many(ctx, [UuidInvoice{
+			number: 'INV-4'
+		}, UuidInvoice{
+			number: 'INV-5'
+		}])!
+		invoices := query[UuidInvoice]().order_by('number').get(ctx)!
+		assert invoices.map(it.number) == ['INV-1', 'INV-2', 'INV-3', 'INV-4', 'INV-5']
+		assert invoices.all(version(it.id) == `7`)
+		mut ids := invoices.map(it.id)
+		ids.sort()
+		assert ids.len == 5 && ids[0] != ids[1] && ids[3] != ids[4]
+
+		// An id marked Ulid gets 26 characters.
+		mut order := UlidOrder{
+			number: 'ORD-1'
+		}
+		create(ctx, mut order)!
+		assert order.id.len == 26, order.id
+		loaded := find[UlidOrder](ctx, order.id)!
+		assert loaded.id == order.id && loaded.number == 'ORD-1'
+		upsert(ctx, [UlidOrder{
+			number: 'ORD-2'
+		}], ['id'])!
+		assert query[UlidOrder]().count(ctx)! == 2
+
+		schema.drop_if_exists(ctx, 'modeltest_uuid_invoices')!
+		schema.drop_if_exists(ctx, 'modeltest_ulid_orders')!
+	}
+	assert message(fn () ! {
+		key_generator[NumberMarked]()!
+	}) == 'model: NumberMarked.id is marked @[laravel.db.Uuid], which makes text, so its type must be string'
+	assert key_generator[Post]()! == ''
 }

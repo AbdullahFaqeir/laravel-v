@@ -28,19 +28,23 @@ import time
 import laravel.date
 import laravel.db
 import laravel.schema
+import laravel.str
 
 // key_column is the column of a model's key.
 const key_column = 'id'
 
 // table_of returns the table of a model.
 pub fn table_of[T]() string {
-	holder := []T{len: 1}
-	$for method in T.methods {
-		$if method.name == 'table_name' {
-			return holder[0].$method()
-		}
+	$if T is TableNamer {
+		holder := []T{len: 1}
+		return holder[0].table_name()
 	}
 	return schema.table_name(name_of[T]())
+}
+
+// TableNamer is a model that names its table.
+pub interface TableNamer {
+	table_name() string
 }
 
 // name_of returns a model's name, without its module.
@@ -109,6 +113,40 @@ pub fn keys[T](models []T) []db.Value {
 	return out
 }
 
+// key_generator returns what makes a model's key when an insert has
+// none: 'uuid' for an id marked @[laravel.db.Uuid], 'ulid' for one marked
+// @[laravel.db.Ulid], and '' for a key the database assigns.
+fn key_generator[T]() !string {
+	for column in db.columns_of[T]() {
+		if column.name == key_column && column.generate != '' {
+			if !column.text {
+				mark := if column.generate == 'ulid' { 'Ulid' } else { 'Uuid' }
+				return error('model: ${name_of[T]()}.${column.field} is marked @[laravel.db.${mark}], which makes text, so its type must be string')
+			}
+			return column.generate
+		}
+	}
+	return ''
+}
+
+// generate_key returns a new key for a model whose id asks for one, and
+// whether it does.
+fn generate_key[T]() !(db.Value, bool) {
+	kind := key_generator[T]()!
+	if kind == '' {
+		return db.null, false
+	}
+	return new_key(kind), true
+}
+
+// new_key makes a key of a kind: a ULID, or a version 7 UUID.
+fn new_key(kind string) db.Value {
+	if kind == 'ulid' {
+		return db.Value(str.ulid())
+	}
+	return db.Value(str.uuid7())
+}
+
 fn require_id[T](m T, operation string) ! {
 	if db.is_zero(key_of(m)) {
 		return error("model: ${operation} writes a ${name_of[T]()} that exists, but this one's id is zero: insert it with model.create")
@@ -131,6 +169,35 @@ pub fn find_many[T](ctx context.Context, keys []db.Value) ![]T {
 // database stored: its new key, its timestamps, and the defaults of the
 // columns it left out.
 pub fn create[T](ctx context.Context, mut m T) ! {
+	if !has_hook[T]('creating') {
+		create_row(ctx, mut m)!
+		return
+	}
+	// The hook and the insert share a transaction. The model keeps what
+	// the hook set even when the insert fails.
+	mut one := m
+	mut target := &one
+	db.transaction(ctx, fn [mut target] [T](tx context.Context) ! {
+		mut held := *target
+		run_creating(tx, mut held)!
+		create_row(tx, mut held) or {
+			unsafe {
+				*target = held
+			}
+			return err
+		}
+		unsafe {
+			*target = held
+		}
+	}) or {
+		m = one
+		return err
+	}
+	m = one
+}
+
+// create_row sets a model's timestamps and inserts it.
+fn create_row[T](ctx context.Context, mut m T) ! {
 	stamp(mut m, stamp_time(ctx)!, true, true)
 	all := db.values_of(m)
 	mut values := db.Values{}
@@ -167,7 +234,14 @@ pub fn create_many[T](ctx context.Context, mut models []T) ! {
 }
 
 // insert writes a row of values and reads it back into the model.
-fn insert[T](ctx context.Context, mut m T, values db.Values) ! {
+fn insert[T](ctx context.Context, mut m T, given db.Values) ! {
+	mut values := given.clone()
+	if key_column !in values {
+		key, generated := generate_key[T]()!
+		if generated {
+			values[key_column] = key
+		}
+	}
 	table := table_of[T]()
 	dialect := db.dialect_of(ctx)!
 	returns := dialect in [.postgres, .sqlite]
@@ -215,7 +289,7 @@ pub fn save[T](ctx context.Context, mut m T) ! {
 	mut values := db.values_of(m)
 	values.delete(key_column)
 	values.delete('created_at')
-	write(ctx, mut m, values, []string{})!
+	updating(ctx, mut m, values, false)!
 }
 
 // update writes the columns named to a model's row, sets updated_at, and
@@ -237,19 +311,51 @@ pub fn update[T](ctx context.Context, mut m T, values db.Values) ! {
 	if dirty.len == 0 {
 		return
 	}
-	mut returned := []string{}
-	for column, _ in dirty {
-		name := column.all_before('->').trim_space()
-		if name !in returned {
-			returned << name
-		}
-	}
 	if 'updated_at' in columns_of[T]() && 'updated_at' !in dirty {
 		dirty['updated_at'] = db.Value(stamp_time(ctx)!)
-		returned << 'updated_at'
 	}
-	returned.sort()
-	write(ctx, mut m, dirty, returned)!
+	updating(ctx, mut m, dirty, true)!
+}
+
+// updating writes values to a model's row, after its updating hook when
+// it has one, in a transaction with the write. With named it reads back
+// only the columns it writes, and otherwise every column.
+fn updating[T](ctx context.Context, mut m T, values db.Values, named bool) ! {
+	if !has_hook[T]('updating') {
+		write_values(ctx, mut m, values, named)!
+		return
+	}
+	mut one := m
+	mut target := &one
+	db.transaction(ctx, fn [mut target, values, named] [T](tx context.Context) ! {
+		mut held := *target
+		mut changed := values.clone()
+		run_updating(tx, mut held, mut changed)!
+		for column, _ in changed {
+			check_column[T](column)!
+		}
+		write_values(tx, mut held, changed, named)!
+		unsafe {
+			*target = held
+		}
+	})!
+	m = one
+}
+
+// write_values updates a model's row with values, and reads back the
+// columns they name, or every column.
+fn write_values[T](ctx context.Context, mut m T, values db.Values, named bool) ! {
+	mut returned := []string{}
+	if named {
+		for column, _ in values {
+			name := column.all_before('->').trim_space()
+			if name !in returned {
+				returned << name
+			}
+		}
+		returned.sort()
+	}
+	write(ctx, mut m, values, returned)!
 }
 
 // write updates a model's row and reads the row's columns back, or only
@@ -301,6 +407,19 @@ pub fn decrement[T](ctx context.Context, mut m T, column string, by i64) ! {
 // delete removes a model's row. A row that is gone already is a
 // NotFoundError.
 pub fn delete[T](ctx context.Context, m T) ! {
+	if !has_hook[T]('deleting') {
+		remove(ctx, m)!
+		return
+	}
+	db.transaction(ctx, fn [m] [T](tx context.Context) ! {
+		mut held := m
+		run_deleting(tx, mut held)!
+		remove(tx, held)!
+	})!
+}
+
+// remove deletes a model's row.
+fn remove[T](ctx context.Context, m T) ! {
 	table := table_of[T]()
 	deleted := db.table(table).where(key_column, '=', key_of(m)).delete(ctx)!
 	if deleted == 0 {
@@ -411,13 +530,14 @@ pub fn first_or_create[T](ctx context.Context, attributes db.Values, values db.V
 	}
 	mut holder := []T{len: 1}
 	mut created := holder[0]
-	if db.in_transaction(ctx) {
+	if has_hook[T]('creating') || db.in_transaction(ctx) {
 		// On PostgreSQL a statement that fails ends the transaction it is
-		// in, so inside one the insert runs in a savepoint.
+		// in, so inside one the insert runs in a savepoint. A creating
+		// hook runs in a transaction with the insert.
 		mut target := &created
 		db.transaction(ctx, fn [mut target, row] [T](tx context.Context) ! {
 			mut one := *target
-			insert(tx, mut one, row)!
+			insert(tx, mut one, creating_row(tx, mut one, row)!)!
 			unsafe {
 				*target = one
 			}
@@ -464,7 +584,14 @@ fn rows_of[T](ctx context.Context, models []T) !([]string, []db.Values) {
 	for m in models {
 		mut one := m
 		stamp(mut one, at, true, true)
-		all << db.values_of(one)
+		mut values := db.values_of(one)
+		if db.is_zero(values[key_column] or { db.null }) {
+			key, generated := generate_key[T]()!
+			if generated {
+				values[key_column] = key
+			}
+		}
+		all << values
 	}
 	mut columns := []string{}
 	for column in db.columns_of[T]() {
