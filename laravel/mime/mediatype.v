@@ -165,6 +165,19 @@ fn check_media_type_disposition(s string) ! {
 	}
 }
 
+// media_type is the media type Go's mime.ParseMediaType returns, whatever
+// its error: empty when the type itself or a duplicate parameter is wrong,
+// and the type when only a parameter fails to parse.
+pub fn media_type(v string) string {
+	mt, _ := parse_media_type(v) or {
+		if err is MediaTypeError && err.reason == 'invalid media parameter' {
+			return trim_space(to_lower(v.all_before(';')))
+		}
+		return ''
+	}
+	return mt
+}
+
 // parse_media_type is Go's mime.ParseMediaType: the media type in lower
 // case and its parameters, with RFC 2231 continuations and encodings.
 pub fn parse_media_type(v_in string) !(string, map[string]string) {
