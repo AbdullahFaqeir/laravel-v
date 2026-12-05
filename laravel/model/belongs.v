@@ -29,7 +29,21 @@ fn belongs_to_condition[T, P](relation string, parent P, method string) !fn (db.
 	r := s.relation(relation)!
 	given := schema_of[P]()!
 	if r.kind == .morph_to {
-		return error('model: ${s.name}.${relation} is a MorphTo relationship, which this version can\'t filter by yet')
+		if r.variants.all(it.model != given.shown()) {
+			return error('model: ${s.name}\'s ${relation} holds a ${r.morph_type}, but ${method} was given a ${given.shown()}, which isn\'t one of its models')
+		}
+		key := db.normalize(key_of(parent))
+		if key is db.Null {
+			return fn (q db.Query) db.Query {
+				return q.where_raw('1 = 0')
+			}
+		}
+		type_column := s.table + '.' + relation + '_type'
+		id_column := s.table + '.' + relation + '_id'
+		morph := given.morph
+		return fn [type_column, id_column, morph, key] (q db.Query) db.Query {
+			return q.where(type_column, '=', morph).where(id_column, '=', key)
+		}
 	}
 	if r.kind != .belongs_to {
 		return error('model: ${method} keeps models by a BelongsTo or MorphTo relationship, but ${s.name}\'s ${relation} is ${r.kind.mark()}: query the related models with model.related')

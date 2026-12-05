@@ -7,17 +7,17 @@ import laravel.db
 // that have a related row on the relationship path, or with exists false,
 // the rows that have none. constraint adds where_has's clauses to the
 // last relationship's rows.
-fn (s &Schema) has(q db.Query, path []string, exists bool, constraint Constraint) !db.Query {
+fn (s &Schema) has(q db.Query, path []string, exists bool, constraint Constraint, of string) !db.Query {
 	r := s.relation(path[0])!
 	if r.kind == .morph_to {
-		return error('model: ${s.name}.${r.name} is a MorphTo relationship, which this version can\'t filter by yet')
+		return s.has_morph(q, r, exists, constraint, of)
 	}
 	target := r.related()!
 	k := r.keys(s, target)!
 
 	mut sub := r.rows(s, target, none)!
 	if path.len > 1 {
-		sub = target.has(sub, path[1..], true, constraint)!
+		sub = target.has(sub, path[1..], true, constraint, of)!
 	} else if constraint != unsafe { nil } {
 		sub = constraint(sub).q
 	}
@@ -80,7 +80,7 @@ fn (s &Schema) has_count(q db.Query, path []string, given string, count int, con
 			return Constrained{
 				q: target.has_count(sub, rest, operator, count, constraint) or { sub.fail(err.msg()) }
 			}
-		})
+		}, '')
 	}
 
 	k := r.keys(s, target)!
@@ -139,11 +139,14 @@ fn constrain[R](apply fn (Builder[R]) Builder[R]) Constraint {
 // relationship that reads other models.
 fn check_related[R](s &Schema, name string, method string) ! {
 	_, last := s.path(name)!
+	given := schema_of[R]()!
 	if last.kind == .morph_to {
+		if last.variants.all(it.model != given.shown()) {
+			return error('model: the ${last.name} relationship holds a ${last.morph_type}, but ${method} was given a function of a model.Builder[${given.shown()}], and ${given.shown()} isn\'t one of its models')
+		}
 		return
 	}
 	target := last.related()!
-	given := schema_of[R]()!
 	if given.name != target.name || given.table != target.table {
 		return error('model: ${s.name}\'s ${name} are ${target.shown()} models, but ${method} was given a function of a model.Builder[${given.shown()}]')
 	}
@@ -166,7 +169,7 @@ fn path_of[T](relation string) !(&Schema, []string) {
 // A dot asks for a chain of related models: posts.comments keeps the
 // users who have a post that has a comment.
 pub fn (b Builder[T]) has(relation string) Builder[T] {
-	return b.filtered(relation, true, unsafe { nil })
+	return b.filtered(relation, true, unsafe { nil }, '')
 }
 
 // or_has is has, joined to the conditions before it with or.
@@ -178,7 +181,7 @@ pub fn (b Builder[T]) or_has(relation string) Builder[T] {
 
 // doesnt_have keeps the models that have no related model.
 pub fn (b Builder[T]) doesnt_have(relation string) Builder[T] {
-	return b.filtered(relation, false, unsafe { nil })
+	return b.filtered(relation, false, unsafe { nil }, '')
 }
 
 pub fn (b Builder[T]) or_doesnt_have(relation string) Builder[T] {
@@ -188,9 +191,11 @@ pub fn (b Builder[T]) or_doesnt_have(relation string) Builder[T] {
 }
 
 // filtered adds a condition on a relationship's rows.
-fn (b Builder[T]) filtered(relation string, exists bool, constraint Constraint) Builder[T] {
+// of names the model that a MorphTo relationship's condition reads, or is
+// empty for all of them.
+fn (b Builder[T]) filtered(relation string, exists bool, constraint Constraint, of string) Builder[T] {
 	schema, segments := path_of[T](relation) or { return b.failed(err.msg()) }
-	q := schema.has(b.q, segments, exists, constraint) or { return b.failed(err.msg()) }
+	q := schema.has(b.q, segments, exists, constraint, of) or { return b.failed(err.msg()) }
 	return b.using(q)
 }
 
@@ -206,7 +211,7 @@ fn (b Builder[T]) filtered(relation string, exists bool, constraint Constraint) 
 pub fn where_has[T, R](b Builder[T], relation string, apply fn (Builder[R]) Builder[R]) Builder[T] {
 	schema := schema_of[T]() or { return b.failed(err.msg()) }
 	check_related[R](schema, relation, 'where_has') or { return b.failed(err.msg()) }
-	return b.filtered(relation, true, constrain(apply))
+	return b.filtered(relation, true, constrain(apply), name_of[R]())
 }
 
 pub fn or_where_has[T, R](b Builder[T], relation string, apply fn (Builder[R]) Builder[R]) Builder[T] {
@@ -220,7 +225,7 @@ pub fn or_where_has[T, R](b Builder[T], relation string, apply fn (Builder[R]) B
 pub fn where_doesnt_have[T, R](b Builder[T], relation string, apply fn (Builder[R]) Builder[R]) Builder[T] {
 	schema := schema_of[T]() or { return b.failed(err.msg()) }
 	check_related[R](schema, relation, 'where_doesnt_have') or { return b.failed(err.msg()) }
-	return b.filtered(relation, false, constrain(apply))
+	return b.filtered(relation, false, constrain(apply), name_of[R]())
 }
 
 pub fn or_where_doesnt_have[T, R](b Builder[T], relation string, apply fn (Builder[R]) Builder[R]) Builder[T] {
@@ -281,7 +286,7 @@ fn (b Builder[T]) related_where(relation string, column string, operator string,
 		return Constrained{
 			q: q.where(name, operator, value)
 		}
-	})
+	}, '')
 }
 
 // column checks a column of the model against its fields, and returns it
@@ -357,10 +362,12 @@ fn (b Builder[T]) ordered_by_count(relation string, direction string) Builder[T]
 pub fn with_query[T, R](b Builder[T], relation string, apply fn (Builder[R]) Builder[R]) Builder[T] {
 	schema := schema_of[T]() or { return b.failed(err.msg()) }
 	check_related[R](schema, relation, 'with_query') or { return b.failed(err.msg()) }
+	_, last := schema.path(relation) or { return b.failed(err.msg()) }
 	mut loads := b.loading.loads.clone()
 	loads << Load{
 		path:  relation
 		query: constrain(apply)
+		of:    if last.kind == .morph_to { name_of[R]() } else { '' }
 	}
 	mut out := b.using(b.q)
 	out.loading = Loading{

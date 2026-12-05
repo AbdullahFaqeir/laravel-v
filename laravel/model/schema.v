@@ -99,6 +99,9 @@ pub:
 	// are the join row's columns. Both are empty for a model.
 	holder       string
 	join_columns []string
+	// morph is the name that a polymorphic relationship's type column
+	// holds for this model: see morph_name.
+	morph string
 }
 
 // shown is the name of the type a schema describes, for a message.
@@ -229,6 +232,10 @@ pub:
 	// to the model in between, then that model's to the related model.
 	through []string
 	related SchemaSource = unsafe { nil } @[skip]
+	// variants are the models a MorphTo relationship's sum type holds,
+	// and morph_type is the sum type's name.
+	variants   []Variant
+	morph_type string
 pub mut:
 	// aggregates are the fields that with_count, with_sum, with_avg,
 	// with_min, with_max and with_exists fill.
@@ -285,6 +292,7 @@ fn build_schema[T]() !&Schema {
 		columns:   columns_of[T]()
 		relations: relations
 		scopes:    scope_source[T]()
+		morph:     morph_name[T]()
 	}
 }
 
@@ -475,15 +483,27 @@ fn collect_relations[T](m T, owner string, mut relations []&Relation, mut tagged
 				mut shape := 'other'
 				mut source := SchemaSource(unsafe { nil })
 				mut joined := ''
+				mut variants := []Variant{}
+				mut morph_type := ''
 				$if field.typ is $option {
 					shape, source = related_of(m.$(field.name))
 					joined = join_holder_of(m.$(field.name))
+					variants, morph_type = variants_of(m.$(field.name))
 				}
 				if joined != '' && !kind.joined() {
 					return error('model: ${owner}.${field.name} is a ${mark} relationship, but ${joined} holds a join row, which only a BelongsToMany relationship has')
 				}
-				relations << declare(owner, field.name, mark, kind, field.attrs, shape,
+				mut declared := declare(owner, field.name, mark, kind, field.attrs, shape,
 					source)!
+				if kind == .morph_to {
+					declared = &Relation{
+						...*declared
+						variants:   variants
+						morph_type: morph_type
+					}
+					check_variants(morph_type, variants)!
+				}
+				relations << declared
 			}
 		}
 	}
@@ -513,6 +533,8 @@ fn related_of[B](_ ?B) (string, SchemaSource) {
 		if source != unsafe { nil } {
 			return 'one', source
 		}
+	} $else $if B is $sumtype {
+		return 'morph', SchemaSource(unsafe { nil })
 	}
 	return 'other', SchemaSource(unsafe { nil })
 }
@@ -550,6 +572,9 @@ fn declare(owner string, name string, mark string, kind Kind, attrs []string, sh
 		if option !in allowed || (meta.value(attrs, mark, option) or { '' }) == '' {
 			return error('model: ${owner}.${name}\'s attribute has the option ${option}, but a ${mark} relationship takes ${allowed.join(', ')}, each with a value')
 		}
+	}
+	if kind == .morph_to && shape != 'morph' {
+		return error('model: ${owner}.${name} is a MorphTo relationship, so it\'s an optional sum type of the models it can hold, such as ?Commentable for `type Commentable = Post | Video`')
 	}
 	if kind != .morph_to {
 		if kind.to_many() && shape != 'many' {
@@ -675,6 +700,9 @@ fn (r &Relation) keys(parent &Schema, target &Schema) !Keys {
 			hops := r.hops(parent, target)!
 			return hops.first.keys(parent, hops.between)
 		}
+		.morph_one, .morph_many {
+			return Keys{either(r.local_key, parent.key), target.table + '.' + r.morph + '_id'}
+		}
 		else {
 			return Keys{parent.key, r.join_table(parent, target) + '.' +
 				r.parent_column_for(parent)}
@@ -722,8 +750,39 @@ fn (r &Relation) base(parent &Schema, target &Schema) !db.Query {
 		table := r.join_table(parent, target)
 		q = q.join(table, table + '.' + r.related_column_for(target), '=', target.table + '.' +
 			target.key)
+		column, name := r.join_morph(parent, target)
+		if column != '' {
+			q = q.where(table + '.' + column, '=', name)
+		}
+	}
+	if r.kind in [.morph_one, .morph_many] {
+		r.check_inverse(parent, target)!
+		q = q.where(target.table + '.' + r.morph + '_type', '=', parent.morph)
 	}
 	return q
+}
+
+// join_morph returns a polymorphic join table's type column, and the
+// morph name it holds for this relationship's rows.
+fn (r &Relation) join_morph(parent &Schema, target &Schema) (string, string) {
+	return match r.kind {
+		.morph_to_many { r.morph + '_type', parent.morph }
+		.morphed_by_many { r.morph + '_type', target.morph }
+		else { '', '' }
+	}
+}
+
+// check_inverse checks that a MorphOne or MorphMany relationship names
+// its related model's MorphTo relationship, and that this model is one
+// that relationship holds.
+fn (r &Relation) check_inverse(parent &Schema, target &Schema) ! {
+	inverse := target.relation(r.morph)!
+	if inverse.kind != .morph_to {
+		return error('model: ${parent.name}\'s ${r.name} names ${target.name}\'s ${r.morph}, which is a ${inverse.kind.mark()} relationship, not MorphTo')
+	}
+	if inverse.variants.all(it.model != parent.name) {
+		return error('model: ${parent.name}\'s ${r.name} reads ${target.name}\'s ${r.morph}, which holds a ${inverse.morph_type}, but ${parent.name} isn\'t one of its models')
+	}
 }
 
 // rows starts a query of the related rows that the relationship holds:
@@ -845,4 +904,91 @@ fn key_string(value db.Value) (string, bool) {
 		return normal.bytestr(), true
 	}
 	return normal.string_or(''), true
+}
+
+// A polymorphic relationship reads models of several types. A MorphTo
+// field holds one of them, as a sum type of the models it can hold:
+//
+//	type Commentable = Post | Video
+//
+//	struct Comment {
+//		commentable_type string
+//		commentable_id   i64
+//		commentable      ?Commentable @[laravel.model.MorphTo]
+//	}
+//
+// Its columns are the field's name followed by _type and _id. The type
+// column holds the model's morph name: its name in snake case, or what a
+// morph_name method returns. The models read their comments with
+// `comments ?[]Comment @[laravel.model.MorphMany(name: 'commentable')]`.
+
+// MorphNamer is a model that names itself in a polymorphic relationship's
+// type column.
+pub interface MorphNamer {
+	morph_name() string
+}
+
+// morph_name returns the name a polymorphic relationship's type column
+// holds for a model of type T: its name in snake case, such as
+// blog_post, or what its morph_name method returns.
+pub fn morph_name[T]() string {
+	$if T is MorphNamer {
+		holder := []T{len: 1}
+		return holder[0].morph_name()
+	}
+	return str.snake(name_of[T]())
+}
+
+// Variant is one of the models a MorphTo relationship holds.
+pub struct Variant {
+pub:
+	morph  string // its morph name
+	model  string // its type's name
+	source SchemaSource = unsafe { nil } @[skip]
+}
+
+// variants_of lists the models an optional sum type holds, and the sum
+// type's name.
+fn variants_of[B](_ ?B) ([]Variant, string) {
+	mut out := []Variant{}
+	$if B is $sumtype {
+		$for v in B.variants {
+			sample := $zero(v.typ)
+			out << variant_of(sample)
+		}
+		return out, typeof[B]().name.all_after_last('.')
+	}
+	return out, ''
+}
+
+fn variant_of[R](_ R) Variant {
+	$if R is $struct {
+		$if R !is time.Time {
+			return Variant{
+				morph:  morph_name[R]()
+				model:  name_of[R]()
+				source: fn [R]() !&Schema {
+					return schema_of[R]()
+				}
+			}
+		}
+	}
+	return Variant{
+		model: name_of[R]()
+	}
+}
+
+// check_variants refuses a sum type whose models can't be told apart by
+// their morph names, or that holds something other than models.
+fn check_variants(sum string, variants []Variant) ! {
+	for i, v in variants {
+		if v.source == unsafe { nil } {
+			return error('model: ${sum} holds a ${v.model}, but a MorphTo relationship\'s sum type holds models')
+		}
+		for other in variants[..i] {
+			if other.morph == v.morph {
+				return error('model: ${other.model} and ${v.model} in ${sum} both have the morph name "${v.morph}": give one a morph_name method')
+			}
+		}
+	}
 }
