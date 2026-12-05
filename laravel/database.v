@@ -7,6 +7,7 @@ import time
 import laravel.config
 import laravel.console
 import laravel.db
+import laravel.factory
 import laravel.log
 
 // Seeder fills the database with starting or test data. db:seed runs every
@@ -214,7 +215,10 @@ fn (a &Application) seeding(ctx context.Context, done fn (name string, took time
 		app:  unsafe { a }
 		done: done
 	}
-	return context.with_value(ctx, seed_run_key, context.Any(current)), current
+	// The run's factories share one faker, unless ctx has one, such as a
+	// test's.
+	faked := factory.with_faker(ctx, factory.faker_of(ctx))
+	return context.with_value(faked, seed_run_key, context.Any(current)), current
 }
 
 // seeder returns the seeder with a name, or an error that lists the

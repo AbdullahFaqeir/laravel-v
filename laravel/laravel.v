@@ -171,6 +171,13 @@ pub fn new(opts Options) !&Application {
 			'APP_KEY': crypt.generate_key(.aes_256_cbc)
 		})
 	}
+	if opts.testing && env.lookup('BCRYPT_ROUNDS') == none {
+		// Hashing is slow on purpose; tests hash with bcrypt's fewest
+		// rounds, as the Go port's do.
+		env.with({
+			'BCRYPT_ROUNDS': '4'
+		})
+	}
 	mut cfg := config.from_env(mut env)
 	for provider in opts.providers {
 		if provider.config != unsafe { nil } {

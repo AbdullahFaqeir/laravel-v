@@ -3,6 +3,10 @@
 module laraveltest
 
 import context
+import time
+import laravel.model
+import laravel.hash
+import laravel.factory
 import os
 import laravel
 import laravel.config
@@ -588,4 +592,146 @@ fn test_the_application_logger_logs_its_statements() {
 	}, refresh_database: true)
 	c.seed()
 	assert logged.lines.any(it.contains('msg=query sql="insert into \\"subscribers\\"')), 'the logger logged ${logged.lines}'
+}
+
+// The Go port's laraveltest/factory_test.go tests, on SQLite.
+
+struct Flight {
+pub mut:
+	id     i64
+	name   string
+	status ?string
+}
+
+fn (f Flight) table_name() string {
+	return 'laraveltest_flights'
+}
+
+fn flight_factory() factory.Factory[Flight] {
+	return factory.new(fn (fake &factory.Faker) Flight {
+		return Flight{
+			name: fake.unique().word()
+		}
+	})
+}
+
+fn delayed(_ &factory.Faker, mut f Flight) {
+	f.status = 'delayed'
+}
+
+fn flight_options() laravel.Options {
+	return laravel.Options{
+		root:       '/nonexistent-laravel-root'
+		drivers:    [sqlite.driver]
+		migrations: [
+			db.Migration{
+				name: '2026_01_01_000000_create_laraveltest_flights_table'
+				run:  fn (ctx context.Context) ! {
+					schema.create(ctx, 'laraveltest_flights', fn (mut table schema.Blueprint) {
+						table.id()
+						table.string('name').unique()
+						table.string('status').nullable()
+					})!
+				}
+			},
+		]
+	}
+}
+
+fn test_create_inserts_the_factorys_models() {
+	c := new(flight_options(), refresh_database: true)
+	one := c.create(flight_factory().state(delayed))
+	assert one.id != 0
+	c.assert_database_has('laraveltest_flights', {
+		'id':     db.Value(one.id)
+		'name':   one.name
+		'status': 'delayed'
+	})
+	many := c.create_many(3, flight_factory())
+	assert many.len == 3 && many[0].id != 0 && many[0].name != many[1].name
+	c.assert_database_count('laraveltest_flights', 4).assert_database_has('laraveltest_flights', {
+		'id':     db.Value(many[2].id)
+		'status': db.null
+	})
+	made := c.make(flight_factory().state(delayed))
+	assert made.id == 0 && made.name != '' && made.status or { '' } == 'delayed'
+	c.assert_database_count('laraveltest_flights', 4)
+	c.insert_many(10, flight_factory().state(delayed))
+	c.assert_database_count('laraveltest_flights', 14)
+}
+
+fn test_model_assertions_find_the_row_by_its_id() {
+	c := new(flight_options(), refresh_database: true)
+	kept := c.create(flight_factory())
+	deleted := c.create(flight_factory())
+	model.delete(c.context(), deleted)!
+	c.assert_model_exists(kept).assert_model_missing(deleted)
+}
+
+fn test_create_many_keeps_none_when_one_fails() {
+	c := new(flight_options(), refresh_database: true)
+	if _ := flight_factory().create_many_with(c.context(), 3, [fn (mut f Flight) {
+		f.name = 'LAX'
+	}])
+	{
+		assert false, 'three flights with one name were created'
+	} else {
+		assert db.is_unique_violation(err), err.msg()
+	}
+	c.assert_database_count('laraveltest_flights', 0)
+}
+
+fn test_a_tests_clients_share_random_values_but_keep_their_clocks() {
+	fake := &factory.Faker{}
+	first := new(flight_options(), refresh_database: true, faker: fake)
+	second := new(flight_options(), refresh_database: true, faker: fake)
+
+	// Each client's faker counts from its own application's clock...
+	second.travel_to(time.new(year: 2030, month: 1, day: 1, hour: 9))
+	assert second.faker().now().year == 2030
+	assert first.faker().now().year != 2030
+
+	// ...but the clients draw from one stream, so values don't repeat.
+	mut words := map[string]bool{}
+	for _ in 0 .. 50 {
+		words[first.make(flight_factory()).name] = true
+		words[second.make(flight_factory()).name] = true
+	}
+	assert words.len == 100
+
+	// The faker hashes with the application's hasher, which tests give
+	// bcrypt's 4 rounds.
+	password := first.faker().password()
+	assert password.starts_with('$2y$04$') && hash.check('password', password)
+}
+
+fn test_the_fakers_now_past_and_future_count_from_the_travelled_time() {
+	c := new(flight_options())
+	at := time.new(year: 2030, month: 3, day: 4, hour: 15, minute: 30)
+	c.travel_to(at)
+	assert c.faker().now().unix() == at.unix()
+	past := c.faker().past(24 * time.hour)
+	future := c.faker().future(24 * time.hour)
+	assert past.unix() >= at.unix() - 86400 && past.unix() < at.unix()
+	assert future.unix() > at.unix() && future.unix() <= at.unix() + 86400
+	// A context without a faker of its own gets one with the
+	// application's clock.
+	assert factory.faker_of(c.app.context()).now().unix() == at.unix()
+}
+
+fn test_seeders_share_a_faker() {
+	c := new(laravel.Options{
+		...flight_options()
+		seeders: [
+			laravel.Seeder{
+				name: 'flights'
+				run:  fn (ctx context.Context) ! {
+					flight_factory().create_many(ctx, 30)!
+					flight_factory().create_many(ctx, 30)!
+				}
+			},
+		]
+	}, refresh_database: true)
+	c.seed()
+	c.assert_database_count('laraveltest_flights', 60)
 }

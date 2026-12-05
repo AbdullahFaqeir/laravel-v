@@ -222,6 +222,14 @@ pub fn attach_with[T, K](ctx context.Context, m T, relation string, links map[K]
 	j.insert(ctx, as_values(keys), values)!
 }
 
+// attach_one links a model to one related model, given by its key or
+// itself, with values for the join row's other columns, as attach_with
+// does for several keys of one type.
+pub fn attach_one[T, K](ctx context.Context, m T, relation string, key K, values db.Values) ! {
+	j := join_of(m, relation, 'attach_one')!
+	j.insert(ctx, [related_key(key, 'attach_one')!], [db.resolve_values(values)])!
+}
+
 // update_join_row sets columns of the join row that links a model to one
 // related model, given by its key or itself.
 pub fn update_join_row[T, K](ctx context.Context, m T, relation string, key K, given db.Values) ! {

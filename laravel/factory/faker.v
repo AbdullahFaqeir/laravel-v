@@ -30,9 +30,10 @@ pub fn faker_of(ctx context.Context) &Faker {
 			return v
 		}
 	}
+	cfg := config.lookup(ctx) or { return &Faker{} }
 	return &Faker{
 		hasher: hash.Hasher{
-			rounds: config.from(ctx).hashing.rounds
+			rounds: cfg.hashing.rounds
 		}
 		clock:  fn [ctx] () time.Time {
 			return date.now(ctx)
@@ -231,9 +232,9 @@ pub fn (f &Faker) paragraph() string {
 }
 
 fn paragraph(mut r pcg.Rand) string {
-	count := 3 + r.intn(4)
-	mut sentences := []string{cap: count}
-	for _ in 0 .. count {
+	n := 3 + r.intn(4)
+	mut sentences := []string{cap: n}
+	for _ in 0 .. n {
 		sentences << sentence(mut r)
 	}
 	return sentences.join(' ')

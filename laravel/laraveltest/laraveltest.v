@@ -4,10 +4,15 @@
 module laraveltest
 
 import context
+import time
 import json2
 import laravel
 import laravel.console
+import laravel.date
 import laravel.db
+import laravel.model
+import laravel.factory
+import laravel.hash
 import laravel.web
 
 @[params]
@@ -37,6 +42,18 @@ pub:
 	// does one without refresh_database. On SQLite, or with a DATABASE_URL
 	// in env, the seeders run inside each test's transaction instead.
 	seed_once ?[]string
+	// faker is the faker the client's factories draw from, with the
+	// application's clock and hasher. Give the clients of one test the same
+	// one, so their unique values don't repeat, and seed it so a failing
+	// test makes the same values when it runs again:
+	//
+	//	fake := &factory.Faker{seed: 7}
+	//	first := laraveltest.new(opts, faker: fake)
+	//
+	// Without it, each client has its own, with a random seed. (The Go port
+	// shares one faker among a test's clients, seeded from the test's
+	// name, which V doesn't give a test.)
+	faker &factory.Faker = unsafe { nil }
 	// keep_clients leaves the clients made before this one open. On a
 	// server database, a new client otherwise ends the earlier ones of the
 	// test program, whose open transactions would hold locks the new test
@@ -51,6 +68,7 @@ pub mut:
 mut:
 	tx     &db.Transaction = unsafe { nil }
 	closed bool
+	faker  &factory.Faker = unsafe { nil }
 }
 
 // new builds the application from opts for a test. A startup problem fails
@@ -105,8 +123,13 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 		env:     env
 		testing: true
 	})!
+	app_ctx := app.context()
+	base := if setup.faker != unsafe { nil } { setup.faker } else { &factory.Faker{} }
 	mut client := &Client{
-		app: app
+		app:   app
+		faker: base.with(fn [app_ctx] () time.Time {
+			return date.now(app_ctx)
+		}, hash.from(app_ctx))
 	}
 	if setup.refresh_database {
 		if !on_server {
@@ -148,8 +171,10 @@ pub fn (mut c Client) close() {
 	c.app.close()
 }
 
+// context returns the application's context, with the client's faker for
+// the factories it runs.
 pub fn (c &Client) context() context.Context {
-	return c.app.context()
+	return factory.with_faker(c.app.context(), c.faker)
 }
 
 // swap registers a service in place of the application's T, and returns
@@ -567,4 +592,71 @@ fn canonical(v json2.Any) string {
 			return json2.encode(v)
 		}
 	}
+}
+
+// faker returns the client's faker, which context carries for the
+// factories that create and its relatives run. It hashes passwords with
+// the application's hasher and reads the application's clock, which
+// travel moves.
+pub fn (c &Client) faker() &factory.Faker {
+	return c.faker
+}
+
+// create builds and inserts a model with a factory and the client's
+// context, and returns it with its id. A failure fails the test:
+//
+//	user := client.create(factories.user())
+//	post := client.create(factory.for_model(factories.post(), 'user', user))
+pub fn (c &Client) create[M](f factory.Factory[M]) M {
+	return f.create(c.context()) or { panic('creating a ${typeof[M]().name} with a factory: ${err.msg()}') }
+}
+
+// create_many builds and inserts count models with a factory, in one
+// transaction. A failure fails the test.
+pub fn (c &Client) create_many[M](count int, f factory.Factory[M]) []M {
+	return f.create_many(c.context(), count) or {
+		panic('creating ${count} of ${typeof[M]().name} with a factory: ${err.msg()}')
+	}
+}
+
+// insert_many inserts count models with a factory, in batches, without
+// model hooks or events, as Factory.insert_many does. A failure fails the
+// test.
+pub fn (c &Client) insert_many[M](count int, f factory.Factory[M]) {
+	f.insert_many(c.context(), count) or {
+		panic('inserting ${count} of ${typeof[M]().name} with a factory: ${err.msg()}')
+	}
+}
+
+// make builds a model with a factory, without inserting it, for code such
+// as a policy or a validator that takes a model.
+pub fn (c &Client) make[M](f factory.Factory[M]) M {
+	return f.make(c.context())
+}
+
+// assert_model_exists fails the test unless the row of a model exists.
+pub fn (c &Client) assert_model_exists[M](m M) &Client {
+	if !c.model_exists(m) {
+		panic("the row of the ${typeof[M]().name} ${m} doesn't exist")
+	}
+	return c
+}
+
+// assert_model_missing fails the test when the row of a model exists, such
+// as after a request deletes it.
+pub fn (c &Client) assert_model_missing[M](m M) &Client {
+	if c.model_exists(m) {
+		panic('the row of the ${typeof[M]().name} ${m} exists, want it missing')
+	}
+	return c
+}
+
+fn (c &Client) model_exists[M](m M) bool {
+	model.fresh(c.context(), m) or {
+		if db.is_not_found(err) {
+			return false
+		}
+		panic('finding the row of a ${typeof[M]().name}: ${err.msg()}')
+	}
+	return true
 }

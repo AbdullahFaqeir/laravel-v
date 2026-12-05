@@ -2108,7 +2108,7 @@ fn listening(ctx context.Context, heard &Heard) context.Context {
 			mut line := 'updated ${e.model.title}:'
 			for change in e.changes {
 				if change.column != 'updated_at' {
-					line += ' ${change.column} ${value_shown(change.old)}→${value_shown(change.new)}'
+					line += ' ${change.column} ${value_shown(change.before)}→${value_shown(change.after)}'
 				}
 			}
 			mut h := unsafe { heard }

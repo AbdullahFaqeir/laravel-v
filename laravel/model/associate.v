@@ -207,11 +207,12 @@ pub fn associate[T, P](mut m T, relation string, parent P) ! {
 	}) or {
 		return error('model: associate sets ${s.name}.${k.local} to the ${target.name}\'s key: ${err.msg()}')
 	}
-	copied := parent
+	// The field points to a copy of the parent on the heap.
+	held := []P{len: 1, init: parent}
 	sample := ?&P(none)
 	mut dest := field_of(&m, relation, sample)
 	unsafe {
-		*dest = &copied
+		*dest = &held[0]
 	}
 }
 

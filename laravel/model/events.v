@@ -25,7 +25,7 @@ pub:
 // as it was:
 //
 //	if change := e.changed('email') {
-//		// tell the previous address, change.old
+//		// tell the previous address, change.before
 //	}
 pub fn (e Updated[T]) changed(column string) ?Change {
 	for change in e.changes {
@@ -37,15 +37,17 @@ pub fn (e Updated[T]) changed(column string) ?Change {
 }
 
 // Change is one column that an update changed, with its value before and
-// after the write.
+// after the write: the Go port's Old and New. (A field named new breaks
+// V 0.5.2's build of a generic call whose argument is a function named
+// new, such as laravel.build_services(services.new).)
 pub struct Change {
 pub:
 	// column is the column's name.
 	column string
-	// old is the field's value before the update.
-	old db.Value
-	// new is the field's value after the update.
-	new db.Value
+	// before is the field's value before the update.
+	before db.Value
+	// after is the field's value after the update.
+	after db.Value
 }
 
 // Deleted is the event dispatched after delete or destroy removes a
@@ -81,8 +83,8 @@ fn changes[T](before T, after T, values db.Values) []Change {
 		if !db.same_value(a, b) {
 			out << Change{
 				column: column
-				old:    a
-				new:    b
+				before: a
+				after:  b
 			}
 		}
 	}
