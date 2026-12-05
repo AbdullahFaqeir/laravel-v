@@ -20,6 +20,18 @@ mut:
 	previous_key bool
 }
 
+// Sealer is a value that encrypts itself to be stored, as Encrypted does:
+// a query binds its ciphertext.
+pub interface Sealer {
+	encrypt(encrypter &Encrypter) string
+}
+
+// Opener is a value that decrypts itself from a column, as Encrypted does.
+pub interface Opener {
+mut:
+	decrypt(encrypter &Encrypter, payload string) !
+}
+
 // new_encrypted wraps a value to store encrypted.
 pub fn new_encrypted[T](v T) Encrypted[T] {
 	return Encrypted[T]{

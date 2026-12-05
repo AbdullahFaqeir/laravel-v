@@ -110,3 +110,7 @@ by providers or by the application, not discovered.
   Calling through the interface (`Iface(dst).method()`) compiles. A
   `$for method in T.methods` loop that calls `dst.$method(...)` also
   works, but made the checker run out of memory on other test programs.
+- A struct's field of an interface type can carry another type number
+  (`field.typ`) than `typeof[I]().idx` gives where the interface is
+  registered, once the program grows. The container finds an injected
+  interface by its name.

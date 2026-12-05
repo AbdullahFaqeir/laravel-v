@@ -119,7 +119,7 @@ fn (p &PreparedStatement) values(ctx context.Context, pool &Pool, args []Value) 
 			}
 		}
 	}
-	return settle(bound, pool.digits, fn [ctx] () time.Time {
+	return settle(ctx, bound, pool.digits, fn [ctx] () time.Time {
 		return date.now(ctx)
 	})
 }
@@ -241,20 +241,20 @@ fn stopped_or(ctx context.Context, err IError, stmt string) IError {
 
 // rows runs the statement and returns its rows as they came.
 pub fn (mut p PreparedStatement) rows(ctx context.Context, args ...Value) ![]Row {
-	return p.run(ctx, args, true)!.set.rows
+	return stamp(p.run(ctx, args, true)!.set, ctx).rows
 }
 
 // select runs the statement and returns every row as a T, as db.select
 // does.
 pub fn (mut p PreparedStatement) select[T](ctx context.Context, args ...Value) ![]T {
-	set := p.run(ctx, args, true)!.set
+	set := stamp(p.run(ctx, args, true)!.set, ctx)
 	return read_set[T](set, Source{})
 }
 
 // select_one runs the statement and returns its first row as a T. No row
 // is a NotFoundError.
 pub fn (mut p PreparedStatement) select_one[T](ctx context.Context, args ...Value) !T {
-	set := p.run(ctx, args, true)!.set
+	set := stamp(p.run(ctx, args, true)!.set, ctx)
 	if set.rows.len == 0 {
 		return NotFoundError{}
 	}

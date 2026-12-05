@@ -1,6 +1,7 @@
 module gosuite
 
 import context
+import laravel.crypt
 import laravel.db
 import laravel.numeric as num
 import laravel.schema
@@ -9,6 +10,7 @@ fn type_cases() []Case {
 	return [
 		Case{'decimals keep every digit in columns and sums', decimals_keep_every_digit},
 		Case{'types with text methods bind and read as text', text_types},
+		Case{'queries bind and read encrypted values', encrypted_values},
 	]
 }
 
@@ -150,4 +152,52 @@ fn text_types(ctx context.Context) ! {
 		return error('an address read into a UUID as ${bad}, want an error')
 	}
 	schema.drop_if_exists(ctx, 'dbtest_logins')!
+}
+
+// Vault is the Go test's struct of encrypted columns.
+struct Vault {
+	id    i64
+	token crypt.Encrypted[string]
+	codes ?crypt.Encrypted[[]string]
+}
+
+struct StoredRow {
+	token string
+	codes ?string
+}
+
+fn encrypted_values(given context.Context) ! {
+	encrypter := crypt.new(crypt.generate_key(.aes_256_cbc), .aes_256_cbc)!
+	create(given, 'encryptedtest_vaults', fn (mut table schema.Blueprint) {
+		table.id()
+		table.text('token')
+		table.text('codes').nullable()
+	})!
+	ctx := db.with_encrypter(given, encrypter)
+	vaults := db.table('encryptedtest_vaults')
+	vaults.insert(ctx, {
+		'token': db.value_of(crypt.Encrypted[string]{
+			value: 'ghp_secret'
+		})
+		'codes': db.value_of(?crypt.Encrypted[[]string](none))
+	})!
+	stored := db.select_one[StoredRow](ctx, 'select token, codes from encryptedtest_vaults')!
+	token := encrypter.decrypt_string(stored.token)!
+	check(token == 'ghp_secret' && stored.codes == none, 'the row holds a token that decrypts to ${token}, and codes ${stored.codes}')!
+
+	vault := vaults.first[Vault](ctx)!
+	check(vault.token.value == 'ghp_secret' && vault.codes == none, 'the vault reads as ${vault.token.value} and ${vault.codes}')!
+
+	codes := crypt.Encrypted[[]string]{
+		value: ['7f3a', '91c2']
+	}
+	db.exec(ctx, 'update encryptedtest_vaults set codes = ? where id = ?', db.value_of(codes),
+		vault.id)!
+	read := db.select[Vault](ctx, 'select * from encryptedtest_vaults')!
+	got := if read.len == 1 { read[0].codes or { crypt.Encrypted[[]string]{} } } else { crypt.Encrypted[[]string]{} }
+	check(got.value == ['7f3a', '91c2'], 'the codes read as ${got.value}')!
+
+	tokens := vaults.pluck[crypt.Encrypted[string]](ctx, 'token')!
+	check(tokens.len == 1 && tokens[0].value == 'ghp_secret', 'pluck read ${tokens.len} tokens')!
+	schema.drop_if_exists(given, 'encryptedtest_vaults')!
 }
