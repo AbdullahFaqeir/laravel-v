@@ -28,6 +28,7 @@ pub struct Fake {
 mut:
 	mu     &sync.Mutex = sync.new_mutex()
 	emails []&mail.Email
+	held   []mail.QueuedEmail
 }
 
 // new installs a fake on the application that ctx carries, such as a test
@@ -49,6 +50,73 @@ pub fn (mut f Fake) send(_ context.Context, email &mail.Email) ! {
 	f.mu.lock()
 	f.emails << email
 	f.mu.unlock()
+}
+
+// record_queued records a queued email.
+pub fn (mut f Fake) record_queued(_ context.Context, email mail.QueuedEmail) ! {
+	f.mu.lock()
+	f.held << email
+	f.mu.unlock()
+}
+
+// queued_emails returns every email queued, in order.
+pub fn (f &Fake) queued_emails() []mail.QueuedEmail {
+	mut m := f.mu
+	m.lock()
+	defer {
+		m.unlock()
+	}
+	return f.held.clone()
+}
+
+// Queued is a queued email with the mailable it was rendered from.
+pub struct Queued[M] {
+pub:
+	mailable M
+	email    mail.QueuedEmail
+}
+
+// queued returns the emails queued from mailables of type M, in order.
+pub fn (f &Fake) queued[M]() []Queued[M] {
+	mut out := []Queued[M]{}
+	for queued in f.queued_emails() {
+		if mailable := queued.email.mailable {
+			if mailable is M {
+				out << Queued[M]{
+					mailable: mailable
+					email:    queued
+				}
+			}
+		}
+	}
+	return out
+}
+
+// assert_queued fails unless a mailable of type M was queued.
+pub fn (f &Fake) assert_queued[M]() {
+	if f.queued[M]().len == 0 {
+		panic('mailtest: expected a ${type_name[M]()} to be queued, but none was. Queued:\n${describe_queued(f.queued_emails())}')
+	}
+}
+
+// assert_queued_matching fails unless a mailable of type M was queued
+// whose email matches.
+pub fn (f &Fake) assert_queued_matching[M](matches fn (M, mail.QueuedEmail) bool) {
+	for queued in f.queued[M]() {
+		if matches(queued.mailable, queued.email) {
+			return
+		}
+	}
+	panic('mailtest: expected a matching ${type_name[M]()} to be queued, but none was. Queued:\n${describe_queued(f.queued_emails())}')
+}
+
+// assert_queued_times fails unless mailables of type M were queued
+// exactly count times.
+pub fn (f &Fake) assert_queued_times[M](count int) {
+	queued := f.queued[M]().len
+	if queued != count {
+		panic('mailtest: expected ${type_name[M]()} to be queued ${count} times, but it was queued ${queued} times. Queued:\n${describe_queued(f.queued_emails())}')
+	}
 }
 
 // emails returns every email sent, in order.
@@ -113,19 +181,27 @@ pub fn (f &Fake) assert_sent_times[M](count int) {
 	}
 }
 
-// assert_not_sent fails when a mailable of type M was sent.
+// assert_not_sent fails when a mailable of type M was sent or queued.
 pub fn (f &Fake) assert_not_sent[M]() {
 	sent := f.sent[M]().len
 	if sent > 0 {
 		panic('mailtest: expected no ${type_name[M]()} to be sent, but ${sent} were')
 	}
+	queued := f.queued[M]().len
+	if queued > 0 {
+		panic('mailtest: expected no ${type_name[M]()} to be sent, but ${queued} were queued')
+	}
 }
 
-// assert_nothing_sent fails when any email was sent.
+// assert_nothing_sent fails when any email was sent or queued.
 pub fn (f &Fake) assert_nothing_sent() {
 	emails := f.emails()
 	if emails.len > 0 {
 		panic('mailtest: expected no email, but ${emails.len} were sent:\n${describe(emails)}')
+	}
+	queued := f.queued_emails()
+	if queued.len > 0 {
+		panic('mailtest: expected no email, but ${queued.len} were queued:\n${describe_queued(queued)}')
 	}
 }
 
@@ -143,4 +219,8 @@ fn describe(emails []&mail.Email) string {
 		lines << '  ${email.mailable_name} to ${to}: "${email.subject}"'
 	}
 	return lines.join('\n')
+}
+
+fn describe_queued(queued []mail.QueuedEmail) string {
+	return describe(queued.map(it.email))
 }

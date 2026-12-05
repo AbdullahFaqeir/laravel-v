@@ -1,5 +1,7 @@
 module mail
 
+import laravel.jinja
+
 // Email is a rendered email, ready for a transport: its addresses, with
 // international domains in their ASCII form, its subject, and its HTML and
 // text bodies.
@@ -52,12 +54,30 @@ fn contains(addresses []Address, email string) bool {
 }
 
 // option returns the email's transport option of type T, such as
-// resend.Template, if it has one.
-pub fn (e &Email) option[T]() ?T {
+// resend.Template, and false when it has none. An option read back from a
+// queued email is read into its type, which fails when it can't be.
+pub fn (e &Email) option[T]() !(T, bool) {
 	for option in e.options {
 		if option is T {
-			return option
+			return option, true
+		}
+		if option is EncodedOption {
+			$if T is OptionReader {
+				sample := []T{len: 1}[0]
+				if option.name != sample.transport_option() {
+					continue
+				}
+				value := jinja.from_json(option.value) or {
+					return error("mail: couldn't read the transport option ${option.name}: ${err.msg()}")
+				}
+				read := sample.read_option(value) or {
+					return error("mail: couldn't read the transport option ${option.name}: ${err.msg()}")
+				}
+				if read is T {
+					return read, true
+				}
+			}
 		}
 	}
-	return none
+	return []T{len: 1}[0], false
 }

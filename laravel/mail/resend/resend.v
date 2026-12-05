@@ -25,6 +25,22 @@ pub fn (t Template) transport_option() string {
 	return 'resend.template'
 }
 
+pub fn (t Template) json_value() jinja.Value {
+	mut m := jinja.new_value_map()
+	m.insert(jinja.from_str('id'), jinja.from_str(t.id))
+	if t.variables.kind() == .map {
+		m.insert(jinja.from_str('variables'), t.variables)
+	}
+	return jinja.from_map(m)
+}
+
+pub fn (t Template) read_option(value jinja.Value) !mail.TransportOption {
+	return Template{
+		id:        (value.get_item(jinja.from_str('id')) or { jinja.none_value }).as_str() or { '' }
+		variables: value.get_item(jinja.from_str('variables')) or { jinja.none_value }
+	}
+}
+
 // Topic sends the email under one of Resend's topics, which recipients
 // may unsubscribe from.
 pub struct Topic {
@@ -34,6 +50,18 @@ pub:
 
 pub fn (t Topic) transport_option() string {
 	return 'resend.topic'
+}
+
+pub fn (t Topic) json_value() jinja.Value {
+	mut m := jinja.new_value_map()
+	m.insert(jinja.from_str('id'), jinja.from_str(t.id))
+	return jinja.from_map(m)
+}
+
+pub fn (t Topic) read_option(value jinja.Value) !mail.TransportOption {
+	return Topic{
+		id: (value.get_item(jinja.from_str('id')) or { jinja.none_value }).as_str() or { '' }
+	}
 }
 
 // Transport sends email through Resend's API, with the email's ID as its
@@ -153,7 +181,8 @@ fn body(ctx context.Context, email &mail.Email) !jinja.Value {
 	if files.len > 0 {
 		put(mut p, 'attachments', jinja.from_seq(files))
 	}
-	if template := email.option[Template]() {
+	template, has_template := email.option[Template]()!
+	if has_template {
 		if email.html != '' || email.text != '' {
 			return error("resend: a Resend template supplies the email's body, so the message can't set view or text")
 		}
@@ -164,10 +193,9 @@ fn body(ctx context.Context, email &mail.Email) !jinja.Value {
 		}
 		put(mut p, 'template', jinja.from_map(t))
 	}
-	if topic := email.option[Topic]() {
-		if topic.id != '' {
-			put(mut p, 'topic_id', jinja.from_str(topic.id))
-		}
+	topic, _ := email.option[Topic]()!
+	if topic.id != '' {
+		put(mut p, 'topic_id', jinja.from_str(topic.id))
 	}
 	return jinja.from_map(p)
 }
