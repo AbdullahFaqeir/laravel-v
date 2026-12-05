@@ -155,6 +155,13 @@ mut:
 	never chan int = chan int{}
 }
 
+// without_cancel returns a copy of ctx, with its values, that is never
+// canceled, as Go's context.WithoutCancel: for work that must finish
+// after the work that started it was canceled.
+pub fn without_cancel(ctx context.Context) context.Context {
+	return uncanceled(ctx)
+}
+
 fn uncanceled(ctx context.Context) context.Context {
 	return &Uncanceled{
 		parent: ctx

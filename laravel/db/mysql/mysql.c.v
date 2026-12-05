@@ -724,8 +724,26 @@ pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {
 // query_sets returns each result set a statement returned, such as a
 // procedure's, leaving out the status a call ends with.
 pub fn (mut c Conn) query_sets(stmt string, args []db.Value) ![]db.RowSet {
+	mut outcomes := []Outcome{}
+	if args.len == 0 {
+		// Several statements without values return a set each, so the
+		// connection accepts more than one statement for this call.
+		C.mysql_thread_init()
+		if C.mysql_set_server_option(c.handle, multi_statements_on) != 0 {
+			return c.failure()
+		}
+		defer {
+			C.mysql_set_server_option(c.handle, multi_statements_off)
+		}
+		if C.mysql_real_query(c.handle, &char(stmt.str), u64(stmt.len)) != 0 {
+			return c.failure()
+		}
+		outcomes = c.read_results()!
+	} else {
+		outcomes = c.run(stmt, args)!
+	}
 	mut sets := []db.RowSet{}
-	for outcome in c.run(stmt, args)! {
+	for outcome in outcomes {
 		if outcome.columns.len > 0 {
 			sets << db.RowSet{
 				columns: outcome.columns

@@ -202,6 +202,12 @@ mut:
 	start   time.Time
 	closed  bool
 	failed  bool
+	// statement is a prepared statement the rows came from, which closes
+	// with them.
+	statement ?Statement
+	// quiet rows were read whole before the stream began, and reached
+	// the listeners then.
+	quiet bool
 }
 
 // columns returns the names of the columns of the rows.
@@ -245,10 +251,13 @@ pub fn (mut s Stream) close() {
 	}
 	s.closed = true
 	s.rows.close()
+	if mut statement := s.statement {
+		statement.close()
+	}
 	unwatch(s.session.watching)
 	s.session.release()
 	s.session.close()
-	if !s.failed {
+	if !s.failed && !s.quiet {
 		s.session.pool.listen(s.session.ctx, s.stmt, s.start)
 	}
 }
@@ -493,6 +502,42 @@ fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
 	}
 	final, bound := ready(ctx, s, stmt, args)!
 	return s.exec(final, bound)
+}
+
+// ResultSets are the result sets of a statement that returns several:
+// see select_sets.
+pub struct ResultSets {
+pub:
+	sets []RowSet
+}
+
+// select_sets runs a statement that returns several result sets, such as
+// a call of a MySQL or MariaDB procedure, and returns each of them:
+//
+//	sets := db.select_sets(r, 'call customer_summary(?)', id)!
+//	users := sets.read[User](0)!
+//	orders := sets.read[Order](1)!
+//
+// Several statements without values, separated by semicolons, return a
+// set each. A statement that fails among them fails the call.
+pub fn select_sets(ctx context.Context, stmt string, args ...Value) !ResultSets {
+	mut s := open_session(ctx, stmt)!
+	defer {
+		s.close()
+	}
+	final, bound := ready(ctx, s, stmt, args)!
+	return ResultSets{
+		sets: s.query_sets(final, bound)!
+	}
+}
+
+// read returns the rows of the result set at index as Ts. A statement that
+// returned fewer sets is an error.
+pub fn (r ResultSets) read[T](index int) ![]T {
+	if index < 0 || index >= r.sets.len {
+		return error('db: the query returned ${r.sets.len} result sets, so it has no set ${index + 1} to read')
+	}
+	return read_set[T](r.sets[index], Source{})
 }
 
 // rows runs a query and returns its rows as they came, without mapping
