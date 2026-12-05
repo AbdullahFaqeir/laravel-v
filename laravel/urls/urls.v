@@ -16,7 +16,36 @@ fn app_of(ctx context.Context, function string) &foundation.App {
 }
 
 fn root_of(app &foundation.App) string {
-	return app.config.app.url.trim_right('/')
+	return normalize_root(app.config.app.url)
+}
+
+// normalize_root lowercases a root's scheme and host and drops the
+// scheme's default port, so a URL is signed and verified in one form.
+fn normalize_root(root string) string {
+	lower := root.trim_right('/').to_lower()
+	if lower.starts_with('http://') {
+		return 'http://' + lower['http://'.len..].trim_string_right(':80')
+	}
+	if lower.starts_with('https://') {
+		return 'https://' + lower['https://'.len..].trim_string_right(':443')
+	}
+	return lower
+}
+
+// join puts a path on a root in the one form that a route's URL is signed
+// and verified in, without a trailing slash, so the home page is the root
+// alone.
+fn join(root string, path string) string {
+	return normalize_root(root) + path.trim_right('/')
+}
+
+// link_of is a route's URL: its path and query on the root.
+fn link_of(root string, path_and_query string) string {
+	path := path_and_query.all_before('?')
+	if path_and_query.contains('?') {
+		return join(root, path) + '?' + path_and_query.all_after('?')
+	}
+	return join(root, path)
 }
 
 // to returns an absolute URL for a path, using APP_URL as the root. A value
@@ -51,13 +80,14 @@ pub fn has(ctx context.Context, name string) bool {
 	return lookup(name) != none
 }
 
-// route returns the URL of a named route. It fails when no route has the
-// name, a required parameter is missing or empty, or an optional parameter
-// is given after one that was left out.
+// route returns the URL of a named route, without a trailing slash, so
+// the home page's is APP_URL alone. It fails when no route has the name, a
+// required parameter is missing or empty, or an optional parameter is
+// given after one that was left out.
 pub fn route(ctx context.Context, name string, params Params) !string {
 	app := app_of(ctx, 'urls.route')
 	path := route_path(app, name, params)!
-	return root_of(app) + path
+	return link_of(app.config.app.url, path)
 }
 
 // route_path is route without the scheme and host.

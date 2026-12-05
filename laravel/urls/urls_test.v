@@ -40,7 +40,11 @@ fn test_to() {
 
 fn test_route_fills_escapes_and_adds_query() {
 	c := ctx()
-	assert route(c, 'home', {})! == 'https://example.com/'
+	// As in the Go port, the home page's URL is the root alone.
+	assert route(c, 'home', {})! == 'https://example.com'
+	assert route(c, 'home', {
+		'page': '2'
+	})! == 'https://example.com?page=2'
 	assert route(c, 'users.show', {
 		'user': '7'
 	})! == 'https://example.com/users/7'
