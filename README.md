@@ -25,7 +25,8 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata, Inertia, the cache, rate limiting, mail, signed URLs, password resets, email verification and the queue are done, and the starter's pages are Inertia pages; next are chains and batches, then file storage |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Nearly done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia are done, and the starter's pages are Inertia pages; next are the starter's login pages, the phase's gate |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work and ticks are done; next are chains and batches, scheduling, notifications, storage, the HTTP client and Redis |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -667,7 +668,10 @@ Where it differs from the Go port:
 - A time.Duration is a number to V, so `log.attr` logs it as one; write
   `log.duration(key, d)` for Go's 1.5s.
 - Lines carry no `trace_id` and `span_id`, and records aren't added to
-  spans as events: `laravel.tracing` has no span IDs yet. A reported error
+  spans as events: `laravel.tracing` has no span IDs yet. A hidden value
+  is written as JSON when it's added, so `log.with_hidden` takes a value
+  of any type V's JSON writes, and reads back with `log.hidden[T]` as
+  strictly as Go's json.Unmarshal reads it. A reported error
   has no `location` or `stack`, which Go reads from its runtime.
 
 ## Phase 4: cookies, sessions and CSRF
@@ -911,7 +915,7 @@ are ported (`laraveltest/inertia_test.v`), but for live props, which wait
 for broadcasting, and the test of the errors' respond hook, which this
 port doesn't have yet.
 
-## Phase 4: cache and rate limiting
+## Phase 5 (begun early): cache and rate limiting
 
 `laravel/cache` ports the Go port's cache: `cache.get[T]`, `many`, `put`,
 `put_many`, `add`, `compare_and_swap`, `touch`, `increment`,
@@ -945,7 +949,7 @@ command tests are ported (`dbtests/cache_test.v` runs the store tests on
 memory and the four databases; `laravel/rate`, and
 `laraveltest/cache_test.v` and `throttle_test.v`). Not yet: the Redis store.
 
-## Phase 4: mail and signed URLs
+## Phase 5 (begun early): mail and signed URLs
 
 `laravel/mail` ports the Go port's mail with the Rust port's Jinja views.
 A mailable is anything with `build() mail.Message`; a `Message` is one
@@ -1006,7 +1010,7 @@ and `signed_test.v`). Not yet: queued mail (`mail.queue`), which waits for
 the queue; the SES mailer and MIME messages, which need AWS signing;
 attachments from a storage disk; and showing an email in a browser.
 
-## Phase 4: the queue
+## Phase 5 (begun early): the queue
 
 `laravel/queue` ports the Go port's queue. A job is a struct with a
 `handle(ctx) !` method, listed in `Options.jobs`:
@@ -1064,12 +1068,72 @@ refusal fails it for good, and other errors retry. mailtest records queued
 email (`queued[M]`, `assert_queued`...). The password reset and
 verification emails are queued, as in the Go port.
 
+A job's fields marked `@[laravel.queue.Model]` hold models (a model, an
+option of one, or a list): the queue stores their keys and reads the rows
+again, without their relationships, before each attempt, from the default
+connection or the one named, `@[laravel.queue.Model(connection: 'reporting')]`.
+A job whose model is gone is deleted, or failed for good with
+`fail_when_missing_models`; a list leaves out a row that is gone. The fake
+returns the dispatched models without their relationships.
+
+A job carries the context that dispatched it: the values of `log.with`,
+logged on its lines, and hidden ones, which logs leave out
+(`log.with_hidden(ctx, 'impersonator', admin.id)`, read with
+`log.hidden[i64](ctx, 'impersonator')`), and the trace of its span, for a
+tracer that implements `tracing.Propagator`. A worker's lines carry the job
+and its ID, and not `command=queue:work`.
+
+`laravel.listen_queued(fn (e OrderPlaced) SendReceipt {...})` is a listener
+that queues a job for each event (with `.connection(name)` and
+`.delay(d)`); its job is listed with the application's jobs, and a job
+whose `should_queue()` returns false isn't queued.
+
 The Go port's sync, worker, retry, retry_for, rate limit, backoff, flush,
-race, pause, restart, middleware, attempt, fake and queued mail tests are
-ported (`laraveltest/queue_test.v`), and the driver contract and worker
-tests run on all four databases (`dbtests/queue_test.v`). Not yet: chains,
-batches, debounced jobs, models carried by ID, context carried to the
-worker, and the Redis and SQS drivers.
+race, pause, restart, middleware, attempt, fake, queued mail, context,
+trace, queued listener and queued model tests are ported
+(`laraveltest/queue_test.v`, `laraveltest/queued_models_test.v`), and the
+driver contract and worker tests run on all four databases
+(`dbtests/queue_test.v`). Not yet: chains, batches, debounced jobs, and the
+Redis and SQS drivers.
+
+## Phase 5 (begun early): background work and ticks
+
+`laravel.background(r, fn (ctx context.Context) ! {...})` runs work in a
+thread of its own after the request, command or job that starts it has
+moved on, with its context's values (request ID, logged values) but not
+its cancellation or its transaction. Inside a transaction it starts once
+the outermost one commits, and not at all after a rollback. Its error or
+panic is reported, with the request's method and path. A command waits
+for its background work before it exits; the server and the queue
+workers wait when they stop, for up to `SERVER_SHUTDOWN_TIMEOUT`, then
+cancel what still runs with `web.ShutdownError` and warn about it.
+`Application.wait_background(ctx)` waits for it in a test.
+
+`Options.ticks` lists work that runs again and again in the server, each
+queue worker, and each long-running command whose `with_ticks()` returns
+true:
+
+```v
+laravel.Tick{
+	name:            'flush-view-counts'
+	every:           10 * time.second
+	jitter:          time.second
+	run_on_shutdown: true
+	when:            fn (h laravel.Host) bool { return h.is_server() }
+	run:             fn (ctx context.Context) ! { counts.flush(ctx)! }
+}
+```
+
+`immediately` runs a tick when its process starts. `laravel.current_host(ctx)`
+says which process the work runs in (server, worker with its connection and
+queues, or command). A tick's error or panic is reported with
+`tick=<name>`, and ticks that can't run (no name, a repeated name, no
+interval, a jitter as long as the interval, no run function) stop the
+application. The Go port's background and tick tests are ported
+(`laraveltest/background_test.v`); its timing tests run on the real clock
+with longer intervals, since V has no fake clock for threads, and the
+server's shutdown order is checked with a long-running command, which
+finishes its ticks the same way.
 
 ## Differences from the Go port
 

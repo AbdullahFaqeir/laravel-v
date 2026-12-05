@@ -7,7 +7,6 @@ import laravel.config
 import laravel.console
 import laravel.container
 import laravel.db
-import laravel.event
 import laravel.view
 
 // ServiceProvider is the entry point for everything a package adds to an
@@ -61,7 +60,7 @@ mut:
 	commands   []console.Command
 	migrations []db.Migration
 	seeders    []Seeder
-	listeners  []event.Listener
+	listeners  []Listener
 	views      []fn (mut v view.Config, cfg &config.Config)
 	caches     map[string]cache.Store
 	mailers    map[string]mail.Transport
@@ -176,8 +175,6 @@ pub fn (mut r Registrar) seeders(seeders []Seeder) {
 	r.seeders << seeders
 }
 
-// listeners adds a package's event listeners, which run before the
-// application's own.
 // views configures the application's views, such as to register a
 // package's views under a namespace, or a filter its views use:
 //
@@ -211,7 +208,10 @@ pub fn (mut r Registrar) queue_connection(name string, connection queue.Connecti
 	r.queue_connections[name] = connection
 }
 
-pub fn (mut r Registrar) listeners(listeners ...event.Listener) {
+// listeners adds a package's event listeners, which run before the
+// application's own: event.listen and event.listen_at_dispatch listeners,
+// and listen_queued ones.
+pub fn (mut r Registrar) listeners(listeners ...Listener) {
 	r.listeners << listeners
 }
 

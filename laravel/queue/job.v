@@ -5,9 +5,7 @@
 module queue
 
 import context
-import json2
 import time
-import laravel.jsontext
 import laravel.str
 
 // new_id returns a new job ID, a UUIDv7.
@@ -83,6 +81,13 @@ pub type Middleware = fn (ctx context.Context, next fn (ctx context.Context) !) 
 
 // Named is a job that names itself: the name its payloads carry, so a
 // renamed type can keep reading the jobs queued under its old name.
+// ShouldQueue is a queued listener's job that may decide not to be
+// queued, as Laravel's shouldQueue: when should_queue returns false, the
+// listener queues nothing.
+pub interface ShouldQueue {
+	should_queue() bool
+}
+
 pub interface Named {
 	job_name() string
 }
@@ -119,9 +124,14 @@ pub:
 	// type_name is V's name of the type.
 	type_name string
 mut:
-	decode      fn (data string) !Decoded = unsafe { nil }
+	// decode reads a job back; with restore, it reads its models' rows
+	// again through ctx.
+	decode      fn (ctx context.Context, data string, restore bool) !Decoded = unsafe { nil }
 	has_options bool
 	problem     string
+	// models are its fields marked @[laravel.queue.Model].
+	models         []ModelField
+	model_problems []string
 }
 
 // Decoded is a job read back from its payload, ready to run.
@@ -154,12 +164,15 @@ pub fn job[T]() Definition {
 			problem = 'the job ${typeof[T]().name} waits at most ${options.max_wait}, less than it debounces for'
 		}
 	}
+	models, model_problems := model_fields[T]()
 	return Definition{
-		name:        name
-		type_name:   typeof[T]().name
-		decode:      decode_job[T]
-		has_options: has_options
-		problem:     problem
+		name:           name
+		type_name:      typeof[T]().name
+		decode:         decode_job[T]
+		has_options:    has_options
+		problem:        problem
+		models:         models
+		model_problems: model_problems
 	}
 }
 
@@ -167,13 +180,8 @@ fn zero[T]() T {
 	return []T{len: 1}[0]
 }
 
-fn decode_job[T](data string) !Decoded {
-	job := json2.decode[T](data) or {
-		return UndecodableError{
-			job:   typeof[T]().name
-			cause: err
-		}
-	}
+fn decode_job[T](ctx context.Context, data string, restore bool) !Decoded {
+	job := decode_with_models[T](ctx, data, restore)!
 	return decoded_of[T](job)
 }
 
@@ -217,7 +225,7 @@ fn debounce_id_of[T](name string, job T) string {
 
 // encode_job writes a job's fields as JSON.
 fn encode_job[T](job T) !string {
-	return jsontext.encode(job)
+	return encode_with_models(job)
 }
 
 // release ends a job's attempt and puts it back on its queue, to run again

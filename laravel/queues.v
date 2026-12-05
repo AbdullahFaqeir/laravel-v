@@ -15,6 +15,9 @@ import laravel.queue
 fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &cache.Cache, jobs []queue.Definition, packages map[string]queue.Connection, own map[string]queue.Connection) (queue.Queue, []string) {
 	mut problems := []string{}
 	has_db := settings.connections.len > 0
+	for d in jobs {
+		problems << d.check_models(settings.connections.keys(), has_db)
+	}
 	mut connections := map[string]queue.Connection{}
 	mut names := cfg.queue.connections.keys()
 	names.sort()

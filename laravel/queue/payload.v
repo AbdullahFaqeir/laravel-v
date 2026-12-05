@@ -3,7 +3,9 @@ module queue
 import context
 import laravel.date
 import laravel.jinja
+import laravel.jsontext
 import laravel.log
+import laravel.tracing
 
 // Payload is what a driver keeps for a queued job: the Go port's payload
 // JSON, {"version":1,"id":...,"job":...,"data":{...},"dispatched_at":...}.
@@ -17,6 +19,16 @@ mut:
 	debounce_id      string
 	group            string
 	deduplication_id string
+	// trace is the trace context of the span that dispatched the job,
+	// which each attempt continues.
+	trace map[string]string
+	// context and hidden_context are the logged and hidden values of the
+	// context that dispatched the job, as JSON objects.
+	context        string
+	hidden_context string
+	// value is the dispatched job with its models read back, for a fake to
+	// return, when it has model fields; it isn't stored.
+	value voidptr
 }
 
 // Encoded is a job written for its payload.
@@ -25,6 +37,7 @@ struct Encoded {
 	job         string
 	data        string
 	debounce_id string
+	value       voidptr
 }
 
 fn new_payload(ctx context.Context, e Encoded) Payload {
@@ -33,8 +46,27 @@ fn new_payload(ctx context.Context, e Encoded) Payload {
 		job:           e.job
 		data:          e.data
 		debounce_id:   e.debounce_id
+		value:         e.value
 		dispatched_at: date.now(ctx).unix()
 	}
+}
+
+// carry takes what the context that dispatches the job carries, so its
+// runs have it too: the trace context of its span and its log values.
+fn (mut p Payload) carry(ctx context.Context) ! {
+	p.trace = tracing.carrier(ctx)
+	p.context, p.hidden_context = log.carry(ctx) or {
+		return error('queue: the job ${p.job} can\'t carry its context: ${err.msg()}')
+	}
+}
+
+// restore gives a worker's context the values the job carried, and the
+// job's name and ID for its logs.
+fn (p &Payload) restore(ctx context.Context) !context.Context {
+	rctx := log.restore(ctx, p.context, p.hidden_context) or {
+		return error("queue: the context of the job ${p.job} couldn't be read: ${err.msg()}")
+	}
+	return p.entry(rctx)
 }
 
 // entry adds the job's name and ID to the lines the job logs.
@@ -62,6 +94,24 @@ fn (p &Payload) encode() !string {
 	if p.deduplication_id != '' {
 		m.insert(jinja.from_str('deduplication_id'), jinja.from_str(p.deduplication_id))
 	}
+	if p.trace.len > 0 {
+		mut trace := jinja.new_value_map()
+		for key, value in p.trace {
+			trace.insert(jinja.from_str(key), jinja.from_str(value))
+		}
+		m.insert(jinja.from_str('trace'), jsontext.sorted(jinja.from_map(trace)))
+	}
+	for key, text in {
+		'context':        p.context
+		'hidden_context': p.hidden_context
+	} {
+		if text != '' {
+			value := jinja.from_json(text) or {
+				return error("queue: the job ${p.job} couldn't carry its context: ${err.msg()}")
+			}
+			m.insert(jinja.from_str(key), value)
+		}
+	}
 	return jinja.marshal(jinja.from_map(m), jinja.MarshalOptions{}) or {
 		return error("queue: the job ${p.job} couldn't be encoded: ${err.msg()}")
 	}
@@ -82,6 +132,9 @@ fn decode_payload(data string) !Payload {
 		debounce_id:      field_str(v, 'debounce_id')
 		group:            field_str(v, 'group')
 		deduplication_id: field_str(v, 'deduplication_id')
+		trace:            string_map(v, 'trace')
+		context:          object_text(v, 'context')
+		hidden_context:   object_text(v, 'hidden_context')
 	}
 	if p.version != payload_version {
 		return error("queue: the job ${p.job} was queued in payload format ${p.version}, which this application can't read")
@@ -91,6 +144,28 @@ fn decode_payload(data string) !Payload {
 
 fn field(v jinja.Value, name string) jinja.Value {
 	return v.get_item(jinja.from_str(name)) or { jinja.none_value }
+}
+
+fn string_map(v jinja.Value, name string) map[string]string {
+	mut out := map[string]string{}
+	item := field(v, name)
+	if item.kind() != .map {
+		return out
+	}
+	for key in item.try_iter() or { return out } {
+		k := key.as_str() or { continue }
+		value := item.get_item(key) or { continue }
+		out[k] = value.as_str() or { continue }
+	}
+	return out
+}
+
+fn object_text(v jinja.Value, name string) string {
+	item := field(v, name)
+	if item.kind() != .map {
+		return ''
+	}
+	return jinja.marshal(item, jinja.MarshalOptions{}) or { '' }
 }
 
 fn field_str(v jinja.Value, name string) string {

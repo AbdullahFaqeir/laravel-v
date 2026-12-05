@@ -5,6 +5,7 @@
 module laraveltest
 
 import context
+import math
 import os
 import sync
 import time
@@ -12,6 +13,7 @@ import laravel
 import laravel.config
 import laravel.db
 import laravel.db.sqlite
+import laravel.event
 import laravel.log
 import laravel.mail
 import laravel.mail.resend
@@ -19,6 +21,7 @@ import laravel.mailtest
 import laravel.queue
 import laravel.queuetest
 import laravel.rate
+import laravel.tracing
 
 // Notes are what the test jobs write down, by key.
 @[heap]
@@ -271,7 +274,17 @@ fn (j PanickingJob) handle(ctx context.Context) ! {
 const test_jobs = [queue.job[NoteJob](), queue.job[RetriedJob](), queue.job[TriedJob](),
 	queue.job[WaitingJob](), queue.job[OptionsJob](), queue.job[UploadJob](),
 	queue.job[SlowJob](), queue.job[NumberJob](), queue.job[GuardedJob](),
-	queue.job[PollJob](), queue.job[LimitedJob](), queue.job[PanickingJob]()]
+	queue.job[PollJob](), queue.job[LimitedJob](), queue.job[PanickingJob](),
+	queue.job[TenantJob]()]
+
+// queued_listener_options is queue_options with a listener that queues
+// a ReceiptJob for each QueuedOrder.
+fn queued_listener_options(env map[string]string, listener laravel.QueuedListener) laravel.Options {
+	return laravel.Options{
+		...queue_options(env)
+		listeners: [laravel.Listener(listener)]
+	}
+}
 
 fn queue_key(name string) string {
 	return '${name}-${time.now().unix_nano()}'
@@ -1140,4 +1153,332 @@ fn test_a_queued_email_keeps_its_attachments_and_transport_options() {
 	}
 	topic, found := emails[0].option[resend.Topic]()!
 	assert found && topic.id == 'legal'
+}
+
+// TenantJob notes the context values it runs with, and fails when fail is
+// set, as the Go port's tenantJob.
+struct TenantJob {
+	key  string
+	fail bool
+}
+
+fn (j TenantJob) handle(ctx context.Context) ! {
+	tenant := (log.value_of(ctx, 'tenant') or { log.Value('') }).text()
+	impersonator := log.hidden[i64](ctx, 'impersonator') or { 0 }
+	note(j.key, 'tenant=${tenant} impersonator=${impersonator}')
+	if j.fail {
+		return error("the invoice couldn't be sent")
+	}
+}
+
+// The Go port's context_values_test.go
+// TestContextValuesCrossIntoQueuedJobsAndTheirLogLines, with two jobs in
+// place of its chain.
+fn test_context_values_cross_into_queued_jobs_and_their_log_lines() {
+	mut logs := &QueueLogs{}
+	c := new(laravel.Options{
+		...queue_options({
+			'QUEUE_CONNECTION': 'database'
+		})
+		logger: log.new(log.new_context_handler(log.new_text_handler(logs, level: log.level_info)))
+	}, refresh_database: true)
+	key := queue_key('tenant')
+	mut ctx := log.with(c.context(), log.attr('tenant', 'acme'))
+	ctx = log.with_hidden(ctx, 'impersonator', i64(7))
+	queue.dispatch(ctx, TenantJob{ key: key })!
+	queue.dispatch(ctx, TenantJob{ key: key, fail: true })!
+
+	c.command('queue:work --stop-when-empty').assert_successful()
+
+	assert noted(key) == ['tenant=acme impersonator=7', 'tenant=acme impersonator=7']
+	mut failure := ''
+	for line in logs.all().split_into_lines() {
+		if line.contains("the invoice couldn't be sent") {
+			failure = line
+		}
+	}
+	for want in ['job=laraveltest.TenantJob job_id=', 'tenant=acme'] {
+		assert failure.contains(want), 'the failure was logged as ${failure}, want it to contain ${want}\n${logs.all()}'
+	}
+	assert !logs.all().contains('impersonator') && !logs.all().contains('command=queue:work'), logs.all()
+}
+
+// A job on the sync connection runs in its dispatcher's context, which it
+// doesn't need to carry, as in the Go port; a queued one fails to dispatch.
+fn test_a_hidden_value_that_isnt_json_stops_the_dispatch() {
+	ctx := log.with_hidden(queue_client().context(), 'ratio', math.nan())
+	queue.dispatch(ctx, TenantJob{ key: queue_key('nan') }) or {
+		assert err.msg().starts_with("queue: the job laraveltest.TenantJob can't carry its context: the hidden context value `ratio` can't be encoded as JSON")
+		return
+	}
+	assert false, 'the job was dispatched'
+}
+
+// QueueSpans is a tracer that carries its trace in a traceparent, as an
+// OpenTelemetry tracer does, and records each span with its parent.
+@[heap]
+struct QueueSpans {
+mut:
+	mu    &sync.Mutex = sync.new_mutex()
+	spans []&QueueSpan
+}
+
+@[heap]
+struct QueueSpan {
+	id     string
+	parent string
+	name   string
+	kind   tracing.Kind
+mut:
+	attrs  map[string]string
+	failed string
+}
+
+fn (mut s QueueSpan) set(attr tracing.Attr) {
+	s.attrs[attr.key] = attr.value
+}
+
+fn (mut s QueueSpan) end(failed ?IError) {
+	if e := failed {
+		s.failed = e.msg()
+	}
+}
+
+const queue_span_key = 'laraveltest.queue.span'
+
+fn (mut t QueueSpans) start(ctx context.Context, name string, kind tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
+	parent := ctx.value(queue_span_key) or { context.Any('') }
+	t.mu.lock()
+	mut span := &QueueSpan{
+		id:     'span-${t.spans.len + 1}'
+		parent: if parent is string { parent } else { '' }
+		name:   name
+		kind:   kind
+	}
+	for attr in attrs {
+		span.attrs[attr.key] = attr.value
+	}
+	t.spans << span
+	t.mu.unlock()
+	return context.with_value(ctx, queue_span_key, context.Any(span.id)), span
+}
+
+fn (t &QueueSpans) inject(ctx context.Context) map[string]string {
+	id := ctx.value(queue_span_key) or { return map[string]string{} }
+	if id is string {
+		return {
+			'traceparent': '00-trace-${id}-01'
+		}
+	}
+	return map[string]string{}
+}
+
+fn (t &QueueSpans) extract(ctx context.Context, carrier map[string]string) context.Context {
+	if _ := ctx.value(queue_span_key) {
+		return ctx
+	}
+	parts := carrier['traceparent'] or { return ctx }.split('-')
+	if parts.len != 5 {
+		return ctx
+	}
+	return context.with_value(ctx, queue_span_key, context.Any('${parts[2]}-${parts[3]}'))
+}
+
+fn (mut t QueueSpans) named(name string) []&QueueSpan {
+	t.mu.lock()
+	defer {
+		t.mu.unlock()
+	}
+	return t.spans.filter(it.name == name)
+}
+
+// The Go port's tracing_test.go TestAJobContinuesTheTraceThatDispatchedIt:
+// each job's span is a child of the span that dispatched it.
+fn test_a_job_continues_the_trace_that_dispatched_it() {
+	mut spans := &QueueSpans{}
+	c := new(queue_options({
+		'QUEUE_CONNECTION': 'database'
+	}), refresh_database: true)
+	traced := tracing.with_tracer(c.context(), tracing.Tracer(spans))
+	mut tracer := tracing.tracer_of(traced) or { panic('no tracer') }
+	rctx, mut request := tracer.start(traced, 'POST /reports', .server, time.now(), [])
+	key := queue_key('traced')
+	queue.dispatch(rctx, TenantJob{ key: key })!
+	queue.dispatch(rctx, TenantJob{ key: key, fail: true })!
+	request.end(none)
+
+	wctx := tracing.with_tracer(c.context(), tracing.Tracer(spans))
+	mut worker := queue.from(wctx).worker('database')!
+	for {
+		mut job, found := worker.reserve(wctx, ['default'])!
+		if !found {
+			break
+		}
+		worker.process(wctx, mut job)!
+	}
+
+	jobs := spans.named('laraveltest.TenantJob')
+	assert jobs.len == 2
+	for job in jobs {
+		assert job.parent == 'span-1', 'the job span ${job.id} has the parent ${job.parent}, want the request'
+		assert job.kind == .consumer
+		assert job.attrs['messaging.system'] == 'database'
+		assert job.attrs['messaging.destination.name'] == 'default'
+	}
+	assert jobs[0].failed == ''
+	assert jobs[1].failed == "the invoice couldn't be sent"
+}
+
+// QueuedOrder is the event of the queued listener tests.
+struct QueuedOrder {
+	order_id int
+	name     string
+}
+
+// ReceiptJob is the job of a queued listener of QueuedOrder, as the Go
+// port's receiptJob: names that start with Skip aren't queued, and those
+// that start with Fail fail.
+struct ReceiptJob {
+	key      string
+	order_id int
+	name     string
+}
+
+fn (j ReceiptJob) should_queue() bool {
+	return !j.name.starts_with('Skip')
+}
+
+fn (j ReceiptJob) job_options() queue.Options {
+	return queue.Options{
+		queue: 'emails'
+	}
+}
+
+fn (j ReceiptJob) handle(ctx context.Context) ! {
+	note(j.key, 'receipt ${j.order_id} for ${j.name}')
+	if j.name.starts_with('Fail') {
+		return error('the mail server is down')
+	}
+}
+
+fn (j ReceiptJob) failed(ctx context.Context, err IError) ! {
+	note(j.key, 'failed: ${err.msg()}')
+}
+
+fn queue_receipt(key string) laravel.QueuedListener {
+	return laravel.listen_queued(fn [key] (e QueuedOrder) ReceiptJob {
+		return ReceiptJob{
+			key:      key
+			order_id: e.order_id
+			name:     e.name
+		}
+	})
+}
+
+// The Go port's queued_events_test.go TestAQueuedListenerRunsItsJobOnTheQueue.
+fn test_a_queued_listener_runs_its_job_on_the_queue() {
+	key := queue_key('receipts')
+	c := new(queued_listener_options({}, queue_receipt(key)), Setup{})
+	for name in ['Taylor', 'Skipped', 'Failing'] {
+		event.dispatch(c.context(), QueuedOrder{42, name}) or {
+			assert name == 'Failing', 'dispatching ${name} failed: ${err.msg()}'
+			continue
+		}
+		assert name != 'Failing', "on the sync connection, the failed job's dispatch succeeded, want its error"
+	}
+	assert noted(key) == ['receipt 42 for Taylor', 'receipt 42 for Failing',
+		'failed: the mail server is down']
+}
+
+// TestAQueuedListenerPushesToItsConnectionWithItsDelay: tests send every
+// job to the default connection, so the listener's own connection shows
+// outside the testing environment.
+fn test_a_queued_listener_pushes_to_its_connection_with_its_delay() {
+	c := new(queued_listener_options({
+		'APP_ENV': 'local'
+	}, queue_receipt(queue_key('delayed')).connection('discard').delay(10 * time.minute)),
+		Setup{})
+	fake := queuetest.new(c.context())
+
+	event.dispatch(c.context(), QueuedOrder{7, 'Abigail'})!
+
+	fake.assert_pushed_matching(fn (job queuetest.Job[ReceiptJob]) bool {
+		return job.job.order_id == 7 && job.connection == 'discard' && job.queue == 'emails'
+			&& job.delay == 10 * time.minute
+	})
+	fake.assert_pushed_times[ReceiptJob](1)
+}
+
+fn test_a_queued_listeners_missing_connection_stops_the_application() {
+	problem := queue_startup_problem(queued_listener_options({}, queue_receipt('x').connection('reports')))
+	want := 'laravel: the queued listener laraveltest.ReceiptJob can\'t push to the queue connection "reports": queue: there is no queue connection named "reports"'
+	assert problem.contains(want), problem
+}
+
+// TestJobsDispatchedThroughATransactionWaitForItsCommit, without its chain
+// and batch, which come with them.
+fn test_jobs_dispatched_through_a_transaction_wait_for_its_commit() {
+	c := new(queued_listener_options({}, queue_receipt(queue_key('committed'))),
+		refresh_database: true)
+	recorder := queuetest.new(c.context())
+	for name in ['Taylor', 'Rolled back'] {
+		before := recorder.pushed[NoteJob]().len + recorder.pushed[ReceiptJob]().len
+		db.transaction(c.context(), fn [recorder, name, before] (ctx context.Context) ! {
+			event.dispatch(ctx, QueuedOrder{1, name})!
+			queue.dispatch(ctx, NoteJob{ note: name })!
+			queue.bulk(ctx, [NoteJob{
+				note: name + ' in bulk'
+			}])!
+			if recorder.pushed[NoteJob]().len + recorder.pushed[ReceiptJob]().len > before {
+				return error('a job was pushed before the commit')
+			}
+			if name == 'Rolled back' {
+				return error('payment declined')
+			}
+		}) or { assert err.msg() == 'payment declined' && name == 'Rolled back', err.msg() }
+	}
+
+	mut pushed_notes := recorder.pushed[NoteJob]().map(it.job.note)
+	pushed_notes << recorder.pushed[ReceiptJob]().map('receipt for ${it.job.name}')
+	assert pushed_notes == ['Taylor', 'Taylor in bulk', 'receipt for Taylor']
+}
+
+fn test_the_workers_queue_events_reach_the_applications_listeners() {
+	key := queue_key('heard')
+	c := new(laravel.Options{
+		...queue_options({
+			'QUEUE_CONNECTION': 'database'
+		})
+		listeners: [
+			laravel.Listener(queue_receipt(key)),
+			event.listen(fn [key] (_ context.Context, e queue.JobProcessed) ! {
+				note(key, 'processed ${e.job.name} on ${e.job.queue}: ${e.outcome}')
+			}),
+			event.listen(fn [key] (_ context.Context, e queue.JobFailed) ! {
+				note(key, 'job failed: ${e.err.msg()}')
+			}),
+		]
+	}, refresh_database: true)
+
+	for name in ['Taylor', 'Failing'] {
+		event.dispatch(c.context(), QueuedOrder{3, name})!
+	}
+	assert noted(key).len == 0, 'the jobs ran at dispatch: ${noted(key)}'
+	c.command('queue:work --queue=emails --stop-when-empty').assert_successful()
+
+	name := 'laraveltest.ReceiptJob'
+	assert noted(key) == ['receipt 3 for Taylor', 'processed ${name} on emails: succeeded',
+		'receipt 3 for Failing', 'failed: the mail server is down',
+		'job failed: the mail server is down', 'processed ${name} on emails: failed']
+}
+
+fn test_dispatch_sync_in_a_transaction_runs_the_job_at_once() {
+	key := queue_key('at-once')
+	c := new(queue_options({}), refresh_database: true)
+	db.transaction(c.context(), fn [key] (ctx context.Context) ! {
+		queue.dispatch_sync(ctx, NoteJob{ key: key, note: 'now', fail: 1 }) or {
+			assert err.msg() == 'now failed', "dispatch_sync returned ${err.msg()}, want the job's own error"
+		}
+		assert noted(key) == ['now', 'failed: now failed']
+	})!
 }

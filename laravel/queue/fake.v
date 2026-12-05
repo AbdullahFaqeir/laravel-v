@@ -21,6 +21,10 @@ pub:
 	connection string
 	queue      string
 	delay      time.Duration
+	// value is the job as it was dispatched, with its models read back
+	// without their relationships, when it has model fields, whose keys
+	// are all its data holds; nil for a job without them.
+	value voidptr
 }
 
 // fake makes r take every job the application dispatches. It returns
@@ -56,6 +60,7 @@ fn (q Queue) recorded(out Routed, wait time.Duration) bool {
 		connection: out.connection
 		queue:      out.queue
 		delay:      wait
+		value:      out.p.value
 	})
 	return true
 }

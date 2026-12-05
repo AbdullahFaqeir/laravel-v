@@ -87,6 +87,10 @@ pub fn new(cfg Config) (Queue, []string) {
 			problems << 'queue: ${d.problem}'
 			continue
 		}
+		if d.model_problems.len > 0 {
+			problems << d.model_problems.map('queue: ${it}')
+			continue
+		}
 		if existing := by_name[d.name] {
 			if existing.type_name != d.type_name {
 				problems << 'queue: ${existing.type_name} and ${d.type_name} are both named ${d.name}: give one a job_name method'
@@ -355,7 +359,9 @@ fn (q Queue) push_all(ctx context.Context, all []Routed) ! {
 			q.flush(ctx, target, mut group)!
 			target = [job.connection, job.queue]
 		}
-		group << job.p.encode()!
+		mut p := job.p
+		p.carry(ctx)!
+		group << p.encode()!
 	}
 	q.flush(ctx, target, mut group)!
 }
@@ -395,7 +401,9 @@ fn (q Queue) send(ctx context.Context, job Routed, wait time.Duration) ! {
 		})!
 		return
 	}
-	data := job.p.encode()!
+	mut p := job.p
+	p.carry(ctx)!
+	data := p.encode()!
 	driver.push(ctx, job.queue, data, wait)!
 }
 
@@ -430,11 +438,18 @@ fn (q Queue) encode[T](job T) !(Encoded, Options) {
 		return error("queue: the job ${d.name} couldn't be encoded: ${err.msg()}")
 	}
 	options := options_of(job)
+	mut value := unsafe { nil }
+	if d.models.len > 0 {
+		value = voidptr(&T{
+			...without_model_relations(job)
+		})
+	}
 	return Encoded{
 		id:          new_id()
 		job:         d.name
 		data:        data
 		debounce_id: if options.debounce_for > 0 { debounce_id_of(d.name, job) } else { '' }
+		value:       value
 	}, options
 }
 
@@ -444,7 +459,7 @@ fn (q Queue) options(name string, data string) Options {
 	if !d.has_options {
 		return Options{}
 	}
-	decoded := d.decode(data) or { return Options{} }
+	decoded := d.decode(context.background(), data, false) or { return Options{} }
 	return decoded.options
 }
 

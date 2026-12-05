@@ -26,16 +26,44 @@ pub fn (mut a Application) call(words []string) int {
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
 	mut ctx := cache.with_memos(db.track_writes(a.context()))
 	// Every line a command logs records its name, but for a long-running
-	// one, such as serve, whose requests tag their own lines.
-	if name != 'serve' {
+	// one, such as serve or queue:work, whose requests and jobs tag their
+	// own lines.
+	if !a.long_running(name) {
 		ctx = log.with_entry(ctx, log.attr('command', name))
 	}
+	// A long-running command of the application's that asks for them runs
+	// the ticks while it runs.
+	host := Host{
+		kind:    .command
+		command: name
+	}
+	mut ticking := &Ticking(unsafe { nil })
+	if a.long_running(name) && a.with_ticks(name) {
+		ctx = with_host(ctx, host)
+		ticking = a.start_ticks(host)
+	}
 	started := time.now()
+	code := a.run_named(name, ctx, mut c)
+	warn := fn [mut c] (msg string) {
+		c.warn(msg)
+	}
+	if ticking != unsafe { nil } {
+		a.finish_ticks(mut ticking, host, warn)
+	} else {
+		a.wait_for_background(warn)
+	}
+	if code >= 0 {
+		a.finish_command(ctx, code, started)
+	}
+	return if code < 0 { 1 } else { code }
+}
+
+// run_named runs a command, and returns its exit code, or -1 for a command
+// that isn't defined.
+fn (mut a Application) run_named(name string, ctx context.Context, mut c console.Console) int {
 	for cmd in builtin_commands() {
 		if cmd.name() == name {
-			code := a.run_builtin(name, ctx, mut c)
-			a.finish_command(ctx, code, started)
-			return code
+			return a.run_builtin(name, ctx, mut c)
 		}
 	}
 	for cmd in a.commands {
@@ -45,15 +73,40 @@ pub fn (mut a Application) run_command(name string, mut c console.Console) int {
 				// The console prints the error, so the report leaves the
 				// terminal's channels out and reaches the others.
 				web.report(context.with_value(ctx, printed_key, context.Any(true)), err)
-				a.finish_command(ctx, 1, started)
 				return 1
 			}
-			a.finish_command(ctx, 0, started)
 			return 0
 		}
 	}
 	c.error('Command "${name}" is not defined. Run `list` to see the available commands.')
-	return 1
+	return -1
+}
+
+// long_running_builtins are the built-in commands that run until they're
+// stopped, as the Go port's commands with LongRunning.
+const long_running_builtins = ['serve', 'queue:work']
+
+fn (a &Application) long_running(name string) bool {
+	if name in long_running_builtins {
+		return true
+	}
+	for cmd in a.commands {
+		if cmd.name() == name && cmd is console.LongRunning {
+			return cmd.long_running()
+		}
+	}
+	return false
+}
+
+// with_ticks reports whether a command of the application's runs the
+// ticks.
+fn (a &Application) with_ticks(name string) bool {
+	for cmd in a.commands {
+		if cmd.name() == name && cmd is console.WithTicks {
+			return cmd.with_ticks()
+		}
+	}
+	return false
 }
 
 // finish_command logs that a command finished, with its exit code and
@@ -257,8 +310,18 @@ pub fn (mut a Application) serve(host string, port int) ! {
 		eprintln('\nShutting down...')
 		h.shutdown(timeout: timeout * time.second) or { eprintln(err) }
 	}()
+	served := Host{
+		kind: .server
+	}
+	a.serving = served
+	mut ticking := a.start_ticks(served)
 	println('\n  INFO  Server running on [http://${host}:${port}].\n\n  Press Ctrl+C to stop the server\n')
 	s.run()!
+	// The requests have ended: the background work they started, and the
+	// ticks, finish before the process does.
+	a.finish_ticks(mut ticking, served, fn (msg string) {
+		eprintln('  WARN  ${msg}')
+	})
 }
 
 // ensure_free fails when another process already listens on the address.

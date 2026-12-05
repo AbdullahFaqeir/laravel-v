@@ -2,13 +2,16 @@
 module listeners
 
 import context
+import laravel
 import laravel.event
 import events
 
-// all lists the listeners that bootstrap registers.
-pub fn all() []event.Listener {
+// all lists the listeners that bootstrap registers: event.listen and
+// event.listen_at_dispatch run a function, and laravel.listen_queued
+// queues a job for each event.
+pub fn all() []laravel.Listener {
 	return [
-		event.listen(handle_example),
+		laravel.Listener(event.listen(handle_example)),
 	]
 }
 

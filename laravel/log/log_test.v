@@ -1,6 +1,7 @@
 module log
 
 import context
+import math
 import time
 
 @[heap]
@@ -88,4 +89,79 @@ fn test_json_lines_group_the_context_and_lead_with_request_ids() {
 	ctx = with(ctx, attr('tenant', 'acme'))
 	logger.with(attr('a', 1)).with_group('g').info(ctx, 'hi', attr('b', 2))
 	assert lines.items[0].contains('"msg":"hi","a":1,"request_id":"req-1","command":"posts:prune","context":{"tenant":"acme"},"g":{"b":2}}'), lines.items[0]
+}
+
+fn test_hidden_values_read_back_and_stay_out_of_logs() {
+	mut lines := &Lines{}
+	logger := new(new_context_handler(new_text_handler(collect(mut lines))))
+	mut ctx := with(context.background(), attr('tenant', 'acme'))
+	ctx = with_hidden(ctx, 'impersonator', i64(7))
+	ctx = with_hidden(ctx, 'token', 'secret')
+	logger.info(ctx, 'Order placed.')
+	assert lines.items[0].ends_with('msg="Order placed." tenant=acme\n'), lines.items[0]
+
+	assert value_of(ctx, 'impersonator') == none
+	assert hidden[i64](ctx, 'impersonator')? == 7
+	assert hidden[string](ctx, 'impersonator') == none
+	assert hidden[i64](without_hidden(ctx, 'impersonator'), 'impersonator') == none
+	assert hidden[string](ctx, 'token')? == 'secret'
+}
+
+fn test_a_hidden_value_reads_as_a_type_it_converts_to() {
+	ctx := with_hidden(context.background(), 'impersonator', 7)
+	assert hidden[i64](ctx, 'impersonator')? == 7
+	assert hidden[string](ctx, 'impersonator') == none
+	assert hidden[u8](with_hidden(ctx, 'n', -1), 'n') == none
+}
+
+struct HiddenPlan {
+	name  string
+	seats int
+}
+
+fn test_values_survive_their_json() {
+	mut ctx := with(context.background(), attr('tenant', 'acme'), attr('user',
+		7), attr('ratio', 0.5), group('team', attr('slug', 'core')))
+	ctx = with_hidden(ctx, 'plan', HiddenPlan{'pro', 5})
+	ctx = with_hidden(ctx, 'region', 'eu')
+	ctx = with_entry(ctx, attr('command', 'posts:prune'))
+
+	logged, carried := carry(ctx)!
+	assert logged == '{"tenant":"acme","user":7,"ratio":0.5,"team":{"slug":"core"}}'
+	assert carried == '{"plan":{"name":"pro","seats":5},"region":"eu"}'
+
+	restored := restore(with(context.background(), attr('stale', 'x')), logged,
+		carried)!
+	attrs := attrs_of(restored)
+	assert attrs.map(it.key) == ['tenant', 'user', 'ratio', 'team']
+	assert attrs[1].value is i64
+	assert attrs[2].value is f64
+	assert attrs[3].value is Group
+	assert hidden[HiddenPlan](restored, 'plan')? == HiddenPlan{'pro', 5}
+	assert hidden[string](restored, 'region')? == 'eu'
+	assert entry_of(restored).len == 0
+
+	again, hidden_again := carry(restored)!
+	assert again == logged
+	assert hidden_again == carried
+}
+
+fn test_logged_values_that_arent_json_travel_as_their_text() {
+	ctx := with(context.background(), duration('elapsed', 1500 * time.millisecond),
+		attr('cause', error('connection reset')), attr('big', u64(1) << 63))
+	logged, _ := carry(ctx)!
+	assert logged == '{"elapsed":"1.5s","cause":"connection reset","big":9223372036854775808}'
+	restored := restore(context.background(), logged, '')!
+	big := attrs_of(restored)[2].value
+	assert big is u64
+	assert big as u64 == u64(1) << 63
+}
+
+fn test_a_hidden_value_that_isnt_json_names_its_key() {
+	ctx := with_hidden(context.background(), 'ratio', math.nan())
+	carry(ctx) or {
+		assert err.msg().starts_with("the hidden context value `ratio` can't")
+		return
+	}
+	assert false
 }

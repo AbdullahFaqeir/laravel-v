@@ -770,3 +770,52 @@ fn refuse_join_row[T](operation string) ! {
 	s := schema_of[T]()!
 	return error('model: ${operation} takes a model, but ${s.holder} holds a ${s.name} with its join row: pass the ${s.name} it embeds, such as x.${s.name}')
 }
+
+// check_key reports whether M is a model the queue can store by its key:
+// a struct with an id column, as the Go port's model.KeyField.
+pub fn check_key[M]() ! {
+	$if M is $struct {
+		if key_column !in columns_of[M]() {
+			return error("model: a model's key is its id field, but ${typeof[M]().name} has no id field")
+		}
+		return
+	} $else {
+		return error('model: a model is a struct with an id field, but ${typeof[M]().name} isn\'t a struct')
+	}
+}
+
+// relation_marks are the attributes of the fields a relationship or an
+// aggregate of one fills.
+const relation_marks = ['BelongsTo', 'HasOne', 'HasMany', 'BelongsToMany', 'HasOneThrough',
+	'HasManyThrough', 'MorphTo', 'MorphOne', 'MorphMany', 'MorphToMany', 'MorphedByMany',
+	'WithCount', 'WithSum', 'WithAvg', 'WithMin', 'WithMax', 'WithExists']
+
+// without_relations returns a copy of m with its relationships, and the
+// aggregates of them, left empty, as the Go port's
+// model.WithoutRelations: what a queued job's model holds when it's read
+// back.
+pub fn without_relations[M](m M) M {
+	mut out := m
+	$if M is $struct {
+		$for field in M.fields {
+			mut related := false
+			for mark in relation_marks {
+				if meta.has(field.attrs, mark) {
+					related = true
+				}
+			}
+			if related {
+				$if field.is_option {
+					out.$(field.name) = none
+				} $else {
+					out.$(field.name) = zero_like(out.$(field.name))
+				}
+			}
+		}
+	}
+	return out
+}
+
+fn zero_like[F](_ F) F {
+	return []F{len: 1}[0]
+}

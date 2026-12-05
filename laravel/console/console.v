@@ -13,6 +13,20 @@ pub interface Command {
 	run(ctx context.Context, mut c Console) !
 }
 
+// LongRunning is a command that runs until it's stopped, such as a queue
+// worker: its lines don't carry command=<name>, since the work it does,
+// such as each job, tags its own.
+pub interface LongRunning {
+	long_running() bool
+}
+
+// WithTicks is a long-running command that runs the application's ticks
+// while it runs, when with_ticks returns true, as the server and the
+// queue workers do.
+pub interface WithTicks {
+	with_ticks() bool
+}
+
 // Console gives a command its arguments, options and output.
 @[heap]
 pub struct Console {

@@ -83,7 +83,7 @@ pub fn (mut w Worker) process(ctx context.Context, mut job Reserved) !Processed 
 	tctx := db.track_writes(ctx)
 	started := time.now()
 	p := decode_payload(job.payload()) or { return w.unreadable(tctx, mut job, err, started) }
-	pctx := p.entry(tctx)
+	pctx := p.restore(tctx) or { return w.unreadable(tctx, mut job, err, started) }
 	pl := Place{
 		connection: w.connection
 		queue:      job.queue()
@@ -307,7 +307,7 @@ fn (q Queue) run_failed(ctx context.Context, p &Payload, pl Place, options Optio
 	defer {
 		cancel()
 	}
-	decoded := d.decode(p.data) or { return }
+	decoded := d.decode(rctx, p.data, true) or { return }
 	if isnil(decoded.failed) {
 		return
 	}
@@ -351,7 +351,7 @@ fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) Run
 	defer {
 		cancel()
 	}
-	decoded := d.decode(p.data) or { return q.unrestorable(rctx, options, err) }
+	decoded := d.decode(rctx, p.data, true) or { return q.unrestorable(rctx, options, err) }
 	mut next := decoded.handle
 	for i := decoded.middleware.len - 1; i >= 0; i-- {
 		m := decoded.middleware[i]
@@ -375,8 +375,19 @@ fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) Run
 	return ended(failed)
 }
 
-fn (q Queue) unrestorable(_ context.Context, _ Options, err IError) RunResult {
-	if err is UndecodableError {
+// unrestorable is how a job ends when it couldn't be read back: deleted
+// when its models are gone, unless its options ask to fail, failed for
+// good when they're gone or its data doesn't decode, and retried when a
+// query failed.
+fn (q Queue) unrestorable(ctx context.Context, options Options, err IError) RunResult {
+	if err is MissingModelsError && !options.fail_when_missing_models {
+		q.shared.logger.info(ctx, 'deleted a queued job whose models are gone', log.err('error',
+			err))
+		return RunResult{
+			kind: .missing_models
+		}
+	}
+	if err is MissingModelsError || err is UndecodableError {
 		return failure(err, false)
 	}
 	return failure(err, true)
@@ -509,7 +520,8 @@ fn (e ErrorCount) warn(ctx context.Context, err IError) {
 
 fn start_span(ctx context.Context, p &Payload, pl Place, system string) (context.Context, ?tracing.Span) {
 	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
-	sctx, span := tracer.start(ctx, p.job, .consumer, time.now(), [
+	tctx := tracing.continue_trace(ctx, p.trace)
+	sctx, span := tracer.start(tctx, p.job, .consumer, time.now(), [
 		tracing.Attr{'messaging.system', system},
 		tracing.Attr{'messaging.operation.name', 'process'},
 		tracing.Attr{'messaging.operation.type', 'process'},

@@ -104,6 +104,18 @@ pub fn is_fault(err IError) bool {
 	return true
 }
 
+// ShutdownError is the cause of the cancellation of a request's or
+// background work's context when the server's or a command's shutdown
+// timeout ends while it is still running, as the Go port's
+// web.ErrShutdown.
+pub struct ShutdownError {
+	Error
+}
+
+pub fn (e ShutdownError) msg() string {
+	return 'web: the server shut down while the request was in progress'
+}
+
 // report logs an error that is the application's fault at the error level,
 // as the Go port's Kernel.Report, with the context's request ID and
 // values: web.report(ctx, err).

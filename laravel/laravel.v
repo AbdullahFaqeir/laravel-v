@@ -99,8 +99,12 @@ pub:
 	// listeners registers the application's event listeners (typically
 	// listeners.all), which run after any that packages register:
 	//
-	//	listeners: [event.listen(send_receipt), event.listen_at_dispatch(reserve_stock)]
-	listeners []event.Listener
+	//	listeners: [event.listen(send_receipt), event.listen_at_dispatch(reserve_stock),
+	//		laravel.listen_queued(queue_invoice)]
+	listeners []Listener
+	// ticks run again and again in the server, each queue worker and each
+	// long-running command that asks for them: laravel.Tick.
+	ticks []Tick
 	// users registers the auth.Users of each user type that differs from
 	// auth.ModelUsers, such as one that leaves out suspended accounts:
 	//
@@ -174,7 +178,13 @@ pub mut:
 	head       head.Config
 	// logger is the application's logger.
 	logger &log.Logger = unsafe { nil }
+	// ticks run in the server, the queue workers and the long-running
+	// commands that ask for them.
+	ticks []Tick
 mut:
+	// serving is the server's host while it serves, which its requests
+	// carry.
+	serving ?Host
 	logs    &LogOutputs     = unsafe { nil }
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
@@ -333,8 +343,11 @@ pub fn new(opts Options) !&Application {
 	caches, cache_problems := app_caches(&app.config, settings, cache_stores, opts.cache)
 	mailers, mail_problems := app_mailers(&app.config, logger, root, registrar.mailers,
 		opts.mailers)
+	mut all_listeners := registrar.listeners.clone()
+	all_listeners << opts.listeners
 	mut jobs := registrar.jobs.clone()
 	jobs << opts.jobs
+	jobs << queued_jobs(all_listeners)
 	jobs << mail.delivery_job()
 	queued, queue_problems := app_queue(&app.config, settings, logger, caches.default_cache,
 		jobs, registrar.queue_connections, opts.queue_connections)
@@ -400,6 +413,8 @@ pub fn new(opts Options) !&Application {
 	problems << cache_problems
 	problems << mail_problems
 	problems << queue_problems
+	problems << check_listeners(all_listeners, queued)
+	problems << check_ticks(opts.ticks)
 	problems << db.check_migrations(migrations)
 	problems << check_seeders(seeders)
 	mut command_names := map[string]bool{}
@@ -425,13 +440,12 @@ pub fn new(opts Options) !&Application {
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
-	mut listeners := registrar.listeners.clone()
-	listeners << opts.listeners
-	app.events = event.new(listeners)
+	app.events = event.new(bind_listeners(all_listeners))
 	mut bg := log.with_logger(context.background(), logger)
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
 	bg = queue.with_queue(bg, queued)
+	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
 
@@ -472,6 +486,7 @@ pub fn new(opts Options) !&Application {
 		drivers:    opts.drivers
 		schema:     opts.schema
 		head:       opts.head
+		ticks:      opts.ticks.clone()
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)

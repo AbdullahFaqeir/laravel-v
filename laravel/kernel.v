@@ -22,6 +22,9 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	// reads see those writes while read replicas catch up.
 	r.id = request_id(r.header_value(request_id_header))
 	r.ctx = log.with_request_id(db.track_writes(a.base), r.id)
+	if served := a.serving {
+		r.ctx = with_host(r.ctx, served)
+	}
 	cloud_id := r.header_value('Cloud-Request-ID')
 	if is_reasonable_id(cloud_id) {
 		r.ctx = log.with_cloud_request_id(r.ctx, cloud_id)

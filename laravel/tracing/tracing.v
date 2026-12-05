@@ -66,3 +66,41 @@ pub fn tracer_of(ctx context.Context) ?Tracer {
 	}
 	return none
 }
+
+// Propagator is a tracer that can carry a trace across processes, as an
+// OpenTelemetry tracer does with W3C trace context: a queued job continues
+// the trace of the span that dispatched it.
+pub interface Propagator {
+	// inject returns the trace context of ctx's span, such as its
+	// traceparent and tracestate, or an empty map when ctx has no span.
+	inject(ctx context.Context) map[string]string
+	// extract returns ctx with the trace that carrier names as the remote
+	// parent of the spans started in it. A ctx that already has a span
+	// keeps it.
+	extract(ctx context.Context, carrier map[string]string) context.Context
+}
+
+// carrier returns the trace context of ctx's span for queued work to
+// continue, as the Go port's telemetry.Carrier, or an empty map when ctx
+// isn't traced or its tracer can't carry a trace.
+pub fn carrier(ctx context.Context) map[string]string {
+	tracer := tracer_of(ctx) or { return map[string]string{} }
+	if tracer is Propagator {
+		return tracer.inject(ctx)
+	}
+	return map[string]string{}
+}
+
+// continue_trace returns ctx with the trace that carrier names as its
+// remote parent, when ctx's tracer can carry a trace and carrier names
+// one.
+pub fn continue_trace(ctx context.Context, carrier map[string]string) context.Context {
+	if carrier.len == 0 {
+		return ctx
+	}
+	tracer := tracer_of(ctx) or { return ctx }
+	if tracer is Propagator {
+		return tracer.extract(ctx, carrier)
+	}
+	return ctx
+}

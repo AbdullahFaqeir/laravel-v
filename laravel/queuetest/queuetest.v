@@ -105,8 +105,12 @@ pub fn (f &Fake) pushed[T]() []Job[T] {
 		if p.job != name {
 			continue
 		}
-		job := json2.decode[T](p.data) or {
-			panic('queuetest: the job ${name} couldn\'t be read back: ${err.msg()}')
+		job := if p.value != unsafe { nil } {
+			unsafe { *(&T(p.value)) }
+		} else {
+			json2.decode[T](p.data) or {
+				panic('queuetest: the job ${name} couldn\'t be read back: ${err.msg()}')
+			}
 		}
 		out << Job[T]{
 			job:        job

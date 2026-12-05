@@ -89,6 +89,20 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 	queues := if c.option('queue', '') != '' { c.option('queue', '').split(',') } else { [own] }
 	c.info('Processing jobs from ${queues.map('`${connection}:${it}`').join(', ')}. Press Ctrl+C to stop.')
 
+	// The worker's jobs, and its ticks, run with the worker as their host.
+	host := Host{
+		kind:       .worker
+		connection: connection
+		queues:     queues.clone()
+	}
+	wctx := with_host(ctx, host)
+	mut ticking := a.start_ticks(host)
+	defer {
+		a.finish_ticks(mut ticking, host, fn [mut c] (msg string) {
+			c.warn(msg)
+		})
+	}
+
 	mut stop := stdatomic.new_atomic(false)
 	stopper := fn [mut stop] (_ os.Signal) {
 		stop.store(true)
@@ -98,7 +112,7 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 		os.signal_opt(.term, stopper) or {}
 	}
 	deadline := if max_time > 0 { ?time.Time(time.now().add(time.Duration(max_time) * time.second)) } else { none }
-	mut signals := new_worker_signals(ctx, cache.from(ctx), connection, queues)
+	mut signals := new_worker_signals(wctx, cache.from(wctx), connection, queues)
 	mut running := &Running{}
 	mut printing := sync.new_mutex()
 	mut error_wait := time.Duration(0)
@@ -115,7 +129,7 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 		for running.count() >= concurrency && !stop.load() {
 			time.sleep(10 * time.millisecond)
 		}
-		restart, unpaused := signals.check(ctx, mut c, mut printing)
+		restart, unpaused := signals.check(wctx, mut c, mut printing)
 		if restart {
 			printing.lock()
 			c.info('Restart signal received.')
@@ -123,7 +137,7 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 			break
 		}
 		mut job, found := if unpaused.len > 0 {
-			worker.reserve(ctx, unpaused) or {
+			worker.reserve(wctx, unpaused) or {
 				if stop_when_empty {
 					running.wait()
 					return err
@@ -154,9 +168,9 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 		taken++
 		running.add()
 		w := worker
-		spawn fn [w, mut job, mut c, mut printing, mut running, ctx] () {
+		spawn fn [w, mut job, mut c, mut printing, mut running, wctx] () {
 			mut own := w
-			process_job(mut own, ctx, mut job, mut c, mut printing)
+			process_job(mut own, wctx, mut job, mut c, mut printing)
 			running.done()
 		}()
 	}
