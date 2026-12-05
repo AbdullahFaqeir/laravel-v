@@ -7,6 +7,7 @@ import net.http
 import net.urllib
 import time
 import strconv
+import laravel.cookie
 import laravel.foundation
 import laravel.pagination
 import laravel.validation
@@ -78,6 +79,11 @@ mut:
 	input      Input
 	cleanups   []fn ()
 	bag        string
+	// The incoming cookies, once read, and the ones a test client sent
+	// unencrypted.
+	cookie_list   []cookie.Cookie
+	cookies_read  bool
+	plain_cookies []string
 }
 
 // new_request builds a request for a method and a target such as `/a?b=1`.

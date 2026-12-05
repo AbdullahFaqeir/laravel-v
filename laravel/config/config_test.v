@@ -1,7 +1,9 @@
 module config
 
 import os
+import time
 import laravel.log
+import laravel.lottery
 
 fn test_dotenv_parsing() {
 	vars := parse_dotenv('# comment
@@ -183,4 +185,33 @@ fn test_invalid_log_settings_are_reported() {
 	problems := env.problems()
 	assert 'config: LOG_LEVEL is set to "verbose", which isn\'t a log level: debug, info, warning, or error' in problems
 	assert 'config: LOG_CHANNEL is set to "stderr,slack", which isn\'t a list of the log channels stderr, stdout, daily, and laravel-cloud-socket' in problems
+}
+
+// The session parts of the Go port's config tests.
+fn test_session_configuration_from_the_environment() {
+	mut defaults := new_env(map[string]string{})
+	d := from_env(mut defaults).session
+	assert d.driver == 'cookie' && d.table == 'sessions' && d.cookie == 'laravel_session'
+	assert d.lifetime == 120 * time.minute && d.path == '/' && d.http_only
+	assert d.secure == .auto && d.same_site == .lax && d.lottery == lottery.odds(2, 100)
+	mut env := new_env({
+		'APP_NAME':                'Café Orders (EU)'
+		'SESSION_DRIVER':          'File'
+		'SESSION_CONNECTION':      'sessions'
+		'SESSION_TABLE':           'web_sessions'
+		'SESSION_LIFETIME':        '30'
+		'SESSION_EXPIRE_ON_CLOSE': 'yes'
+		'SESSION_ENCRYPT':         '1'
+		'SESSION_PATH':            '/app'
+		'SESSION_DOMAIN':          '.orders.test'
+		'SESSION_SECURE_COOKIE':   'false'
+		'SESSION_HTTP_ONLY':       'off'
+		'SESSION_SAME_SITE':       'Strict'
+	})
+	s := from_env(mut env).session
+	assert env.problems() == []
+	assert s.driver == 'file' && s.connection == 'sessions' && s.table == 'web_sessions'
+	assert s.lifetime == 30 * time.minute && s.expire_on_close && s.encrypt
+	assert s.cookie == 'caf_orders_eu_session' && s.path == '/app' && s.domain == '.orders.test'
+	assert s.secure == .never && !s.http_only && s.same_site == .strict
 }

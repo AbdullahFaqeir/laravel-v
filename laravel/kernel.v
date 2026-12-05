@@ -30,6 +30,7 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 		files:  a.app.config.server.max_file_uploads
 	})
 	a.trim_trailing_slashes(mut r)
+	r.read_cookies()
 
 	// Outside local development, the platform's access logs already record
 	// each request.
@@ -41,6 +42,8 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	} else {
 		web.respond(a.handler, mut r)
 	}
+	r.ensure_browsers_keep(res.cookies) or { res = web.render_error(r, err) }
+	r.write_cookies(mut res)
 	if res.header.get_custom(request_id_header) or { '' } == '' {
 		res.header.set_custom(request_id_header, r.id) or {}
 	}
