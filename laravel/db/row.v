@@ -624,7 +624,8 @@ fn column_name(attrs []string, field string) string {
 // model package fills, and no column does.
 fn is_relation(attrs []string) bool {
 	for name in ['BelongsTo', 'HasOne', 'HasMany', 'BelongsToMany', 'HasOneThrough', 'HasManyThrough',
-		'MorphTo', 'MorphOne', 'MorphMany', 'MorphToMany', 'Aggregate'] {
+		'MorphTo', 'MorphOne', 'MorphMany', 'MorphToMany', 'MorphedByMany', 'WithCount', 'WithSum',
+		'WithAvg', 'WithMin', 'WithMax', 'WithExists'] {
 		if meta.has(attrs, name) {
 			return true
 		}

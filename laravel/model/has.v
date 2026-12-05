@@ -15,7 +15,7 @@ fn (s &Schema) has(q db.Query, path []string, exists bool, constraint Constraint
 	target := r.related()!
 	k := r.keys(s, target)!
 
-	mut sub := r.rows(s, target, []db.Value{})!
+	mut sub := r.rows(s, target, none)!
 	if path.len > 1 {
 		sub = target.has(sub, path[1..], true, constraint)!
 	} else if constraint != unsafe { nil } {
@@ -84,7 +84,7 @@ fn (s &Schema) has_count(q db.Query, path []string, given string, count int, con
 	}
 
 	k := r.keys(s, target)!
-	mut sub := r.rows(s, target, []db.Value{})!
+	mut sub := r.rows(s, target, none)!
 	if constraint != unsafe { nil } {
 		sub = constraint(sub).q
 	}
@@ -332,7 +332,7 @@ fn (b Builder[T]) ordered_by_count(relation string, direction string) Builder[T]
 	target := r.related() or { return b.failed(err.msg()) }
 	k := r.keys(s, target) or { return b.failed(err.msg()) }
 	alias := 'laravel_count_' + relation
-	rows := r.rows(s, target, []db.Value{}) or { return b.failed(err.msg()) }
+	rows := r.rows(s, target, none) or { return b.failed(err.msg()) }
 	parents := rows.select(k.remote + ' as laravel_parent')
 	counted := parents.select_raw('count(*) as laravel_count').where_not_null(k.remote).group_by(k.remote).reorder()
 	q := b.q.left_join_sub(counted, alias, alias + '.laravel_parent', '=', s.table + '.' + k.local)
@@ -361,7 +361,8 @@ pub fn with_query[T, R](b Builder[T], relation string, apply fn (Builder[R]) Bui
 	}
 	mut out := b.using(b.q)
 	out.loading = Loading{
-		loads: loads
+		loads:      loads
+		aggregates: b.loading.aggregates
 	}
 	return out
 }
