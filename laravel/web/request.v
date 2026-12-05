@@ -6,10 +6,10 @@ import context
 import net.http
 import net.urllib
 import time
-import json2
 import strconv
 import laravel.foundation
 import laravel.pagination
+import laravel.validation
 
 // Route describes the route that matched a request.
 pub struct Route {
@@ -32,13 +32,15 @@ pub struct Limits {
 pub mut:
 	body    int // bytes of a JSON, form or other body; 2 MiB by default
 	uploads int // bytes of a multipart body, with its files; 16 MiB by default
-	fields  int // fields in a JSON or form body; 1000 by default
+	fields  int // fields in a JSON body, form or query string; 1000 by default
+	files   int // files in a multipart body; 20 by default
 }
 
 pub const default_limits = Limits{
 	body:    2 << 20
 	uploads: 16 << 20
 	fields:  1000
+	files:   20
 }
 
 // merged returns l with each limit that changes set from changes; a field
@@ -48,6 +50,7 @@ pub fn (l Limits) merged(changes Limits) Limits {
 		body:    if changes.body != 0 { changes.body } else { l.body }
 		uploads: if changes.uploads != 0 { changes.uploads } else { l.uploads }
 		fields:  if changes.fields != 0 { changes.fields } else { l.fields }
+		files:   if changes.files != 0 { changes.files } else { l.files }
 	}
 }
 
@@ -72,7 +75,9 @@ mut:
 	route_info Route
 	max        Limits = default_limits
 	parsed     bool
-	form_data  map[string]string
+	input      Input
+	cleanups   []fn ()
+	bag        string
 }
 
 // new_request builds a request for a method and a target such as `/a?b=1`.
@@ -354,64 +359,34 @@ pub fn (r &Request) bearer_token() string {
 	return ''
 }
 
-// parse_input reads the body once: a JSON object or a URL-encoded form. The
-// router calls it before a route's handler, so a malformed body fails with
-// a 400 before your code runs.
-pub fn (mut r Request) parse_input() ! {
-	if r.parsed {
-		return
-	}
-	content_type := media_type(r.header_value('Content-Type'))
-	limit := if content_type == 'multipart/form-data' { r.max.uploads } else { r.max.body }
-	if limit >= 0 && r.body.len > limit {
-		return HttpError{
-			status: 413
-		}
-	}
-	mut out := map[string]string{}
-	if r.body != '' {
-		if r.is_json() {
-			decoded := json2.decode[json2.Any](r.body) or {
-				return HttpError{
-					status:  400
-					message: 'The request body is not valid JSON.'
-				}
-			}
-			if decoded is map[string]json2.Any {
-				for k, v in decoded {
-					out[k] = v.str()
-				}
-			}
-		} else if content_type == 'application/x-www-form-urlencoded' {
-			values := urllib.parse_query(r.body) or {
-				return HttpError{
-					status:  400
-					message: 'The request body is not a valid form.'
-				}
-			}
-			for k, vs in values.to_map() {
-				if vs.len > 0 {
-					out[k] = vs[0]
-				}
-			}
-		}
-	}
-	if r.max.fields >= 0 && out.len > r.max.fields {
-		return HttpError{
-			status: 413
-		}
-	}
-	r.form_data = out.move()
-	r.parsed = true
-}
-
-// form returns the body's fields. A body that can't be parsed has none.
+// form returns the body's top-level fields as text: text as sent, numbers
+// as JSON wrote them, and true or false. A body that can't be parsed has
+// none.
 pub fn (mut r Request) form() map[string]string {
-	r.parse_input() or {}
-	return r.form_data
+	data := r.data()
+	mut out := map[string]string{}
+	for key, value in data {
+		if text := r.scalar_text(key, value) {
+			out[key] = text
+		}
+	}
+	return out
 }
 
-// input reads a field from the body, then from the query string.
+fn (r &Request) scalar_text(key string, value validation.Value) ?string {
+	return match value {
+		string { value }
+		bool { if value { 'true' } else { 'false' } }
+		i64 { value.str() }
+		u64 { value.str() }
+		f64 { r.input.number_text['/' + key.replace('~', '~0').replace('/', '~1')] or {
+				validation.format_json_float(value, 64)
+			} }
+		else { none }
+	}
+}
+
+// input reads a top-level field from the body, then from the query string.
 pub fn (mut r Request) input(name string) string {
 	form := r.form()
 	if v := form[name] {

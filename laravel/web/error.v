@@ -2,6 +2,7 @@ module web
 
 import net.http
 import laravel.foundation
+import laravel.validation
 
 // HttpError is an error with an HTTP status, like Laravel's abort(404).
 // With no message, it shows the status's reason phrase.
@@ -99,15 +100,17 @@ pub fn render_error(r &Request, err IError) Response {
 		eprintln('[${r.id}] ${r.method} ${r.path}: ${err.msg()}')
 	}
 	mut res := if r.expects_json() {
-		mut body := '{"message":${json_string(message)}'
-		if err is InputError {
-			body += ',"errors":${err.errors_json()}'
-		}
+		// Go writes the keys of the body in order.
+		mut parts := []string{}
 		if debug && status >= 500 {
-			body += ',"error":${json_string(err.type_name())}'
+			parts << '"error":${json_string(err.type_name())}'
 		}
+		if invalid := input_error_of(err) {
+			parts << '"errors":${invalid.fields.to_json()}'
+		}
+		parts << '"message":${json_string(message)}'
 		Response{
-			body: body + '}'
+			body: '{' + parts.join(',') + '}'
 		}.with_header('Content-Type', 'application/json')
 	} else {
 		html(error_page(status, message))
@@ -125,41 +128,43 @@ pub fn render_error(r &Request, err IError) Response {
 pub struct InputError {
 	Error
 pub:
-	fields map[string][]string
+	// fields lists the invalid fields and their messages in the order of
+	// the form's fields.
+	fields validation.Errors
+	// bag names the error bag, for pages with several forms.
+	bag string
 }
 
+// msg returns the first message and how many more there are, such as "The
+// title field is required. (and 2 more errors)".
 pub fn (e InputError) msg() string {
-	for _, messages in e.fields {
-		if messages.len > 0 {
-			extra := e.count() - 1
-			return if extra > 0 {
-				'${messages[0]} (and ${extra} more ${if extra == 1 { 'error' } else { 'errors' }})'
-			} else {
-				messages[0]
-			}
-		}
+	mut messages := []string{}
+	for field in e.fields {
+		messages << field.messages
 	}
-	return 'The given data was invalid.'
+	return match messages.len {
+		0 { 'The given data was invalid.' }
+		1 { messages[0] }
+		2 { messages[0] + ' (and 1 more error)' }
+		else { '${messages[0]} (and ${messages.len - 1} more errors)' }
+	}
 }
 
 pub fn (e InputError) code() int {
 	return 422
 }
 
-fn (e InputError) count() int {
-	mut n := 0
-	for _, messages in e.fields {
-		n += messages.len
+// input_error_of finds an InputError in err or in what it wraps.
+fn input_error_of(err IError) ?InputError {
+	if err is InputError {
+		return err
 	}
-	return n
-}
-
-fn (e InputError) errors_json() string {
-	mut parts := []string{}
-	for field, messages in e.fields {
-		parts << json_string(field) + ':[' + messages.map(json_string(it)).join(',') + ']'
+	if err is HttpError {
+		if cause := err.cause {
+			return input_error_of(cause)
+		}
 	}
-	return '{' + parts.join(',') + '}'
+	return none
 }
 
 fn json_string(s string) string {

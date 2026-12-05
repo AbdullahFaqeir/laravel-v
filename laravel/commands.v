@@ -201,6 +201,7 @@ fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 		}
 	}
 	res := a.handle_safely(mut r)
+	r.finish()
 	is_head := r.method == 'HEAD'
 	mut head := 'HTTP/1.1 ${res.status} ${http.status_from_int(res.status).str()}\r\n'
 	for key in res.header.keys() {

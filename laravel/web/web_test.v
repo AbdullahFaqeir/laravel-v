@@ -1,6 +1,7 @@
 module web
 
 import context
+import laravel.validation
 
 fn test_new_request_parses_and_decodes() {
 	r := new_request('get', '/caf%C3%A9/menu?page=2&sort=new#top')
@@ -162,13 +163,14 @@ fn test_panics_become_500s() {
 fn test_invalid_input_renders_field_errors() {
 	res := run_handler(fn (mut r Request) Response {
 		return fail(InputError{
-			fields: {
-				'title': ['The title field is required.']
-			}
+			fields: [validation.FieldError{
+				field:    'title'
+				messages: ['The title field is required.']
+			}]
 		})
 	}, '/', true)
 	assert res.status == 422
-	assert res.body == '{"message":"The title field is required.","errors":{"title":["The title field is required."]}}'
+	assert res.body == '{"errors":{"title":["The title field is required."]},"message":"The title field is required."}'
 }
 
 fn test_headers_on_a_failure_are_kept() {

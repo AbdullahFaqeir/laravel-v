@@ -364,7 +364,7 @@ fn write_exponent_form(mut b strings.Builder, digits string, point int) {
 }
 
 // format_json_float writes f as Go's JSON encoder does.
-fn format_json_float(f f64, bits int) string {
+pub fn format_json_float(f f64, bits int) string {
 	abs := math.abs(f)
 	mut form := `f`
 	if abs != 0 {

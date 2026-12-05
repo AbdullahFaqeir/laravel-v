@@ -62,6 +62,9 @@ All spikes build with `-W` (warnings are errors).
 | Escaped names such as `m.@in` don't work across modules | Name them otherwise (`one_of`, `rules_for`) |
 | A map value read from a `const` must be cloned | `.clone()` it |
 | A test's `@VMODROOT` is the test's module root, not the repository's | Use `@DIR` for test data |
+| With a selective import (`import laravel.validation { Value }`), `x is map[string]Value` is true for every variant | Import the module and write `validation.Value` |
+| A method `e.lookup(name)` with an `or` block miscompiles once a module in the build has a function `lookup` that returns two values | Give one of them another name |
+| An option of a fixed array (`?[2]T`) doesn't compile in generic code | Use a list or an option of a struct |
 
 These should be reported upstream to vlang/v with minimal reproductions.
 

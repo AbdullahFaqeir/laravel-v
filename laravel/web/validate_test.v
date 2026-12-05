@@ -1,0 +1,594 @@
+module web
+
+import laravel.validation
+import laravel.validation.rule
+
+// Ported from the Go port's web/validate_test.go.
+
+fn send(h Handler, method string, target string, content_type string, body string) Response {
+	mut r := new_request(method, target)
+	r.header.add_custom('Accept', 'application/json') or { panic(err) }
+	if content_type != '' {
+		r.header.add_custom('Content-Type', content_type) or { panic(err) }
+	}
+	r.body = body
+	res := respond(h, mut r)
+	r.finish()
+	return res
+}
+
+fn post_json(h Handler, target string, body string) Response {
+	return send(h, 'POST', target, 'application/json', body)
+}
+
+fn get_query(h Handler, target string) Response {
+	return send(h, 'GET', target, '', '')
+}
+
+// json_path reads the response's JSON at a dot path, as webtest's
+// AssertJSONPath does.
+fn json_path(res Response, path string) string {
+	data := validation.decode_json(res.body) or { panic('not JSON: ${res.body}') }
+	mut node := data
+	if path != '' {
+		for key in path.split('.') {
+			found, ok := validation.child_of(node, key)
+			if !ok {
+				return '<missing>'
+			}
+			node = found
+		}
+	}
+	return validation.to_json(node)
+}
+
+// norm writes JSON text as json_path does, so objects compare whatever
+// the order of their keys, as webtest's assertions do.
+fn norm(text string) string {
+	return validation.to_json(validation.decode_json(text) or { panic('bad JSON: ${text}') })
+}
+
+fn assert_invalid(res Response, fields ...string) {
+	assert res.status == 422, res.body
+	for f in fields {
+		data := validation.decode_json(res.body) or { panic(err) }
+		errors, _ := validation.child_of(data, 'errors')
+		_, ok := validation.child_of(errors, f)
+		assert ok, '${f} not invalid in ${res.body}'
+	}
+}
+
+fn validate_handler[T]() Handler {
+	return fn [T] (mut r Request) Response {
+		r.validate[T]() or { return fail(err) }
+		return no_content()
+	}
+}
+
+struct UpdateProfile {
+	name     string
+	age      int
+	nickname string
+}
+
+fn (f &UpdateProfile) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.name, rule.required.message('Who are you?')),
+		rule.field(&f.age).label('your age').invalid(':Attribute is a whole number.'),
+		rule.field(&f.nickname, rule.max(10), rule.alpha).label('nick'))
+}
+
+fn test_validate_uses_the_forms_rules_labels_and_messages() {
+	res := post_json(validate_handler[UpdateProfile](), '/', '{"age": "old", "nickname": "taylor_otwell"}')
+	assert res.status == 422
+	assert json_path(res, 'message') == norm('"Who are you? (and 3 more errors)"')
+	assert json_path(res, 'errors.age') == norm('["Your age is a whole number."]')
+	assert json_path(res, 'errors.nickname') == norm('["The nick field must not be greater than 10 characters.","The nick field must only contain letters."]')
+}
+
+struct StoreMonitor {
+	kind   string
+	target string
+	limit  int @[json: '-']
+}
+
+fn (form &StoreMonitor) request_rules(mut r Request) !validation.Rules {
+	if 'flags-down' in r.query.to_map() {
+		return error("the feature flags can't be read")
+	}
+	return validation.rules_for(form, rule.field(&form.kind, rule.one_of('http', 'ping')),
+		rule.field(&form.target, rule.required, rule.max(form.limit), rule.when(form.kind == 'http',
+		rule.url)))
+}
+
+fn test_rules_from_the_request_see_the_bound_input_and_the_handlers_fields() {
+	h := fn (mut r Request) Response {
+		mut form := StoreMonitor{
+			limit: 20
+		}
+		r.validate_into(mut form) or { return fail(err) }
+		return no_content()
+	}
+	mut res := post_json(h, '/', '{"kind": "http", "target": "example.com"}')
+	assert res.status == 422
+	assert json_path(res, 'errors.target') == norm('["The target field must be a valid URL."]')
+	assert post_json(h, '/', '{"kind": "ping", "target": "example.com"}').status == 204
+	res = post_json(h, '/', '{"kind": "ping", "target": "status.example.com.internal"}')
+	assert res.status == 422
+	assert json_path(res, 'errors.target') == norm('["The target field must not be greater than 20 characters."]')
+	assert post_json(h, '/?flags-down', '{"kind": "ping", "target": "example.com"}').status == 500
+}
+
+struct ShippingAddress {
+	country string @[json: 'countryCode']
+}
+
+struct CheckoutConfirmation {
+	shipping ShippingAddress @[json: 'shippingAddress']
+	country  string          @[json: 'confirmedCountry']
+}
+
+fn (f &CheckoutConfirmation) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.shipping.country).label('shipping country'),
+		rule.field(&f.country, rule.same(&f.shipping.country).message('Choose the same country as :other.')))
+}
+
+fn test_validate_compares_the_bound_nested_field() {
+	h := validate_handler[CheckoutConfirmation]()
+	res := post_json(h, '/', '{"shippingAddress": {"countryCode": "CA"}, "confirmedCountry": "US"}')
+	assert res.status == 422
+	assert json_path(res, 'errors.confirmedCountry') == norm('["Choose the same country as shipping country."]')
+	assert post_json(h, '/', '{"shippingAddress": {"countryCode": "CA"}, "confirmedCountry": "CA"}').status == 204
+}
+
+struct StoreOrderItem {
+	quantity u32
+}
+
+fn (i &StoreOrderItem) rules() validation.Rules {
+	return validation.rules_for(i, rule.field(&i.quantity, rule.min(1)).label('quantity of item #:position').invalid('Item #:position needs a whole number.'))
+}
+
+struct StoreOrder {
+	items []StoreOrderItem
+}
+
+fn test_a_value_of_the_wrong_type_fails_as_a_rule_with_the_forms_messages() {
+	res := post_json(validate_handler[StoreOrder](), '/', '{"items": [{"quantity": 2}, {"quantity": "two"}, {"quantity": 0}]}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"items.1.quantity":["Item #2 needs a whole number."],"items.2.quantity":["The quantity of item #3 field must be at least 1."]}')
+}
+
+struct SignUp {
+	name     string
+	email    string
+	password string
+	terms    bool
+}
+
+fn (f &SignUp) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.name, rule.required), rule.field(&f.email,
+		rule.required), rule.field(&f.password, rule.required), rule.field(&f.terms, rule.accepted))
+}
+
+fn test_the_json_errors_follow_the_forms_fields() {
+	for _ in 0 .. 5 {
+		res := post_json(validate_handler[SignUp](), '/', '{}')
+		assert res.status == 422
+		mut at := -1
+		for f in ['name', 'email', 'password', 'terms'] {
+			next := res.body.index('"${f}":') or { -1 }
+			assert next >= at, res.body
+			at = next
+		}
+	}
+}
+
+struct BigOrder {
+	id       i64
+	quantity f64
+	ref      string
+}
+
+fn (f &BigOrder) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.id, rule.required, rule.integer, rule.min(1)),
+		rule.field(&f.quantity, rule.numeric), rule.field(&f.ref, rule.one_of('9007199254740993')))
+}
+
+fn test_validate_keeps_a_json_integer_past_2_to_53_exact() {
+	h := fn (mut r Request) Response {
+		order := r.validate[BigOrder]() or { return fail(err) }
+		return Response{
+			body: '{"id":${order.id},"quantity":${validation.format_json_float(order.quantity,
+				64)}}'
+		}
+	}
+	res := post_json(h, '/', '{"id": 9007199254740993, "quantity": 9007199254740993, "ref": "9007199254740993"}')
+	assert res.status == 200, res.body
+	assert res.body == '{"id":9007199254740993,"quantity":9007199254740992}'
+}
+
+struct TestFile {
+	field   string
+	name    string
+	content string
+}
+
+// upload sends a multipart form with text fields and files.
+fn upload(h Handler, target string, fields [][]string, files []TestFile) Response {
+	boundary := 'TestBoundary7MA4YWxkTrZu0gW'
+	mut body := ''
+	for f in fields {
+		body += '--${boundary}\r\nContent-Disposition: form-data; name="${f[0]}"\r\n\r\n${f[1]}\r\n'
+	}
+	for f in files {
+		body += '--${boundary}\r\nContent-Disposition: form-data; name="${f.field}"; filename="${f.name}"\r\nContent-Type: application/octet-stream\r\n\r\n${f.content}\r\n'
+	}
+	body += '--${boundary}--\r\n'
+	return send(h, 'POST', target, 'multipart/form-data; boundary=${boundary}', body)
+}
+
+fn post_form(h Handler, target string, body string) Response {
+	return send(h, 'POST', target, 'application/x-www-form-urlencoded', body)
+}
+
+struct Paging {
+	page     string
+	per_page int
+}
+
+struct SearchPosts {
+	Paging
+	page int
+}
+
+fn (f &SearchPosts) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.page, rule.max(100)), rule.field(&f.per_page,
+		rule.max(50)))
+}
+
+fn test_a_field_hides_an_embedded_field_of_the_same_name() {
+	h := fn (mut r Request) Response {
+		mut form := SearchPosts{}
+		if 'query' in r.query.to_map() {
+			form = r.query[SearchPosts]() or { return fail(err) }
+		} else {
+			form = r.validate[SearchPosts]() or { return fail(err) }
+		}
+		return Response{
+			body: '{"embedded_page":${validation.to_json(form.Paging.page)},"page":${form.page},"per_page":${form.per_page}}'
+		}
+	}
+	// The form's own page hides the embedded one, as in encoding/json.
+	mut res := post_form(h, '/', 'page=500&per_page=60')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"page":["The page field must not be greater than 100."],"per_page":["The per page field must not be greater than 50."]}')
+	res = post_form(h, '/', 'page=7&per_page=20')
+	assert res.status == 200
+	assert res.body == '{"embedded_page":"","page":7,"per_page":20}'
+	res = get_query(h, '/?query=1&page=500&per_page=20')
+	assert res.status == 200, res.body
+	assert res.body == '{"embedded_page":"","page":0,"per_page":20}'
+}
+
+struct EditProfileAddress {
+	city string
+}
+
+fn (a &EditProfileAddress) rules() validation.Rules {
+	return validation.rules_for(a, rule.field(&a.city, rule.required))
+}
+
+struct EditProfile {
+	name    validation.Sometimes[string]
+	bio     validation.Sometimes[?string]
+	age     validation.Sometimes[int]
+	address validation.Sometimes[EditProfileAddress]
+}
+
+fn (f &EditProfile) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.name, rule.required, rule.max(5)), rule.field(&f.bio,
+		rule.max(10)), rule.field(&f.age, rule.max(120)))
+}
+
+fn edit_profile_json(f EditProfile) string {
+	mut parts := []string{}
+	if f.name.present {
+		parts << '"name":${validation.to_json(f.name.value)}'
+	}
+	if f.bio.present {
+		parts << '"bio":' + if bio := f.bio.value { validation.to_json(bio) } else { 'null' }
+	}
+	if f.age.present {
+		parts << '"age":${f.age.value}'
+	}
+	return '{' + parts.join(',') + '}'
+}
+
+fn test_sometimes_skips_the_rules_of_a_field_the_request_leaves_out() {
+	h := fn (mut r Request) Response {
+		form := r.validate[EditProfile]() or { return fail(err) }
+		return Response{
+			body: edit_profile_json(form)
+		}
+	}
+	mut res := send(h, 'PATCH', '/', 'application/json', '{}')
+	assert res.status == 200
+	assert res.body == '{}'
+	res = send(h, 'PATCH', '/', 'application/json', '{"name": "Tay", "bio": null}')
+	assert res.status == 200
+	assert res.body == '{"name":"Tay","bio":null}'
+	res = send(h, 'PATCH', '/', 'application/json', '{"name": null, "address": {}}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"name":["The name field is required."],"address.city":["The address.city field is required."]}')
+	// A form sends the age as text, which the rules measure as the number
+	// the field holds.
+	res = send(h, 'PATCH', '/', 'application/x-www-form-urlencoded', 'age=150')
+	assert res.status == 422
+	assert json_path(res, 'errors.age') == norm('["The age field must not be greater than 120."]')
+	res = send(h, 'PATCH', '/', 'application/x-www-form-urlencoded', 'age=old')
+	assert json_path(res, 'errors.age') == norm('["The age field must be an integer."]')
+	// An int can't hold null, and rules skip null, so a null age would
+	// write a 0 that max never checked.
+	res = send(h, 'PATCH', '/', 'application/json', '{"age": null}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"age":["The age field is required."]}')
+}
+
+struct IssueFilters {
+	priority string
+	page     int
+	assignee i64
+	search   validation.Sometimes[string] @[json: 'q']
+	labels   []i64
+}
+
+fn (f &IssueFilters) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.priority, rule.one_of('low', 'high')),
+		rule.field(&f.page, rule.min(1)), rule.field(&f.search, rule.max(5)))
+}
+
+fn issue_filters_json(f IssueFilters) string {
+	mut out := '{"assignee":${f.assignee},"labels":[${f.labels.map(it.str()).join(',')}],"page":${f.page},"priority":${validation.to_json(f.priority)}'
+	if f.search.present {
+		out += ',"q":${validation.to_json(f.search.value)}'
+	}
+	return out + '}'
+}
+
+fn test_query_drops_optional_invalid_fields_and_keeps_defaults() {
+	h := through(fn (mut r Request) Response {
+		mut filters := IssueFilters{
+			page: 1
+		}
+		r.query_into(mut filters) or { return fail(err) }
+		return Response{
+			body: issue_filters_json(filters)
+		}
+	}, [Middleware(TrimStringsForTest{}), ConvertEmptyStringsForTest{}])
+	cases := [
+		['/?priority=bogus&page=0&assignee=7&q=bookmarked&labels[]=1&labels[]=urgent',
+			'{"assignee":7,"labels":[],"page":1,"priority":""}'],
+		['/?priority=high&page=abc&assignee=me&q=bug&labels[]=1&labels[]=2',
+			'{"assignee":0,"labels":[1,2],"page":1,"priority":"high","q":"bug"}'],
+		['/?page=', '{"assignee":0,"labels":[],"page":1,"priority":""}'],
+		['/?page=3', '{"assignee":0,"labels":[],"page":3,"priority":""}'],
+	]
+	for c in cases {
+		res := get_query(h, c[0])
+		assert res.status == 200, '${c[0]}: ${res.body}'
+		assert res.body == c[1], c[0]
+	}
+	// Query ignores the body.
+	res := post_json(h, '/?priority=high', '{"priority": "low", "page": 9, "assignee": 42}')
+	assert res.status == 200
+	assert res.body == '{"assignee":0,"labels":[],"page":1,"priority":"high"}'
+}
+
+// The web module can't import the middleware module, which imports it, so
+// these are the same transforms as middleware.TrimStrings and
+// ConvertEmptyStrings.
+struct TrimStringsForTest {}
+
+fn (m TrimStringsForTest) handle(mut r Request, next Next) Response {
+	r.transform(fn (key string, value validation.Value) validation.Value {
+		if value !is string || key.all_after_last('.') in ['password', 'password_confirmation',
+			'current_password'] {
+			return value
+		}
+		return validation.Value(validation.trim_space(value as string))
+	})
+	return next(mut r)
+}
+
+struct ConvertEmptyStringsForTest {}
+
+fn (m ConvertEmptyStringsForTest) handle(mut r Request, next Next) Response {
+	r.transform(fn (key string, value validation.Value) validation.Value {
+		if value is string && value == '' {
+			return validation.null
+		}
+		return value
+	})
+	return next(mut r)
+}
+
+struct OauthCallback {
+	code  string
+	state string
+	page  int
+}
+
+fn (f &OauthCallback) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.code, rule.required, rule.max(10)), rule.field(&f.state,
+		rule.required), rule.field(&f.page, rule.min(1)))
+}
+
+fn test_query_fails_with_400_on_required_fields() {
+	h := through(fn (mut r Request) Response {
+		mut params := OauthCallback{
+			page: 1
+		}
+		r.query_into(mut params) or { return fail(err) }
+		return Response{
+			body: '{"code":${validation.to_json(params.code)},"page":${params.page},"state":${validation.to_json(params.state)}}'
+		}
+	}, [Middleware(TrimStringsForTest{}), ConvertEmptyStringsForTest{}])
+	mut res := get_query(h, '/?page=bad')
+	assert res.status == 400
+	assert json_path(res, 'errors') == norm('{"code":["The code field is required."],"state":["The state field is required."]}')
+	// A rule failure on a required parameter keeps its own message.
+	res = get_query(h, '/?code=waytoolongcode&state=ok&page=0')
+	assert res.status == 400
+	assert json_path(res, 'errors') == norm('{"code":["The code field must not be greater than 10 characters."]}')
+	// A browser gets a 400 page.
+	mut r := new_request('GET', '/?state=ok')
+	page := respond(h, mut r)
+	assert page.status == 400
+	assert page.body.contains('Bad Request')
+	res = get_query(h, '/?code=abc123&state=xyz&page=0')
+	assert res.status == 200
+	assert res.body == '{"code":"abc123","page":1,"state":"xyz"}'
+}
+
+fn test_invalid_answers_as_a_failed_validation() {
+	res := post_json(fn (mut r Request) Response {
+		return invalid('starts_on', "The arrival date can't be in the past.")
+	}, '/', '{"starts_on": "2020-01-01"}')
+	assert res.status == 422
+	assert res.body == '{"errors":{"starts_on":["The arrival date can\'t be in the past."]},"message":"The arrival date can\'t be in the past."}'
+}
+
+struct TicketReply {
+	body  string
+	files []&Upload
+}
+
+struct NewTicket {
+	attachments []&Upload
+	replies     []TicketReply
+}
+
+fn (f &NewTicket) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.attachments, rule.max(2), rule.each(rule.file)))
+}
+
+fn test_files_with_indexed_keys_bind_in_index_order() {
+	h := fn (mut r Request) Response {
+		form := r.validate[NewTicket]() or { return fail(err) }
+		mut names := []string{}
+		for u in form.attachments {
+			names << u.name()
+		}
+		for reply in form.replies {
+			for u in reply.files {
+				names << u.name()
+			}
+		}
+		return text(names.join(' '))
+	}
+	// Inertia sends a list of files with indexed keys.
+	mut res := upload(h, '/', [['replies[0][body]', "Here's the log."]], [
+		TestFile{'attachments[1]', 'b.txt', 'b'},
+		TestFile{'attachments[0]', 'a.txt', 'a'},
+		TestFile{'replies[0][files][0]', 'c.txt', 'c'},
+	])
+	assert res.status == 200, res.body
+	assert res.body == 'a.txt b.txt c.txt'
+	// A list whose items hold only files gets an item for each index.
+	res = upload(h, '/', [][]string{}, [TestFile{'replies[1][files][0]', 'd.txt', 'd'},
+		TestFile{'replies[0][files][0]', 'c.txt', 'c'}, TestFile{'replies[1][files][1]', 'e.txt', 'e'}])
+	assert res.status == 200, res.body
+	assert res.body == 'c.txt d.txt e.txt'
+	// The list's rules see every file.
+	res = upload(h, '/', [][]string{}, [TestFile{'attachments[0]', 'a.txt', 'a'},
+		TestFile{'attachments[1]', 'b.txt', 'b'}, TestFile{'attachments[2]', 'c.txt', 'c'}])
+	assert res.status == 422
+	assert json_path(res, 'message') == norm('"The attachments field must not have more than 2 items."')
+}
+
+struct Attachment {
+	file ?&Upload
+}
+
+struct MixedReply {
+	body        string
+	files       []&Upload
+	attachments []Attachment
+}
+
+struct MixedPayload {
+	replies []MixedReply
+}
+
+fn test_bind_keeps_file_only_items_in_mixed_lists() {
+	h := fn (mut r Request) Response {
+		form := r.bind[MixedPayload]() or { return fail(err) }
+		mut parts := []string{}
+		for i, reply in form.replies {
+			mut names := []string{}
+			for f in reply.files {
+				names << f.name()
+			}
+			for a in reply.attachments {
+				if f := a.file {
+					names << 'att:' + f.name()
+				}
+			}
+			parts << '${i}:${reply.body}[${names.join(',')}]'
+		}
+		return text(parts.join(' '))
+	}
+	// Text on index 0 makes replies a list; index 1 has only files.
+	mut res := upload(h, '/', [['replies[0][body]', 'text']], [
+		TestFile{'replies[1][files][0]', 'd.txt', 'd'},
+		TestFile{'replies[1][files][1]', 'e.txt', 'e'},
+	])
+	assert res.status == 200, res.body
+	assert res.body == '0:text[] 1:[d.txt,e.txt]'
+	// A sparse index past the list and a list of files in index 0.
+	res = upload(h, '/', [['replies[0][body]', 'first']], [
+		TestFile{'replies[0][attachments][0][file]', 'a.txt', 'a'},
+		TestFile{'replies[2][files][0]', 'sparse.txt', 's'},
+	])
+	assert res.status == 200, res.body
+	assert res.body == '0:first[att:a.txt] 1:[sparse.txt]'
+	// A scalar at replies still fails as a list mismatch.
+	res = upload(h, '/', [['replies', 'not-a-list']], [
+		TestFile{'replies[1][files][0]', 'd.txt', 'd'},
+	])
+	assert res.status == 422
+	assert json_path(res, 'errors.replies.0') == norm('"The replies field must be a list."')
+}
+
+struct ChangeAvatar {
+	avatar ?&Upload
+}
+
+fn (f &ChangeAvatar) rules() validation.Rules {
+	return validation.rules_for(f, rule.field_named('avatar', rule.max(2)))
+}
+
+fn avatar_handler() Handler {
+	return fn (mut r Request) Response {
+		form := r.validate[ChangeAvatar]() or { return fail(err) }
+		if a := form.avatar {
+			return text(a.name())
+		}
+		return text('')
+	}
+}
+
+fn test_a_field_for_one_upload_takes_only_one() {
+	h := avatar_handler()
+	// avatar, avatar[] and avatar[0] all upload to avatar.
+	large := 'x'.repeat(4 << 10)
+	for second in ['avatar', 'avatar[]', 'avatar[0]'] {
+		res := upload(h, '/', [][]string{}, [TestFile{'avatar', 'large.png', large},
+			TestFile{second, 'small.png', 'x'}])
+		assert res.status == 422, second
+		assert json_path(res, 'errors') == norm('{"avatar":["The avatar field must be a file."]}')
+	}
+	res := upload(h, '/', [][]string{}, [TestFile{'avatar[]', 'small.png', 'x'}])
+	assert res.status == 200, res.body
+	assert res.body == 'small.png'
+}

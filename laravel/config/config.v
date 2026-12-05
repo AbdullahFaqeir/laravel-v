@@ -22,6 +22,12 @@ pub mut:
 	host             string
 	port             int
 	shutdown_timeout int // seconds
+	// max_file_uploads limits how many files a request may upload, from
+	// SERVER_MAX_FILE_UPLOADS.
+	max_file_uploads int = 20
+	// max_input_vars limits how many fields a request may send, from
+	// SERVER_MAX_INPUT_VARS.
+	max_input_vars int = 1000
 }
 
 // Connection is one database connection.
@@ -126,6 +132,8 @@ pub fn from_env(mut env Env) Config {
 			host:             env.string('SERVER_HOST', '127.0.0.1')
 			port:             env.value('SERVER_PORT', 8000, parse_port)
 			shutdown_timeout: env.value('SERVER_SHUTDOWN_TIMEOUT', 20, parse_count)
+			max_file_uploads: env.value('SERVER_MAX_FILE_UPLOADS', 20, parse_count)
+			max_input_vars:   env.value('SERVER_MAX_INPUT_VARS', 1000, parse_count)
 		}
 		database: Database{
 			url:             env.string('DATABASE_URL', '')

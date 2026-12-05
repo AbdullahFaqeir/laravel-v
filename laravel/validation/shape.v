@@ -350,7 +350,7 @@ fn zero_value[T]() T {
 
 // declares_method reports whether T declares a method itself; methods an
 // embedded struct lends aren't listed.
-fn declares_method[T](name string) bool {
+pub fn declares_method[T](name string) bool {
 	$for method in T.methods {
 		if method.name == name {
 			return true
