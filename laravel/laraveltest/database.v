@@ -1,5 +1,6 @@
 module laraveltest
 
+import context
 import crypto.sha256
 import os
 import sync
@@ -27,6 +28,8 @@ mut:
 	url string
 	// holder keeps the copy locked for as long as the program runs.
 	holder ?db.Conn
+	// seeded describes the seeders that seeded the copy once.
+	seeded string
 }
 
 // Shared is what the clients of one test program share.
@@ -51,8 +54,8 @@ fn configured_database_url(opts laravel.Options, env map[string]string) string {
 	return read.string('DATABASE_URL', '')
 }
 
-// source_files lists the V files under a directory, and its v.mod, without
-// the directories that hold no code.
+// source_files lists the V files under a directory, its v.mod and its
+// schema dumps, without the directories that hold no code.
 fn source_files(dir string, mut found []string) {
 	mut entries := os.ls(dir) or { return }
 	entries.sort()
@@ -62,17 +65,19 @@ fn source_files(dir string, mut found []string) {
 			if !entry.starts_with('.') && entry !in ['storage', 'node_modules', 'public', 'vendor'] {
 				source_files(path, mut found)
 			}
-		} else if entry.ends_with('.v') || entry == 'v.mod' {
+		} else if entry.ends_with('.v') || entry == 'v.mod' || entry.ends_with('-schema.sql')
+			|| entry.ends_with('-schema.dump') {
 			found << path
 		}
 	}
 }
 
 // this_build identifies the tests that are running: the test program's
-// name, and a hash of the application's source. V builds a different
-// binary from the same source each time, so the source says whether the
-// migrations a copy was built from may have changed.
-fn this_build(root string) !Build {
+// name, and a hash of the application's source and schema dumps, those on
+// disk and those in the options. V builds a different binary from the
+// same source each time, so the source says whether the migrations a copy
+// was built from may have changed.
+fn this_build(root string, dumps map[string]string) !Build {
 	mut files := []string{}
 	source_files(root, mut files)
 	mut digest := sha256.new()
@@ -80,6 +85,14 @@ fn this_build(root string) !Build {
 		digest.write(file[root.len..].bytes())!
 		digest.write([u8(0)])!
 		digest.write(os.read_bytes(file)!)!
+		digest.write([u8(0)])!
+	}
+	mut names := dumps.keys()
+	names.sort()
+	for name in names {
+		digest.write('schema:${name}'.bytes())!
+		digest.write([u8(0)])!
+		digest.write(dumps[name].bytes())!
 		digest.write([u8(0)])!
 	}
 	return Build{
@@ -209,9 +222,20 @@ fn claim(base string, want Build, drivers []db.Driver) !Claim {
 	return error('other test programs hold every copy of the test database, up to ${name}_${max_copies}')
 }
 
-// rebuild drops everything in a copy and runs every migration, then
-// records the build, so the next run of the same tests can skip this.
-fn rebuild(url string, opts laravel.Options, env map[string]string, built Build) ! {
+// describe_seeders names the seeders that seed_once runs, for the build
+// that records them in a copy and for a failure message.
+fn describe_seeders(seeders ?[]string) string {
+	names := seeders or { return 'no seeders' }
+	if names.len == 0 {
+		return 'every seeder'
+	}
+	return '`' + names.join('`, `') + '`'
+}
+
+// rebuild drops everything in a copy and runs every migration, then runs
+// the seed_once seeders and commits their rows, and records the build, so
+// the next run of the same tests can skip this.
+fn rebuild(url string, opts laravel.Options, env map[string]string, built Build, seeders ?[]string) ! {
 	mut settings := env.clone()
 	settings['DATABASE_URL'] = url
 	mut app := laravel.new(laravel.Options{
@@ -223,9 +247,13 @@ fn rebuild(url string, opts laravel.Options, env map[string]string, built Build)
 		app.close()
 	}
 	ctx := app.context()
-	db.Migrator{
-		migrations: app.migrations
-	}.fresh(ctx)!
+	app.fresh(ctx)!
+	if names := seeders {
+		seeding := app
+		db.transaction(ctx, fn [seeding, names] (ctx context.Context) ! {
+			seeding.seed(ctx, ...names)!
+		})!
+	}
 	d := db.dialect_of(ctx)!
 	db.exec(ctx, 'create table ${db.quote(d, build_table)} (${db.quote(d, 'package')} varchar(255) not null, ${db.quote(d,
 		'binary_sha256')} varchar(255) not null, ${db.quote(d, 'seeders')} text not null)')!
@@ -240,7 +268,7 @@ fn rebuild(url string, opts laravel.Options, env map[string]string, built Build)
 // beside the one a URL names, such as laravel_test_1 beside laravel. The
 // first test to ask locks a copy and builds it, when its tables aren't
 // those of this build of the tests.
-fn claim_copy(configured string, opts laravel.Options, env map[string]string) !string {
+fn claim_copy(configured string, opts laravel.Options, env map[string]string, seeders ?[]string) !string {
 	name := db.database_name(configured)
 	if name == '' {
 		return error("DATABASE_URL doesn't name a database, so there is none to make a test copy beside")
@@ -251,14 +279,22 @@ fn claim_copy(configured string, opts laravel.Options, env map[string]string) !s
 	defer {
 		state.mu.unlock()
 	}
+	seeded := describe_seeders(seeders)
 	if existing := state.copies[base] {
+		if existing.seeded != seeded {
+			return error('this test seeds the database once with ${seeded}, but an earlier test of the program seeded it with ${existing.seeded}; give every test of a program the same seed_once, such as in a shared helper')
+		}
 		return existing.url
 	}
 	root := if opts.root != '' { os.real_path(opts.root) } else { laravel.find_root() }
-	want := this_build(root)!
+	mut want := this_build(root, opts.schema)!
+	want = Build{
+		...want
+		seeders: seeded
+	}
 	mut claimed := claim(base, want, opts.drivers)!
 	if !claimed.current {
-		rebuild(claimed.url, opts, env, want) or {
+		rebuild(claimed.url, opts, env, want, seeders) or {
 			if mut conn := claimed.conn {
 				conn.close()
 			}
@@ -268,6 +304,7 @@ fn claim_copy(configured string, opts laravel.Options, env map[string]string) !s
 	state.copies[base] = &Copy{
 		url:    claimed.url
 		holder: claimed.conn
+		seeded: seeded
 	}
 	return claimed.url
 }

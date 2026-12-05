@@ -119,6 +119,7 @@ pub fn run(ctx context.Context) ! {
 	cases << transaction_cases()
 	cases << type_cases()
 	cases << concurrency_cases()
+	cases << vector_cases()
 	for c in cases {
 		reset(ctx)!
 		c.run(ctx) or { return error('${c.name} (${db.dialect_of(ctx)!}): ${err.msg()}') }

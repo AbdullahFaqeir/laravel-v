@@ -23,7 +23,7 @@ builds them; see "The service container" below.
 | --- | --- | --- |
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
-| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
+| 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests waits for sessions: see "What Phase 2 doesn't have yet" |
 | 3 | Models and validation | Models are done but for events, encrypted columns and factories: single models, model queries, hooks, generated keys, every kind of relationship and route binding (92 of the Go port's 107 model tests pass on four databases). Validation: the rules, messages, labels, nested and wildcard fields, database rules and typed request input are done; upload content detection is next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
@@ -72,12 +72,16 @@ LARAVEL_TEST_MARIADB_URL=mariadb://root@127.0.0.1:3307/laravel ./test.sh
 the Go port's database tests, written again in V, each building what the
 Go test builds and expecting what it expects: `dbtests/gosuite` (queries,
 the builder, pagination, the schema builder, JSON columns, transactions,
-times and raw statements), and its replica, listener, migration, schema
-dump and connection tests in the files beside it. Of the Go port's 138
-database tests, 116 run here. The other 22 test Go's own `database/sql`
-methods (prepared statements, `QueryContext`, several result sets),
-context cancellation, tracing, encrypted columns, decimals, vectors and
-values that a write leaves out, which this port doesn't have yet.
+times, raw statements, decimals, text types, encrypted values,
+concurrency and vectors), and its replica, listener, migration, schema
+dump, connection, prepared statement and encryption tests in the files
+beside it. All of the Go port's 138 database tests run here but one,
+`TestWithinJoinsTheTransactionThatBeganOnTheConnection`, which checks
+`*db.DB` handles that V doesn't have: a V query finds its transaction
+through its context. The tests of Go's `database/sql` methods run as
+the V driver's counterparts. Vector search needs pgvector on PostgreSQL
+(`postgresql-16-pgvector`); MariaDB has vectors from 11.7, so on MariaDB
+10.11 that test checks nothing.
 `laravel/pagination` carries the Go
 port's twelve pagination tests the same way.
 
@@ -126,8 +130,26 @@ MariaDB's client library.
 - **Connections**: a pool per connection (10 by default,
   `DB_MAX_CONNECTIONS`), opened on first use. The pool checks an idle
   connection before reusing it, closes one that sat for five minutes, and
-  drops one that broke. Named connections, and `init` statements for each
-  new connection.
+  drops one that broke. `max_lifetime` replaces a connection that has been
+  open too long, which spreads connections across replicas again after a
+  failover. Named connections, and `init` statements for each new
+  connection.
+- **Logging and tracing**: a connection's `logger` logs each statement at
+  the debug level with its SQL, how long it took and the dialect; an
+  application's `logger` option is given to all of its connections.
+  `db.quiet(ctx)` leaves a context's statements out. A `tracing.Tracer`
+  in the context gets a span for each statement, named as the Go port
+  names it, with the SQL's comments and literals taken out.
+- **Streams and cancellation**: `cursor` and `db.stream` read a row at a
+  time from the driver. Prepared statements (`db.statement`), several
+  result sets from one call (`db.select_sets`), and a context that is
+  canceled or past its deadline interrupts the statement on the server.
+  Concurrent work in one transaction (`db.concurrent`) takes turns, as in
+  the Go port.
+- **Types**: decimals (`numeric.Decimal`) keep every digit, civil dates
+  (`date.Date`), types with `db_text` and `from_db_text` methods (uuids,
+  addresses) are stored as text, and `crypt.Encrypted[T]` columns are
+  encrypted with the application's key, in Laravel's payload format.
 - **Read replicas**: `DB_READ_HOSTS` lists them and `DB_WRITE_URL` names
   a separate writer. A select outside a transaction runs on a replica;
   writes, transactions, locking reads and the schema builder run on the
@@ -182,7 +204,11 @@ MariaDB's client library.
   database's own client (`pg_dump`, `mysqldump` or `sqlite3`), and
   `--prune` deletes the migrations it squashes. `migrate` loads the dump
   into a database that has run no migrations, then runs the ones made
-  since.
+  since; `--schema-path` loads another file, and `--schema-only` runs no
+  migrations. The starter's `database/schema/schema.v` embeds the dumps in
+  the binary (`laravel.Options.schema`), and `schema:dump` rewrites it to
+  list each dump, so a pruned application can build its database without
+  the files on disk.
 - **Seeding**: `db:seed` in one transaction; seeders may call other
   seeders, and each runs once in a run.
 - **Pagination**: `paginate`, `simple_paginate` and `cursor_paginate`, in
@@ -196,32 +222,25 @@ MariaDB's client library.
   that `DATABASE_URL` names. On SQLite each client gets a database in
   memory. On PostgreSQL, MySQL and MariaDB each test program borrows a
   numbered copy beside yours, such as `laravel_test_1`, creates it when it
-  must, and rebuilds it when your source changes. Each test runs in a
-  transaction that is never committed.
+  must, and rebuilds it when your source or schema dumps change. Each
+  test runs in a transaction that is never committed. `seed_once` seeds
+  that copy once with the seeders you name and commits their rows, so
+  every test starts with them; on SQLite they run in each test.
 
 ### What Phase 2 doesn't have yet
 
-Measured against the Go port's database layer, method by method:
+Measured against the Go port's database layer, method by method, two
+things wait for later packages:
 
-- **Query builder**: every method of the Go builder has its V form, but
-  `cursor` and `db.cursor` read the whole result from the driver before
-  the loop starts, where the Go port streams it; values that the write
-  leaves out (`validation.Sometimes`) wait for the validation package; and
-  V has no decimal, uuid or IP address type, so those are read and written
-  as text. Vector search is checked by its SQL only: no test server here
-  has vectors.
-- **Schema builder**: every method of the Go blueprint has its V form.
-  Vector columns and PostgreSQL's spatial columns are checked by their SQL
-  only: no test server here has pgvector or PostGIS.
-- **Connections**: a pool has no maximum lifetime for a connection, and a
-  person's reads don't yet stay on the writer across requests after a
-  write (the Go port's session middleware), which waits for sessions.
-- **Not started**: query logging and tracing, encrypted columns (they wait
-  for the logging, tracing and encryption packages), dumps embedded in the
-  binary (they are read from `database/schema` on disk), and seeding a
-  test database once (`seed_once`).
-- **Not tested**: TLS to a database server, and PostgreSQL through
-  PgBouncer.
+- A person's reads don't yet stay on the writer across requests after a
+  write (the Go port's session middleware): this waits for sessions.
+- The application's logger is the `logger` option. Logging to the
+  channels that `LOG_CHANNEL` lists, request logs and reported errors come
+  with the application logging package.
+
+Not tested: TLS to a database server, PostgreSQL through PgBouncer,
+PostGIS's spatial columns (checked by their SQL only) and vectors on
+MariaDB 11.7.
 
 ## Phase 3: models (started)
 

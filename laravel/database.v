@@ -7,6 +7,7 @@ import time
 import laravel.config
 import laravel.console
 import laravel.db
+import laravel.log
 
 // Seeder fills the database with starting or test data. db:seed runs every
 // seeder in your list, in order, in one transaction.
@@ -34,7 +35,7 @@ fn check_seeders(seeders []Seeder) []string {
 
 // database_settings turns the configuration into the connections to open:
 // the one DATABASE_URL describes, named `default`, and any you added.
-fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.Settings {
+fn database_settings(cfg config.Database, drivers []db.Driver, root string, logger &log.Logger) db.Settings {
 	mut connections := map[string]db.Connection{}
 	if cfg.url != '' {
 		connections['default'] = db.Connection{
@@ -42,6 +43,8 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 			max_connections: cfg.max_connections
 			init:            cfg.init
 			time_precision:  cfg.time_precision
+			max_lifetime:    cfg.max_lifetime
+			logger:          logger
 			write_url:       cfg.write_url
 			read_hosts:      cfg.read_hosts
 			sticky:          if cfg.sticky { db.Sticky.after_writes } else { db.Sticky.never }
@@ -55,6 +58,8 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string) db.S
 			max_connections: conn.max_connections
 			init:            conn.init
 			time_precision:  conn.time_precision
+			max_lifetime:    conn.max_lifetime
+			logger:          logger
 			write_url:       conn.write_url
 			read_hosts:      conn.read_hosts
 			sticky:          if conn.sticky { db.Sticky.after_writes } else { db.Sticky.never }
@@ -149,12 +154,31 @@ fn (a &Application) create_missing_database(mut c console.Console, target Target
 	return true
 }
 
-// migrate runs the pending migrations on the context's database and
-// returns how many it ran.
+// migrate runs the pending migrations on the default database, after
+// loading its schema dump when it has run none, and returns how many it
+// ran.
 pub fn (a &Application) migrate(ctx context.Context) !int {
 	return db.Migrator{
 		migrations: a.migrations
+		schema:     a.default_schema()
 	}.migrate(ctx)
+}
+
+// fresh drops every table of the default database, loads its schema dump
+// and runs every migration that the dump doesn't hold, as migrate:fresh
+// does. It returns how many migrations it ran.
+pub fn (a &Application) fresh(ctx context.Context) !int {
+	return db.Migrator{
+		migrations: a.migrations
+		schema:     a.default_schema()
+	}.fresh(ctx)
+}
+
+// default_schema returns the schema dump that migrate loads into the
+// default database, or none when it has none.
+pub fn (a &Application) default_schema() ?db.SchemaDump {
+	target := a.target(a.base, '') or { return none }
+	return a.schema_dump(target, '')
 }
 
 // SeedRun is one run of the seeders, which runs each seeder at most once.
@@ -312,9 +336,10 @@ fn (a &Application) base_path(path string) string {
 
 // schema_dump returns the dump that migrate loads into a database that
 // has run no migrations: the file at path, which --schema-path gives, or
-// else the connection's dump in database/schema, where a .dump file (a
-// PostgreSQL archive) comes before a .sql one. It returns none when there
-// is no such file: migrate runs the migrations then.
+// else the connection's dump in the binary, which the options' schema
+// holds, or else its dump in database/schema. A .dump file (a PostgreSQL
+// archive) comes before a .sql one. It returns none when there is no such
+// dump: migrate runs the migrations then.
 fn (a &Application) schema_dump(target Target, path string) ?db.SchemaDump {
 	if path != '' {
 		contents := os.read_file(a.base_path(path)) or { return none }
@@ -323,7 +348,16 @@ fn (a &Application) schema_dump(target Target, path string) ?db.SchemaDump {
 			contents: contents
 		}
 	}
-	for file in ['${target.connection}-schema.dump', '${target.connection}-schema.sql'] {
+	files := ['${target.connection}-schema.dump', '${target.connection}-schema.sql']
+	for file in files {
+		if contents := a.schema[file] {
+			return db.SchemaDump{
+				path:     '${schema_dir}/${file}'
+				contents: contents
+			}
+		}
+	}
+	for file in files {
 		contents := os.read_file(os.join_path(a.app.root, schema_dir, file)) or { continue }
 		return db.SchemaDump{
 			path:     '${schema_dir}/${file}'
@@ -331,6 +365,40 @@ fn (a &Application) schema_dump(target Target, path string) ?db.SchemaDump {
 		}
 	}
 	return none
+}
+
+// embedded_dumps is database/schema/schema.v as schema:dump writes it,
+// listing the dumps in that directory, by file name.
+fn embedded_dumps(files []string) string {
+	list := if files.len == 0 {
+		'map[string]string{}'
+	} else {
+		'{\n' + files.map("\t'${it}': \$embed_file('${it}').to_string()\n").join('') + '}'
+	}
+	return '// Module schema embeds the schema dumps that schema:dump writes, such as
+// default-schema.sql, so migrate can build a new database from the binary
+// after schema:dump --prune deletes the migrations. schema:dump rewrites
+// this file to list every dump in this directory.
+module schema
+
+// dumps holds the application\'s schema dumps, by file name.
+pub const dumps = ${list}
+'
+}
+
+// embed_dumps rewrites database/schema/schema.v, when the application has
+// one, to embed every dump in database/schema, so the next build of the
+// binary carries the dump that schema:dump just wrote.
+fn (a &Application) embed_dumps() ! {
+	dir := os.join_path(a.app.root, schema_dir)
+	list := os.join_path(dir, 'schema.v')
+	if !os.exists(list) {
+		return
+	}
+	mut files := (os.ls(dir) or { []string{} }).filter((it.ends_with('-schema.sql')
+		|| it.ends_with('-schema.dump')) && os.is_file(os.join_path(dir, it)))
+	files.sort()
+	os.write_file(list, embedded_dumps(files))!
 }
 
 // prune_migrations deletes every migration file, and empties the list in
@@ -408,7 +476,7 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 			mut progress := &MigrationProgress{
 				console: unsafe { c }
 			}
-			migrator := db.Migrator{
+			mut migrator := db.Migrator{
 				migrations: a.migrations
 				starting:   fn [mut progress] (migration string) {
 					progress.console.step('Migrating `${migration}`...')
@@ -418,6 +486,13 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 					progress.console.step('Loading schema dump `${path}`...')
 				}
 			}
+			// --schema-only loads the dump without running any migrations.
+			if c.has_option('schema-only') {
+				migrator = db.Migrator{
+					...migrator
+					migrations: []
+				}
+			}
 			mut ran := 0
 			if name == 'migrate:fresh' {
 				c.step('Dropping all tables...')
@@ -425,7 +500,8 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 			} else {
 				ran = migrator.migrate(target.ctx)!
 			}
-			if ran == 0 {
+			if c.has_option('schema-only') {
+			} else if ran == 0 {
 				c.info('No pending migrations found.')
 			} else {
 				c.success('${ran} ${plural(ran, 'migration')} ran.')
@@ -441,6 +517,7 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 			path := c.option('path', '${schema_dir}/${target.connection}-schema.sql')
 			os.mkdir_all(os.dir(a.base_path(path)))!
 			db.dump_schema(target.ctx, a.base_path(path), c.has_option('without-migration-data'))!
+			a.embed_dumps()!
 			c.success('Database schema dumped to `${path}`.')
 			if c.has_option('prune') {
 				pruned := a.prune_migrations()!
