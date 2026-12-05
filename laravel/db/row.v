@@ -1,8 +1,10 @@
 module db
 
+import context
 import strconv
 import time
 import x.json2
+import laravel.crypt
 import laravel.date as civil
 import laravel.meta
 import laravel.numeric
@@ -29,6 +31,9 @@ pub struct Row {
 pub:
 	columns []string
 	values  []Value
+	// ctx is the context of the query that read the row, which gives
+	// the encrypter that crypt.Encrypted columns decrypt with.
+	ctx ?context.Context
 }
 
 // get returns a column's value, or none when the row has no such column.
@@ -332,6 +337,12 @@ fn to_time(column string, v Value) !time.Time {
 // scan sets dest, a field or a variable of any supported type, from a
 // value. An optional type holds none for NULL; any other type refuses NULL.
 pub fn scan[F](mut dest F, v Value, column string) ! {
+	scan_in(mut dest, v, column, none)!
+}
+
+// scan_in sets dest as scan does, with the context of the query that read
+// the value, whose encrypter decrypts a crypt.Encrypted.
+pub fn scan_in[F](mut dest F, v Value, column string, ctx ?context.Context) ! {
 	$if F is i64 {
 		dest = to_i64(column, v, 'i64')!
 	} $else $if F is int {
@@ -429,6 +440,14 @@ pub fn scan[F](mut dest F, v Value, column string) ! {
 		}
 	} $else $if F is Value {
 		dest = v
+	} $else $if F is crypt.Opener {
+		if v is Null {
+			return error('db: the column "${column}" is NULL, which a ${F.name} can\'t hold; read it into a ?${F.name}')
+		}
+		encrypter := encrypter_of(ctx)!
+		dest.decrypt(encrypter, to_string(column, v)!) or {
+			return error('db: the column "${column}" can\'t be decrypted: ${err.msg()}')
+		}
 	} $else $if F is TextScanner {
 		text := to_string(column, v)!
 		dest.from_db_text(text) or {
@@ -438,18 +457,18 @@ pub fn scan[F](mut dest F, v Value, column string) ! {
 		if v is Null {
 			dest = none
 		} else {
-			dest = scan_text_option(dest, v, column)!
+			dest = scan_option_in(dest, v, column, ctx)!
 		}
 	} $else {
 		return error('db: the column ${column} can\'t be read into a ${typeof(dest).name} field; mark the field @[laravel.db.Skip] if it isn\'t a column')
 	}
 }
 
-// scan_text_option reads a column into the type an optional field holds,
-// for an optional type with text methods.
-fn scan_text_option[B](_ ?B, v Value, column string) !B {
+// scan_option_in reads a column into the type an optional field holds,
+// for an optional type with text methods or a crypt.Encrypted.
+fn scan_option_in[B](_ ?B, v Value, column string, ctx ?context.Context) !B {
 	mut holder := []B{len: 1}
-	scan(mut holder[0], v, column)!
+	scan_in(mut holder[0], v, column, ctx)!
 	return holder[0]
 }
 
@@ -500,7 +519,7 @@ pub fn check_fields[T](columns []string, source Source) ! {
 	if !source.every_column {
 		return
 	}
-	$if T is TextScanner {
+	$if T is TextScanner || T is crypt.Opener {
 	} $else $if T is $struct {
 		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
 			row := Row{
@@ -541,7 +560,7 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check 
 				name := prefix + column
 				if v := row.get(name) {
 					if !only_check {
-						scan(mut m.$(field.name), v, name)!
+						scan_in(mut m.$(field.name), v, name, row.ctx)!
 					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
@@ -551,16 +570,16 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check 
 				name := prefix + column
 				if v := row.get(name) {
 					if !only_check {
-						scan(mut m.$(field.name), v, name)!
+						scan_in(mut m.$(field.name), v, name, row.ctx)!
 					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
 				}
-			} $else $if field.typ is TextScanner {
+			} $else $if field.typ is TextScanner || field.typ is crypt.Opener {
 				name := prefix + column
 				if v := row.get(name) {
 					if !only_check {
-						scan(mut m.$(field.name), v, name)!
+						scan_in(mut m.$(field.name), v, name, row.ctx)!
 					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
@@ -577,7 +596,7 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check 
 				name := prefix + column
 				if v := row.get(name) {
 					if !only_check {
-						scan(mut m.$(field.name), v, name)!
+						scan_in(mut m.$(field.name), v, name, row.ctx)!
 					}
 				} else if strict {
 					missing << '${name} for ${owner}.${field.name}'
@@ -596,7 +615,7 @@ fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, only_check
 // read builds a T from a row: a struct by column names, or a plain value
 // (a string, a number, an optional...) from the row's first column.
 pub fn read[T](row Row, source Source) !T {
-	$if T is TextScanner {
+	$if T is TextScanner || T is crypt.Opener {
 	} $else $if T is $struct {
 		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
 			return fill[T](row, source)!
@@ -612,7 +631,7 @@ pub fn read[T](row Row, source Source) !T {
 	}
 	// An array element gives a zero value of any type to scan into.
 	mut holder := []T{len: 1}
-	scan(mut holder[0], row.values[0], row.columns[0])!
+	scan_in(mut holder[0], row.values[0], row.columns[0], row.ctx)!
 	return holder[0]
 }
 
@@ -638,16 +657,16 @@ fn merge_fields[T](mut m T, row Row, prefix string, owner string) ! {
 				merge_fields(mut m.$(field.name), row, prefix, owner)!
 			} $else $if field.typ is $option {
 				if v := row.get(prefix + column) {
-					scan(mut m.$(field.name), v, prefix + column)!
+					scan_in(mut m.$(field.name), v, prefix + column, row.ctx)!
 				}
 			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
 				|| field.typ is civil.Date {
 				if v := row.get(prefix + column) {
-					scan(mut m.$(field.name), v, prefix + column)!
+					scan_in(mut m.$(field.name), v, prefix + column, row.ctx)!
 				}
-			} $else $if field.typ is TextScanner {
+			} $else $if field.typ is TextScanner || field.typ is crypt.Opener {
 				if v := row.get(prefix + column) {
-					scan(mut m.$(field.name), v, prefix + column)!
+					scan_in(mut m.$(field.name), v, prefix + column, row.ctx)!
 				}
 			} $else $if field.typ is $struct {
 				if meta.has(field.attrs, 'Embed') {
@@ -656,7 +675,7 @@ fn merge_fields[T](mut m T, row Row, prefix string, owner string) ! {
 				}
 			} $else {
 				if v := row.get(prefix + column) {
-					scan(mut m.$(field.name), v, prefix + column)!
+					scan_in(mut m.$(field.name), v, prefix + column, row.ctx)!
 				}
 			}
 		}
@@ -718,7 +737,7 @@ fn collect_columns[T](m T, prefix string, path string, mut out []ColumnInfo) {
 					field:    path + field.name
 					fallback: fallback
 				}
-			} $else $if field.typ is TextValue {
+			} $else $if field.typ is TextValue || field.typ is crypt.Sealer {
 				out << ColumnInfo{
 					name:     prefix + column
 					field:    path + field.name
@@ -805,7 +824,7 @@ fn collect_values[T](m T, prefix string, mut out Values) {
 			} $else $if field.typ is time.Time || field.typ is numeric.Decimal
 				|| field.typ is civil.Date {
 				out[prefix + column] = Value(m.$(field.name))
-			} $else $if field.typ is TextValue {
+			} $else $if field.typ is TextValue || field.typ is crypt.Sealer {
 				out[prefix + column] = field_value(m.$(field.name))
 			} $else $if field.typ is $struct {
 				if meta.has(field.attrs, 'Embed') {
@@ -857,6 +876,12 @@ fn field_value[F](v F) Value {
 		return v
 	} $else $if F is []f32 {
 		return vector(v)
+	} $else $if F is crypt.Sealer {
+		return Value(Sealed{
+			seal: fn [v] [F](encrypter &crypt.Encrypter) string {
+				return v.encrypt(encrypter)
+			}
+		})
 	} $else $if F is TextValue {
 		return Value(v.db_text())
 	} $else {

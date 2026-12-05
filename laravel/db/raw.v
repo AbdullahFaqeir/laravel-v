@@ -240,7 +240,12 @@ pub fn (mut s Stream) next() !bool {
 
 // row returns the row that next read.
 pub fn (s &Stream) row() Row {
-	return s.rows.row()
+	row := s.rows.row()
+	return Row{
+		columns: row.columns
+		values:  row.values
+		ctx:     s.session.ctx
+	}
 }
 
 // close ends the rows and frees their connection. A query whose rows were
@@ -440,8 +445,8 @@ pub fn prepare(dialect Dialect, stmt string, args []Value) !(string, []Value) {
 
 // settle gives the values that are read when a statement runs: the
 // application's time, for a query that compares with now or today.
-fn settle(bound []Value, digits int, now fn () time.Time) ![]Value {
-	if !bound.any(it is Clock || it is Excluded || it is time.Time) {
+fn settle(ctx context.Context, bound []Value, digits int, now fn () time.Time) ![]Value {
+	if !bound.any(it is Clock || it is Excluded || it is time.Time || it is Sealed) {
 		return bound
 	}
 	mut out := []Value{cap: bound.len}
@@ -453,6 +458,10 @@ fn settle(bound []Value, digits int, now fn () time.Time) ![]Value {
 			}
 			Excluded {
 				return error("db: db.excluded('${value.column}') names an upsert's incoming column, so it's only for upsert_set")
+			}
+			Sealed {
+				encrypter := encrypter_of(ctx)!
+				out << Value(value.seal(encrypter))
 			}
 			time.Time {
 				// The connection stores a time as it is written, cut to
@@ -471,7 +480,7 @@ fn settle(bound []Value, digits int, now fn () time.Time) ![]Value {
 // ready prepares a statement and its values for a connection.
 fn ready(ctx context.Context, s &Session, stmt string, args []Value) !(string, []Value) {
 	final, bound := prepare(s.dialect, stmt, args)!
-	return final, settle(bound, s.pool.digits, fn [ctx] () time.Time {
+	return final, settle(ctx, bound, s.pool.digits, fn [ctx] () time.Time {
 		return date.now(ctx)
 	})!
 }
@@ -484,6 +493,23 @@ fn run_query(ctx context.Context, stmt string, args []Value) ![]Row {
 	return run_set(ctx, stmt, args)!.rows
 }
 
+// stamp gives each row the context of the query that read it, whose
+// encrypter decrypts its crypt.Encrypted columns.
+fn stamp(set RowSet, ctx context.Context) RowSet {
+	mut rows := []Row{cap: set.rows.len}
+	for row in set.rows {
+		rows << Row{
+			columns: row.columns
+			values:  row.values
+			ctx:     ctx
+		}
+	}
+	return RowSet{
+		columns: set.columns
+		rows:    rows
+	}
+}
+
 // run_set runs a query and returns its rows with its columns' names, which
 // say what the query read even when no row matched.
 fn run_set(ctx context.Context, stmt string, args []Value) !RowSet {
@@ -492,7 +518,7 @@ fn run_set(ctx context.Context, stmt string, args []Value) !RowSet {
 		s.close()
 	}
 	final, bound := ready(ctx, s, stmt, args)!
-	return s.query(final, bound)
+	return stamp(s.query(final, bound)!, ctx)
 }
 
 fn run_exec(ctx context.Context, stmt string, args []Value) !Result {
@@ -527,7 +553,7 @@ pub fn select_sets(ctx context.Context, stmt string, args ...Value) !ResultSets 
 	}
 	final, bound := ready(ctx, s, stmt, args)!
 	return ResultSets{
-		sets: s.query_sets(final, bound)!
+		sets: s.query_sets(final, bound)!.map(stamp(it, ctx))
 	}
 }
 

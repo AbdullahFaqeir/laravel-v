@@ -141,7 +141,12 @@ mut:
 	// pointers maps the type &T to the service T, which is how a struct's
 	// field of type &T finds its service.
 	pointers map[int]int
-	wait_mu  &sync.Mutex = sync.new_mutex()
+	// named maps a service's type name to its key. V can give a struct's
+	// field of an interface type another type number than the interface
+	// has where it is registered, so an injected interface is found by
+	// its name.
+	named   map[string]int
+	wait_mu &sync.Mutex = sync.new_mutex()
 	waiting  []Edge
 	cfg      &config.Config = unsafe { nil }
 	environ  &config.Env    = unsafe { nil }
@@ -187,6 +192,7 @@ fn (mut c Container) slot(id int) ?&Slot {
 fn (mut c Container) put(slot &Slot, pointer int) {
 	c.mu.lock()
 	c.slots[slot.product.id] = slot
+	c.named[slot.product.name] = slot.product.id
 	if pointer != 0 {
 		c.pointers[pointer] = slot.product.id
 	}
@@ -481,4 +487,12 @@ pub fn (mut c Container) insert_as[I](service I) {
 			value: service
 		})
 	}, 0)
+}
+
+// id_named returns the key of the service with a type's name.
+fn (mut c Container) id_named(name string, fallback int) int {
+	c.mu.rlock()
+	id := c.named[name] or { fallback }
+	c.mu.runlock()
+	return id
 }

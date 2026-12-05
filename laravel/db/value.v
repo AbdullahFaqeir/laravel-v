@@ -3,8 +3,10 @@
 // application's database through it, joining any transaction it is in.
 module db
 
+import context
 import json2
 import time
+import laravel.crypt
 import laravel.date as civil
 import laravel.numeric
 
@@ -35,6 +37,38 @@ pub:
 pub struct Excluded {
 pub:
 	column string
+}
+
+// Sealed is a value that a query binds encrypted, with the encrypter of
+// the query's application or connection: a crypt.Encrypted, bound with
+// db.value_of. See with_encrypter.
+pub struct Sealed {
+	seal fn (encrypter &crypt.Encrypter) string = unsafe { nil } @[skip]
+}
+
+const encrypter_key = 'laravel.db.encrypter'
+
+// error_no_encrypter is what a crypt.Encrypted column fails with on a
+// connection that has no encrypter.
+pub const error_no_encrypter = 'db: a crypt.Encrypted column needs an encrypter, but this connection has none; the application\'s connections have its encrypter when APP_KEY holds a valid key, and code that opens a connection itself gives one with db.with_encrypter'
+
+// with_encrypter returns a copy of ctx whose queries encrypt and decrypt
+// crypt.Encrypted columns with encrypter, as the Go port's WithEncrypter:
+// for a connection that code opens itself. The application's queries use
+// its own encrypter, made from APP_KEY.
+pub fn with_encrypter(ctx context.Context, encrypter &crypt.Encrypter) context.Context {
+	return context.with_value(ctx, encrypter_key, context.Any(encrypter))
+}
+
+// encrypter_of returns the encrypter for a query's context.
+fn encrypter_of(given ?context.Context) !&crypt.Encrypter {
+	ctx := given or { return error(error_no_encrypter) }
+	if v := ctx.value(encrypter_key) {
+		if v is &crypt.Encrypter {
+			return v
+		}
+	}
+	return crypt.from(ctx) or { return error(error_no_encrypter) }
 }
 
 // Omitted is a value a write leaves out: what validation.Sometimes gives
@@ -134,6 +168,7 @@ pub type Value = Clock
 	| Null
 	| Omitted
 	| Query
+	| Sealed
 	| Raw
 	| Vector
 	| []u8

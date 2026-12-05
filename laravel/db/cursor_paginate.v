@@ -138,6 +138,7 @@ fn (q &Query) cursor_fetch(ctx context.Context, orders []Order, cursor paginatio
 		out << Row{
 			columns: row.columns[..at]
 			values:  row.values[..at]
+			ctx:     row.ctx
 		}
 		keys << row.values[at..].clone()
 	}

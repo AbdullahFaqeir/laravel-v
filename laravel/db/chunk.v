@@ -81,6 +81,7 @@ pub fn (mut p RowPages) next() ![]Row {
 		out << Row{
 			columns: row.columns[..row.columns.len - 1]
 			values:  row.values[..row.values.len - 1]
+			ctx:     row.ctx
 		}
 	}
 	return out

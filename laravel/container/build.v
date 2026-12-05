@@ -24,7 +24,8 @@ pub fn (mut r Resolver) fill[T](mut target T) ! {
 			}
 			$if field.typ is $interface {
 				name := typeof(target.$(field.name)).name
-				box := r.container.resolve_for(Product{field.typ, name}, r.scope, r.ctx) or {
+				id := r.container.id_named(name, field.typ)
+				box := r.container.resolve_for(Product{id, name}, r.scope, r.ctx) or {
 					return error('filling `${owner}.${field.name}` failed: ${err.msg()}')
 				}
 				unsafe {

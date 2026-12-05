@@ -581,6 +581,7 @@ fn join_value[J](_ J, row db.Row) !J {
 	return db.fill[J](db.Row{
 		columns: columns
 		values:  values
+		ctx:     row.ctx
 	}, db.Source{
 		table:        'the join row'
 		every_column: true
