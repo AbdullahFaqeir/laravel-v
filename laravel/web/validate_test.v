@@ -2727,3 +2727,184 @@ fn test_query_into_keeps_a_valid_required_sibling_when_an_optional_one_fails() {
 	})
 	query_ok(mode, '/?mode=bogus&token=abc', '{"mode":"relaxed","token":"abc"}')
 }
+
+// Ported from the Go port's web/validate_schema_test.go: every rules and
+// authorize method a form holds runs. V can't recover from a panic, can't
+// embed an interface in a struct and checks a form's field types when it
+// compiles, so Go's panic, interface and reflection cases are left out.
+
+fn send_headers(h Handler, target string, body string, headers map[string]string) Response {
+	mut r := new_request('POST', target)
+	r.header.add_custom('Accept', 'application/json') or { panic(err) }
+	r.header.add_custom('Content-Type', 'application/json') or { panic(err) }
+	for key, value in headers {
+		r.header.add_custom(key, value) or { panic(err) }
+	}
+	r.body = body
+	res := respond(h, mut r)
+	r.finish()
+	return res
+}
+
+struct RequestAwareItem {
+	sku      string
+	quantity int
+}
+
+fn (i &RequestAwareItem) request_rules(mut r Request) !validation.Rules {
+	if r.query_value('item-err') != '' {
+		return error('inventory service down')
+	}
+	max_qty := if r.header_value('X-VIP') == '1' { 50 } else { 5 }
+	return validation.rules_for(i, rule.field(&i.sku, rule.required), rule.field(&i.quantity,
+		rule.min(1), rule.max(max_qty)))
+}
+
+struct RequestAwareMeta {
+	source string
+}
+
+fn (m &RequestAwareMeta) request_rules(mut r Request) !validation.Rules {
+	mut allowed := ['web', 'mobile']
+	if r.header_value('X-Internal') == '1' {
+		allowed << 'cli'
+	}
+	return validation.rules_for(m, rule.field(&m.source, rule.required, rule.one_of(...allowed)))
+}
+
+struct RequestAwareOrder {
+	RequestAwareMeta
+	items []RequestAwareItem
+}
+
+fn test_nested_and_embedded_request_rules_run() {
+	h := validate_handler[RequestAwareOrder]()
+	body := '{"source": "cli", "items": [{"sku": "A1", "quantity": 10}]}'
+	res := post_json(h, '/', body)
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"source":["The selected source is invalid."],"items.0.quantity":["The items.0.quantity field must not be greater than 5."]}')
+	ok := send_headers(h, '/', body, {
+		'X-VIP':      '1'
+		'X-Internal': '1'
+	})
+	assert ok.status == 204, ok.body
+	down := post_json(h, '/?item-err=1', '{"source": "web", "items": [{"sku": "A1", "quantity": 1}]}')
+	assert down.status == 500, down.body
+}
+
+struct AuthCalls {
+mut:
+	a int
+	b int
+}
+
+const auth_calls = &AuthCalls{}
+
+struct AuthMixinA {}
+
+fn (_ AuthMixinA) authorize(mut r Request) ! {
+	mut calls := unsafe { auth_calls }
+	calls.a++
+	if r.header_value('X-Auth-A') != 'ok' {
+		return HttpError{
+			status:  403
+			message: 'missing A'
+		}
+	}
+}
+
+struct AuthMixinB {}
+
+fn (_ AuthMixinB) authorize(mut r Request) ! {
+	mut calls := unsafe { auth_calls }
+	calls.b++
+	if r.header_value('X-Auth-B') != 'ok' {
+		return HttpError{
+			status:  403
+			message: 'missing B'
+		}
+	}
+}
+
+struct FormWithEmbeddedAuth {
+	AuthMixinA
+	name string
+}
+
+struct FormWithTwoEmbeddedAuths {
+	AuthMixinA
+	AuthMixinB
+	name string
+}
+
+fn reset_auth_calls() {
+	mut calls := unsafe { auth_calls }
+	calls.a = 0
+	calls.b = 0
+}
+
+fn test_an_embedded_authorize_runs_once() {
+	one := validate_handler[FormWithEmbeddedAuth]()
+	reset_auth_calls()
+	assert post_json(one, '/', '{"name": "ok"}').status == 403
+	assert auth_calls.a == 1
+	reset_auth_calls()
+	assert send_headers(one, '/', '{"name": "ok"}', {
+		'X-Auth-A': 'ok'
+	}).status == 204
+	assert auth_calls.a == 1
+	two := validate_handler[FormWithTwoEmbeddedAuths]()
+	reset_auth_calls()
+	assert send_headers(two, '/', '{}', {
+		'X-Auth-A': 'ok'
+	}).status == 403
+	assert auth_calls.a == 1 && auth_calls.b == 1, '${auth_calls.a} ${auth_calls.b}'
+}
+
+interface Labeler {
+	label() string
+}
+
+struct LabelStub {
+	text string
+}
+
+fn (s LabelStub) label() string {
+	return s.text
+}
+
+struct IgnoredFieldsForm {
+	actor   Labeler @[json: '-']
+	on_save fn () int @[skip]
+	title   string
+}
+
+fn test_ignored_fields_keep_their_values() {
+	h := fn (mut r Request) Response {
+		mut form := IgnoredFieldsForm{
+			actor:   LabelStub{'alice'}
+			on_save: fn () int {
+				return 7
+			}
+		}
+		r.validate_into(mut form) or { return fail(err) }
+		return Response{
+			body: '${form.actor.label()} ${form.on_save()} ${form.title}'
+		}
+	}
+	res := post_json(h, '/', '{"title": "ok", "actor": "bob"}')
+	assert res.status == 200, res.body
+	assert res.body == 'alice 7 ok'
+}
+
+fn test_bind_fills_a_map_of_values() {
+	h := fn (mut r Request) Response {
+		got := r.bind[map[string]validation.Value]() or { return fail(err) }
+		return Response{
+			body: validation.to_json(validation.Value(got))
+		}
+	}
+	res := post_json(h, '/', '{"k": "v"}')
+	assert res.status == 200, res.body
+	assert res.body == '{"k":"v"}'
+}

@@ -152,6 +152,13 @@ mut:
 
 const shape_cache = &ShapeCache{}
 
+// function_shape stands for a function field, which input can't bind.
+const function_shape = &Shape{
+	name: 'fn'
+	kind: .other
+	size: int(sizeof(voidptr))
+}
+
 // shape_of returns the shape of the type T.
 pub fn shape_of[T]() &Shape {
 	key := typeof[T]().name
@@ -292,14 +299,28 @@ fn build_shape[T](mut cache ShapeCache) &Shape {
 			s.plain_struct = true
 			probe := unsafe { &T(nil) }
 			mut position := 0
+			mut end := 0
 			$for field in T.fields {
-				child := shape_at(unsafe { &probe.$(field.name) }, mut cache)
 				name := json_name(field.name, field.attrs)
 				hidden := name == '-' || has_attr(field.attrs, 'skip')
+				mut child := &Shape(unsafe { nil })
+				mut offset := 0
+				$if field.typ is $function {
+					// V reads a function field through the probe rather
+					// than taking its address, so its place is worked out:
+					// a function pointer is aligned to its size.
+					align := int(sizeof(voidptr))
+					offset = (end + align - 1) / align * align
+					child = function_shape
+				} $else {
+					child = shape_at(unsafe { &probe.$(field.name) }, mut cache)
+					offset = offset_of(probe, unsafe { &probe.$(field.name) })
+				}
+				end = offset + child.size
 				item := ShapeField{
 					name:     field.name
 					json:     if field.is_embed { '' } else { name }
-					offset:   offset_of(probe, unsafe { &probe.$(field.name) })
+					offset:   offset
 					shape:    child
 					embed:    field.is_embed
 					attrs:    field.attrs

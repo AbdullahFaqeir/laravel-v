@@ -101,3 +101,12 @@ by providers or by the application, not discovered.
   `field.typ`. Validation keys a field by both.
 - `$if T is $alias` with `$if T.unaliased_typ is string` reaches the type
   an alias names.
+- `&s.$(field.name)` on a function field gives the function pointer, not
+  the field's address (even through a nil probe, so it crashes). Guard
+  with `$if field.typ is $function`; shapes work the offset out from the
+  previous field's end.
+- Two embedded structs that both define a method leave it unpromoted, and
+  `$if T is Iface` then still holds but `dst.method()` fails to compile.
+  Calling through the interface (`Iface(dst).method()`) compiles. A
+  `$for method in T.methods` loop that calls `dst.$method(...)` also
+  works, but made the checker run out of memory on other test programs.
