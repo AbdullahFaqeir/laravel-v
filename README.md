@@ -24,7 +24,7 @@ builds them; see "The service container" below.
 | 0 | Prove V can carry the design | Done |
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Query builder, pagination, schema builder, read replicas, listeners and JSON columns done, and checked with the Go port's own tests on four databases; a few tools are left: see "What Phase 2 doesn't have yet" |
-| 3 | Models and validation | Started: single models (find, create, update, save, delete, timestamps, defaults); relationships, hooks, events and validation are next |
+| 3 | Models and validation | Started: single models, model queries, hooks and generated keys are done (32 of the Go port's 107 model tests pass on four databases); relationships, events and validation are next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -222,6 +222,97 @@ Measured against the Go port's database layer, method by method:
   test database once (`seed_once`).
 - **Not tested**: TLS to a database server, and PostgreSQL through
   PgBouncer.
+
+## Phase 3: models (started)
+
+A model is a plain struct with an `id` field and a field for each column.
+It needs no base struct:
+
+```v
+struct Post {
+pub mut:
+	id         i64
+	title      string
+	slug       string
+	body       ?string
+	votes      i64
+	status     string @[laravel.db.Default]
+	created_at time.Time
+	updated_at ?time.Time
+}
+
+posts := model.query[Post]().where_gt('votes', 100).latest('id').get(r)!
+post := model.find[Post](r, r.path_value('post'))!
+
+mut fresh := Post{title: 'My first post', slug: 'my-first-post'}
+model.create(r, mut fresh)!
+model.update(r, mut fresh, {'title': 'A better title'})!
+```
+
+- **Table**: the struct's name in snake case, made plural (`BlogPost` is
+  `blog_posts`), or what a `table_name() string` method returns.
+- **Reading**: `model.query[T]()` has every clause of the query builder.
+  Each clause checks the column it names against the model's fields and
+  qualifies it with the table, so a misspelt column fails with the list
+  of the model's columns, and a join can't make a name ambiguous. `find`
+  parses a key from text to the type of the `id` field, and a key that
+  can't be one is not found.
+- **Writing**: `create`, `create_many`, `update`, `save`, `increment`,
+  `decrement`, `delete`, `destroy`, `first_or_create`, `update_or_create`,
+  `upsert`, `insert_many`, `replicate`, `refresh`, `fresh`. `update` writes
+  only the columns whose value changes and reads those back; a write
+  reads its row from the writer, not from a read replica.
+- **Timestamps** are the fields named `created_at` and `updated_at`. A
+  field marked `@[laravel.db.Default]` is left out of an insert when it
+  is zero, so the database's default applies, and is then read back.
+- **Keys**: the database assigns an integer `id`. A string `id` marked
+  `@[laravel.db.Uuid]` gets a version 7 UUID on insert, and one marked
+  `@[laravel.db.Ulid]` a ULID.
+- **Hooks**: a model with a `creating`, `updating` or `deleting` method
+  runs it in a transaction with the write:
+
+  ```v
+  fn (mut a Article) creating(ctx context.Context) ! {
+  	a.slug = slug(a.title)
+  }
+
+  fn (a Article) updating(ctx context.Context, mut values db.Values) ! {
+  	if a.locked {
+  		return error('the article is locked')
+  	}
+  }
+
+  fn (a Article) deleting(ctx context.Context) ! {}
+  ```
+
+- **`laravel.str`** also has `random`, `password`, `uuid`, `uuid7` and
+  `ulid`.
+
+Not built yet: relationships and eager loading, model events, route
+binding, factories, encrypted columns, and the validation package.
+
+Where models differ from the Go port's:
+
+- A model query's clauses take a list where the query builder takes any
+  number of arguments: `group_by(['status'])`, `select(['id'])`,
+  `in_order_of('status', ['draft', 'published'])`,
+  `where_raw('votes > ?', [100])`. V 0.5.2 refuses a call chained after a
+  method of a generic struct that takes a variable number of arguments.
+  For the same reason, a call that takes any number of arguments can't
+  be written inside a model query's chain (`db.raw(...)`,
+  `db.table('x').select('id')`): put its result in a variable first.
+- Sums and other aggregates, `pluck` and `value` are read through
+  `to_query()`: `model.query[Post]().to_query().sum[i64](r, 'votes')!`. A
+  method of a generic struct can't take a type of its own.
+- A column that a model's query doesn't have is an error when the query
+  runs, where the Go port stops the program when the clause is written.
+- A method named like a hook with other parameters is an ordinary method
+  and never runs, where the Go port stops the program.
+  `model.hooks_of[Article]()` lists the hooks a model has, for a test.
+- A key made by the program is a string marked `Uuid` or `Ulid`; V has
+  no UUID type for the Go port's unmarked `uuid.UUID` field.
+- A struct that spans several columns is passed to a write as
+  `db.embed('total', money)`.
 
 ## Differences from the Go port
 
