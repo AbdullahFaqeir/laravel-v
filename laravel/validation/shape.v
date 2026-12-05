@@ -44,6 +44,10 @@ pub mut:
 	// fields are a struct's fields, in order, but for those marked
 	// @[skip] or @[json: '-'].
 	fields []ShapeField
+	// hidden are the fields marked @[skip] or @[json: '-'], which input
+	// never reaches: V's unexported fields. Equality and zero checks still
+	// see them, as Go's reflection sees unexported fields.
+	hidden []ShapeField
 	// named are the fields that input names, as Go's encoding/json picks
 	// them through embedded structs.
 	named []NamedField
@@ -106,6 +110,11 @@ pub:
 	attrs  []string
 	// position is the field's place among all of the struct's fields.
 	position int
+	// hidden is a field input never reaches.
+	hidden bool
+	// typ is the field's declared type, an alias's own rather than the
+	// type it names, as a pointer to the field reports it.
+	typ int
 }
 
 // NamedField is a field that input names, reached through embedded
@@ -118,6 +127,8 @@ pub:
 	shape     &Shape = unsafe { nil }
 	transform string
 	attrs     []string
+	// typ is the field's declared type.
+	typ int
 }
 
 // Ruled is a struct that declares its own validation rules.
@@ -175,6 +186,22 @@ fn build_shape[T](mut cache ShapeCache) &Shape {
 	}
 	cache.shapes[key] = s
 	s.alloc = alloc_value[T]
+	$if T is $alias {
+		// An alias of a scalar, such as `type Role = string`, has the
+		// scalar's memory and behaves as it, as Go's defined types do.
+		base := alias_base[T](mut cache)
+		if !isnil(base) {
+			unsafe {
+				*s = *base
+			}
+			s.name = key
+			s.idx = typeof[T]().idx
+			s.alloc = alloc_value[T]
+		} else {
+			s.kind = .other
+		}
+		return s
+	}
 	$if T is $option {
 		s.kind = .option
 		empty := T(none)
@@ -268,16 +295,22 @@ fn build_shape[T](mut cache ShapeCache) &Shape {
 			$for field in T.fields {
 				child := shape_at(unsafe { &probe.$(field.name) }, mut cache)
 				name := json_name(field.name, field.attrs)
-				if name != '-' && !has_attr(field.attrs, 'skip') {
-					s.fields << ShapeField{
-						name:     field.name
-						json:     if field.is_embed { '' } else { name }
-						offset:   offset_of(probe, unsafe { &probe.$(field.name) })
-						shape:    child
-						embed:    field.is_embed
-						attrs:    field.attrs
-						position: position
-					}
+				hidden := name == '-' || has_attr(field.attrs, 'skip')
+				item := ShapeField{
+					name:     field.name
+					json:     if field.is_embed { '' } else { name }
+					offset:   offset_of(probe, unsafe { &probe.$(field.name) })
+					shape:    child
+					embed:    field.is_embed
+					attrs:    field.attrs
+					position: position
+					hidden:   hidden
+					typ:      field.typ
+				}
+				if !hidden {
+					s.fields << item
+				} else {
+					s.hidden << item
 				}
 				position++
 			}
@@ -708,6 +741,7 @@ fn named_fields(s &Shape) []NamedField {
 						shape:     field.shape
 						transform: transform_of(field.attrs)
 						attrs:     field.attrs
+						typ:       field.typ
 					}
 				}
 				named[field.json] += at_level.count
@@ -845,4 +879,56 @@ pub fn (s &Shape) field_named(name string) ?NamedField {
 // values have no fixed type.
 fn (s &Shape) is_interface() bool {
 	return s.kind == .dynamic || s.kind == .iface
+}
+
+// every_field returns all of a struct's fields in order, the hidden ones
+// too.
+pub fn (s &Shape) every_field() []ShapeField {
+	if s.hidden.len == 0 {
+		return s.fields
+	}
+	mut all := []ShapeField{cap: s.fields.len + s.hidden.len}
+	all << s.fields
+	all << s.hidden
+	all.sort(a.position < b.position)
+	return all
+}
+
+// alias_base returns the shape of the scalar an alias names, or nil for
+// an alias of anything else.
+fn alias_base[T](mut cache ShapeCache) &Shape {
+	$if T.unaliased_typ is string {
+		return build_shape[string](mut cache)
+	} $else $if T.unaliased_typ is bool {
+		return build_shape[bool](mut cache)
+	} $else $if T.unaliased_typ is int {
+		return build_shape[int](mut cache)
+	} $else $if T.unaliased_typ is i8 {
+		return build_shape[i8](mut cache)
+	} $else $if T.unaliased_typ is i16 {
+		return build_shape[i16](mut cache)
+	} $else $if T.unaliased_typ is i32 {
+		return build_shape[i32](mut cache)
+	} $else $if T.unaliased_typ is i64 {
+		return build_shape[i64](mut cache)
+	} $else $if T.unaliased_typ is u8 {
+		return build_shape[u8](mut cache)
+	} $else $if T.unaliased_typ is u16 {
+		return build_shape[u16](mut cache)
+	} $else $if T.unaliased_typ is u32 {
+		return build_shape[u32](mut cache)
+	} $else $if T.unaliased_typ is u64 {
+		return build_shape[u64](mut cache)
+	} $else $if T.unaliased_typ is f32 {
+		return build_shape[f32](mut cache)
+	} $else $if T.unaliased_typ is f64 {
+		return build_shape[f64](mut cache)
+	} $else $if T.unaliased_typ is time.Time {
+		return build_shape[time.Time](mut cache)
+	} $else $if T.unaliased_typ is date.Date {
+		return build_shape[date.Date](mut cache)
+	} $else $if T.unaliased_typ is numeric.Decimal {
+		return build_shape[numeric.Decimal](mut cache)
+	}
+	return unsafe { nil }
 }

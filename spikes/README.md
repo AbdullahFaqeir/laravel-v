@@ -94,3 +94,10 @@ by providers or by the application, not discovered.
 
 - Typed columns generated from models (we use string column names, as in Go).
 - Templates, sessions, queues and the rest: Phase 3 and later.
+- A pointer to a field whose type is an alias (`type Role = string`) has
+  the alias's type index when passed straight to a generic function, but
+  the base type's index when reached through a comptime selector
+  (`&s.$(field.name)`). `$for field` gives the alias's index as
+  `field.typ`. Validation keys a field by both.
+- `$if T is $alias` with `$if T.unaliased_typ is string` reaches the type
+  an alias names.

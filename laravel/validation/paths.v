@@ -652,7 +652,7 @@ fn is_zero_ref(r Ref) bool {
 			return true
 		}
 		.structure {
-			for field in s.fields {
+			for field in s.every_field() {
 				if !is_zero_ref(Ref{
 					ptr:   at(r.ptr, field.offset)
 					shape: field.shape

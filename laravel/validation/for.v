@@ -212,14 +212,23 @@ fn (mut idx FieldIndex) walk(ptr voidptr, s &Shape, prefix string, ambiguous_par
 		if f.name.contains('.') || f.name == '*' {
 			ambiguous_name = f.name
 		}
-		key := field_key(fv, f.shape.idx)
-		if key in idx.by_key {
-			idx.ambiguous[key] = true
-		} else {
-			idx.by_key[key] = FieldInfo{
-				path:           path
-				typ:            f.shape
-				ambiguous_name: ambiguous_name
+		// V reports a field's type by one index through a comptime
+		// selector and, for an alias, by another through a plain pointer,
+		// so the field answers to both.
+		mut types := [f.shape.idx]
+		if f.typ != 0 && f.typ != f.shape.idx {
+			types << f.typ
+		}
+		for typ in types {
+			key := field_key(fv, typ)
+			if key in idx.by_key {
+				idx.ambiguous[key] = true
+			} else {
+				idx.by_key[key] = FieldInfo{
+					path:           path
+					typ:            f.shape
+					ambiguous_name: ambiguous_name
+				}
 			}
 		}
 		// A pointer to a struct that isn't nil is noted, so pointing into

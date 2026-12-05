@@ -1242,6 +1242,8 @@ struct ValidateIntoClearForm {
 	codes [2]int
 	at    time.Time
 	opt   validation.Sometimes[?string]
+	// secret is V's unexported field: input never reaches it.
+	secret string @[skip]
 }
 
 fn (f &ValidateIntoClearForm) rules() validation.Rules {
@@ -1260,24 +1262,25 @@ fn test_validate_into_clears_fields_the_input_sends_null_or_leaves_out() {
 			}
 			codes: [1, 2]!
 			at:    time.unix(1767225600)
-			opt:   validation.Sometimes[?string]{
+			opt:    validation.Sometimes[?string]{
 				value:   'stale-opt'
 				present: true
 			}
+			secret: 'keep-me'
 		}
 		r.validate_into(mut form) or { return fail(err) }
 		note_nil := if _ := form.note { false } else { true }
 		opt_nil := if _ := form.opt.value { false } else { true }
 		return Response{
-			body: '{"at_zero":${form.at.unix() == time.Time{}.unix()},"codes":[${form.codes[0]},${form.codes[1]}],"count":${form.count},"meta_len":${form.meta.len},"note_nil":${note_nil},"opt_nil":${opt_nil},"opt_present":${form.opt.present},"tags_len":${form.tags.len},"title":${validation.to_json(form.title)}}'
+			body: '{"at_zero":${form.at.unix() == time.Time{}.unix()},"codes":[${form.codes[0]},${form.codes[1]}],"count":${form.count},"meta_len":${form.meta.len},"note_nil":${note_nil},"opt_nil":${opt_nil},"opt_present":${form.opt.present},"secret":"${form.secret}","tags_len":${form.tags.len},"title":${validation.to_json(form.title)}}'
 		}
 	}
 	mut res := post_json(h, '/', '{"title": null, "count": null, "note": null, "tags": null, "meta": null, "codes": null, "at": null, "opt": null}')
 	assert res.status == 200, res.body
-	assert res.body == '{"at_zero":true,"codes":[0,0],"count":0,"meta_len":0,"note_nil":true,"opt_nil":true,"opt_present":true,"tags_len":0,"title":""}'
+	assert res.body == '{"at_zero":true,"codes":[0,0],"count":0,"meta_len":0,"note_nil":true,"opt_nil":true,"opt_present":true,"secret":"keep-me","tags_len":0,"title":""}'
 	res = post_json(h, '/', '{}')
 	assert res.status == 200, res.body
-	assert res.body == '{"at_zero":true,"codes":[0,0],"count":0,"meta_len":0,"note_nil":true,"opt_nil":true,"opt_present":false,"tags_len":0,"title":""}'
+	assert res.body == '{"at_zero":true,"codes":[0,0],"count":0,"meta_len":0,"note_nil":true,"opt_nil":true,"opt_present":false,"secret":"keep-me","tags_len":0,"title":""}'
 }
 
 struct QueryOptForm {
@@ -1333,4 +1336,169 @@ fn test_null_items_take_the_required_message_not_the_invalid_one() {
 	res = post_json(h, '/', '{"tags": ["a", 123], "ids": ["bad"], "codes": [10, "bad"], "age": "abc"}')
 	assert res.status == 422
 	assert json_path(res, 'errors') == norm('{"tags.1":["Tag #2 must be text."],"ids.0":["ID #1 must be a number."],"codes.1":["Code #2 must be a number."],"age":["Age must be a whole number."]}')
+}
+
+// Ported from the Go port's web/validate_compare_test.go: distinct, same,
+// different and confirmed compare the values input bound. V has no text
+// unmarshalers, so Go's normSlug and opaqueToken cases are left out; a
+// @[skip] field is V's unexported one, and validation.Value is Go's any.
+
+struct CompositePair {
+	id   int
+	flag bool
+}
+
+struct CompositeEvent {
+	at    time.Time
+	price num.Decimal
+}
+
+struct CompositeDistinctAndCompareForm {
+	pairs  []CompositePair
+	groups [][]int
+	maps   []map[string]int
+	events []CompositeEvent
+	first  CompositeEvent
+	second CompositeEvent
+}
+
+fn (f &CompositeDistinctAndCompareForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.pairs, rule.each(rule.distinct)), rule.field(&f.groups,
+		rule.each(rule.distinct)), rule.field(&f.maps, rule.each(rule.distinct)), rule.field(&f.events,
+		rule.each(rule.distinct)), rule.field(&f.second, rule.different(&f.first)))
+}
+
+fn test_distinct_and_different_compare_composite_values_by_their_canonical_form() {
+	h := validate_handler[CompositeDistinctAndCompareForm]()
+	res := post_json(h, '/', '{"pairs": [{"id": 1, "flag": true}, {"id": "01", "flag": "yes", "ignored": 123}], "groups": [[1], ["01"]], "maps": [{"a": 1}, {"a": "01"}], "events": [{"at": "2026-01-01T12:00:00Z", "price": "1.0"}, {"at": "2026-01-01T13:00:00+01:00", "price": "1.00"}], "first": {"at": "2026-01-01T12:00:00Z", "price": "1.0"}, "second": {"at": "2026-01-01T13:00:00+01:00", "price": "1.00"}}')
+	assert_invalid(res, 'pairs.0', 'pairs.1', 'groups.0', 'groups.1', 'maps.0', 'maps.1',
+		'events.0', 'events.1', 'second')
+	ok := post_json(h, '/', '{"pairs": [{"id": 1, "flag": true}, {"id": 2, "flag": true}], "groups": [[1], [2]], "maps": [{"a": 1}, {"a": 2}], "events": [{"at": "2026-01-01T12:00:00Z", "price": "1.0"}, {"at": "2026-01-01T12:00:00Z", "price": "2.0"}], "first": {"at": "2026-01-01T12:00:00Z", "price": "1.0"}, "second": {"at": "2026-01-01T14:00:00Z", "price": "1.00"}}')
+	assert ok.status == 204, ok.body
+}
+
+struct ItemWithSkippedField {
+	meta  string @[skip]
+	price num.Decimal
+	at    time.Time
+	id    ?int
+}
+
+struct SkippedFieldsCompareForm {
+	items []ItemWithSkippedField
+	a     ItemWithSkippedField
+	b     ItemWithSkippedField
+}
+
+fn (f &SkippedFieldsCompareForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.items, rule.each(rule.distinct)), rule.field(&f.a,
+		rule.different(&f.b)))
+}
+
+fn test_skipped_fields_still_count_in_distinct_and_different() {
+	h := validate_handler[SkippedFieldsCompareForm]()
+	res := post_json(h, '/', '{"items": [{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7}, {"price": "10", "at": "2026-01-01T02:00:00+02:00", "id": 7}], "a": {"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3}, "b": {"price": "25", "at": "2026-06-01T14:00:00+02:00", "id": 3}}')
+	assert_invalid(res, 'items.0', 'items.1', 'a')
+	ok := post_json(h, '/', '{"items": [{"price": "10.00", "at": "2026-01-01T00:00:00Z", "id": 7}, {"price": "10.01", "at": "2026-01-01T00:00:00Z", "id": 7}], "a": {"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3}, "b": {"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 4}}')
+	assert ok.status == 204, ok.body
+	into := fn (mut r Request) Response {
+		mut form := SkippedFieldsCompareForm{
+			a: ItemWithSkippedField{
+				meta: 'first'
+			}
+			b: ItemWithSkippedField{
+				meta: 'second'
+			}
+		}
+		r.validate_into(mut form) or { return fail(err) }
+		return Response{
+			body: '{"a":"${form.a.meta}","b":"${form.b.meta}"}'
+		}
+	}
+	got := post_json(into, '/', '{"a": {"price": "25.00", "at": "2026-06-01T12:00:00Z", "id": 3}, "b": {"price": "25", "at": "2026-06-01T14:00:00+02:00", "id": 3}}')
+	assert got.status == 200, got.body
+	assert got.body == '{"a":"first","b":"second"}'
+}
+
+enum CompareRole {
+	user
+	admin
+}
+
+struct CompareRoleForm {
+	role  CompareRole
+	roles []CompareRole
+}
+
+fn (f &CompareRoleForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.role, rule.required, rule.not_one_of(CompareRole.admin)),
+		rule.field(&f.roles, rule.doesnt_contain(CompareRole.admin)))
+}
+
+fn test_enums_cant_slip_past_not_one_of_or_doesnt_contain() {
+	h := validate_handler[CompareRoleForm]()
+	assert_invalid(post_json(h, '/', '{"role": "admin", "roles": ["user", "admin"]}'), 'role',
+		'roles')
+	assert post_json(h, '/', '{"role": "user", "roles": ["user"]}').status == 204
+}
+
+struct MixedEqualityForm {
+	from_id    i64
+	to_any     validation.Value
+	role       string
+	other_role validation.Value
+	any_a      validation.Value
+	any_b      validation.Value
+	code       int
+	day        civil.Date
+	at         time.Time
+}
+
+fn (f &MixedEqualityForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.from_id, rule.different(&f.to_any)), rule.field(&f.role,
+		rule.different(&f.other_role), rule.confirmed), rule.field(&f.any_a, rule.different(&f.any_b)),
+		rule.field(&f.code, rule.confirmed), rule.field(&f.day, rule.confirmed), rule.field(&f.at,
+		rule.confirmed))
+}
+
+fn test_equal_fields_across_concrete_and_dynamic_values_and_undeclared_confirmations() {
+	h := fn (mut r Request) Response {
+		r.validate[MixedEqualityForm]() or { return fail(err) }
+		return Response{
+			body: 'ok'
+		}
+	}
+	mut res := post_json(h, '/', '{"from_id": 42, "to_any": 42, "role": "admin", "role_confirmation": "admin", "other_role": "admin", "any_a": 9007199254740994, "any_b": 9007199254740994.0, "code": 42, "code_confirmation": 42, "day": "2026-01-02", "day_confirmation": "2026-01-02", "at": "2026-01-02T03:04:05Z", "at_confirmation": "2026-01-02T05:04:05+02:00"}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"from_id":["The from id field and to any must be different."],"role":["The role field and other role must be different."],"any_a":["The any a field and any b must be different."]}')
+	res = post_json(h, '/', '{"from_id": 42, "to_any": 43, "role": "admin", "role_confirmation": "admin", "other_role": "user", "any_a": 9007199254740992, "any_b": 9007199254740992.5, "code": 42, "code_confirmation": 42, "day": "2026-01-02", "day_confirmation": "2026-01-02", "at": "2026-01-02T03:04:05Z", "at_confirmation": "2026-01-02T05:04:05+02:00"}')
+	assert res.status == 200, res.body
+	res = post_json(h, '/', '{"role": "admin", "role_confirmation": "guest", "code": 42, "code_confirmation": 99}')
+	assert_invalid(res, 'role', 'code')
+}
+
+type DefinedRole = string
+type DefinedFlag = bool
+
+struct DefinedTypesForm {
+	role_a    DefinedRole
+	role_b    string
+	same_role string
+	flag_a    DefinedFlag
+	flag_b    bool
+	same_flag bool
+}
+
+fn (f &DefinedTypesForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.role_b, rule.different(&f.role_a)), rule.field(&f.same_role,
+		rule.same(&f.role_a)), rule.field(&f.flag_b, rule.different(&f.flag_a)), rule.field(&f.same_flag,
+		rule.same(&f.flag_a)))
+}
+
+fn test_alias_types_compare_as_the_types_they_name() {
+	h := validate_handler[DefinedTypesForm]()
+	assert_invalid(post_json(h, '/', '{"role_a": "admin", "role_b": "admin", "same_role": "guest", "flag_a": true, "flag_b": true, "same_flag": false}'),
+		'role_b', 'same_role', 'flag_b', 'same_flag')
+	ok := post_json(h, '/', '{"role_a": "admin", "role_b": "guest", "same_role": "admin", "flag_a": true, "flag_b": false, "same_flag": true}')
+	assert ok.status == 204, ok.body
 }
