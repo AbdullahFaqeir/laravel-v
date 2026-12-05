@@ -605,12 +605,16 @@ fn map_keys[E](p voidptr) []string {
 	return m.keys()
 }
 
+// map_at returns a copy of a map's item on the heap: V doesn't keep the
+// address of an item, of a map in a map above all, for long.
 fn map_at[E](p voidptr, key string) voidptr {
 	m := unsafe { &map[string]E(p) }
 	if key !in m {
 		return unsafe { nil }
 	}
-	return unsafe { voidptr(&m[key]) }
+	// Without an or block: on a map of options, one would unwrap the item.
+	item := unsafe { m[key] }
+	return unsafe { memdup(&item, int(sizeof(E))) }
 }
 
 fn map_put[E](p voidptr, key string, value voidptr) {

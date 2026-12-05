@@ -1,5 +1,8 @@
 module web
 
+import time
+import laravel.date as civil
+import laravel.numeric as num
 import laravel.validation
 import laravel.validation.rule
 
@@ -591,4 +594,266 @@ fn test_a_field_for_one_upload_takes_only_one() {
 	res := upload(h, '/', [][]string{}, [TestFile{'avatar[]', 'small.png', 'x'}])
 	assert res.status == 200, res.body
 	assert res.body == 'small.png'
+}
+
+struct BagForm {
+	name string
+}
+
+fn test_validate_uses_the_form_field_as_error_bag() {
+	mut bag := &[]string{}
+	h := fn [mut bag] (mut r Request) Response {
+		r.bind[BagForm]() or {
+			if err is InputError {
+				bag << err.bag
+			}
+			return fail(err)
+		}
+		return text('ok')
+	}
+	res := post_json(h, '/', '{"_form": "item-7", "name": 123}')
+	assert res.status == 422
+	assert *bag == ['item-7']
+}
+
+struct TextPayload {
+	starts_at time.Time   @[json: 'starts_at']
+	on        civil.Date
+	amount    num.Decimal
+}
+
+fn test_bind_rejects_non_text_values_for_text_fields() {
+	h := fn (mut r Request) Response {
+		r.bind[TextPayload]() or { return fail(err) }
+		return no_content()
+	}
+	for bad in ['{"a": 1}', 'true', '["x"]'] {
+		res := post_json(h, '/', '{"starts_at": ${bad}, "on": ${bad}, "amount": ${bad}}')
+		assert res.status == 422
+		assert json_path(res, 'errors') == norm('{"starts_at":["The starts at field must be a valid date."],"on":["The on field must be a valid date."],"amount":["The amount field must be a number."]}')
+	}
+}
+
+struct Appointment {
+	starts_at time.Time @[json: 'starts_at']
+	ends_at   string    @[json: 'ends_at']
+	on        civil.Date
+}
+
+fn (f &Appointment) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.ends_at, rule.date_time))
+}
+
+fn test_time_fields_use_the_same_format_as_the_date_time_rule() {
+	h := fn (mut r Request) Response {
+		form := r.validate[Appointment]() or { return fail(err) }
+		return Response{
+			body: '{"on":"${form.on}","starts_at":"${validation.format_rfc3339_nano(form.starts_at)}"}'
+		}
+	}
+	mut res := post_json(h, '/', '{"starts_at": "2024-02-29t09:30:00-05:00", "ends_at": "2024-02-29t10:30:00-05:00", "on": "2024-02-29"}')
+	assert res.status == 200, res.body
+	assert res.body == '{"on":"2024-02-29","starts_at":"2024-02-29T14:30:00Z"}'
+	res = post_json(h, '/', '{"starts_at": "2024-02-29T09:30:00+01:60", "ends_at": "2024-02-29T10:30:00+01:60", "on": "0000-02-29"}')
+	assert_invalid(res, 'starts_at', 'ends_at', 'on')
+}
+
+struct DottedMapForm {
+	prices map[string]num.Decimal
+	data   map[string]map[string]int
+}
+
+fn (f &DottedMapForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.prices, rule.each(rule.decimal(2))), rule.field(&f.data,
+		rule.each(rule.each(rule.min(10)))))
+}
+
+fn test_validate_preserves_exact_map_keys_with_dots() {
+	h := fn (mut r Request) Response {
+		form := r.validate[DottedMapForm]() or { return fail(err) }
+		price := form.prices['item.1'] or { num.Decimal{} }
+		return Response{
+			body: '{"price":"${price.str()}"}'
+		}
+	}
+	// Trailing zeros of a JSON decimal under a dotted key survive.
+	mut res := post_json(h, '/', '{"prices":{"item.1":1.00}}')
+	assert res.status == 200, res.body
+	assert res.body == '{"price":"1.00"}'
+	// A bind mismatch on data["a.b"]["c"] doesn't skip data["a"]["b.c"].
+	res = post_json(h, '/', '{"data":{"a.b":{"c":"nope"},"a":{"b.c":3}}}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"data.a.b.c":["The data.a.b.c field must be at least 10.","The data.a.b.c field must be an integer."]}')
+}
+
+struct BypassMember {
+	role        string
+	invite_code string @[json: 'invite_code']
+}
+
+fn (m &BypassMember) rules() validation.Rules {
+	return validation.rules_for(m, rule.field(&m.role, rule.required, rule.one_of('member', 'admin')),
+		rule.field(&m.invite_code, rule.when(m.role == 'admin', rule.required)))
+}
+
+struct BypassForm {
+	users   map[string]?&BypassMember
+	matrix  map[string][]int
+	slice   []BypassMember
+	choice  string
+	choices []validation.Value
+	tags    []validation.Value
+}
+
+fn (f &BypassForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.matrix, rule.each(rule.each(rule.min(1)))),
+		rule.field(&f.choice, rule.one_of('1', '2', '3')), rule.field(&f.choices, rule.one_of('empty',
+		'full')), rule.field(&f.tags, rule.contains('empty')))
+}
+
+fn test_validation_bypass_payloads() {
+	h := validate_handler[BypassForm]()
+	// Special map keys must all be validated in JSON and form bodies.
+	for key in ['a.b', '*', '', '\\', '1\\', 'a/b', 'a~1b', '__dot__', '__asterisk__'] {
+		res := post_json(h, '/', '{"users": {${validation.to_json(key)}: {"role": "admin", "invite_code": ""}}}')
+		assert_invalid(res, 'users.${key}.invite_code')
+		if key != '' {
+			form := post_form(h, '/', 'users[${query_escape(key)}][role]=admin&users[${query_escape(key)}][invite_code]=')
+			assert_invalid(form, 'users.${key}.invite_code')
+		}
+	}
+	// Empty brackets parse as a list, which a map field refuses.
+	assert_invalid(post_form(h, '/', 'users[][role]=admin'), 'users')
+	// Backslash keys in a nested matrix.
+	assert_invalid(post_json(h, '/', '{"matrix":{"\\\\":["invalid"],"1\\\\":["invalid"]}}'),
+		'matrix.\\.0', 'matrix.1\\.0')
+	assert post_json(h, '/', '{"matrix":{"\\\\":[1],"1\\\\":[1]}}').status == 204
+	// Duplicate JSON keys are refused before validation.
+	assert post_json(h, '/', '{"choice":"1","choice":"evil"}').status == 400
+	// Negative or non-canonical numeric keys can't bind into lists.
+	for raw in ['{"slice":{"-1":{"role":"admin","invite_code":"ok"}}}',
+		'{"slice":{"00":{"role":"admin","invite_code":"ok"}}}',
+		'{"slice":{"+0":{"role":"admin","invite_code":"ok"}}}'] {
+		assert_invalid(post_json(h, '/', raw), 'slice')
+	}
+	// Loose comparisons don't pass one_of.
+	for bad in [' 1', '1 ', '\t1', '1\n', '01', '+1', '1.0', '1e0'] {
+		assert_invalid(post_json(h, '/', '{"choice": ${validation.to_json(bad)}}'), 'choice')
+	}
+	assert post_json(h, '/', '{"choice": "1"}').status == 204
+	// Null and object items don't match "empty" or "".
+	assert_invalid(post_json(h, '/', '{"choices":["full",null]}'), 'choices')
+	assert_invalid(post_json(h, '/', '{"tags":[null]}'), 'tags')
+	assert_invalid(post_json(h, '/', '{"tags":[{}]}'), 'tags')
+}
+
+// query_escape is Go's url.QueryEscape, for building test forms.
+fn query_escape(s string) string {
+	mut out := ''
+	for c in s {
+		if (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || (c >= `0` && c <= `9`) || c in [`-`, `_`, `.`, `~`] {
+			out += c.ascii_str()
+		} else if c == ` ` {
+			out += '+'
+		} else {
+			out += '%' + '${c:02X}'
+		}
+	}
+	return out
+}
+
+fn error_keys(res Response) []string {
+	data := validation.decode_json(res.body) or { panic(err) }
+	errs, _ := validation.child_of(data, 'errors')
+	return validation.keys_of(errs)
+}
+
+struct BatchGroup {
+	items []int
+}
+
+fn (g &BatchGroup) rules() validation.Rules {
+	return validation.rules_for(g, rule.field(&g.items, rule.each(rule.min(10))))
+}
+
+struct BatchForm {
+	groups map[string]BatchGroup
+}
+
+fn (f &BatchForm) rules() validation.Rules {
+	return validation.rules_for(f)
+}
+
+fn test_validation_and_binding_cap_accumulated_error_bytes() {
+	h := validate_handler[BatchForm]()
+	long_key := 'k'.repeat(64 << 10)
+	bad_items := []string{len: 300, init: '"not-a-number"'}
+	mut res := post_json(h, '/', '{"groups": {"${long_key}": {"items": [${bad_items.join(',')}]}}}')
+	assert res.status == 422
+	assert res.body.len < 512 << 10
+	mut errors := error_keys(res)
+	assert errors.len > 0 && errors.len < 10, '${errors.len}'
+	rule_items := []string{len: 300, init: '1'}
+	res = post_json(h, '/', '{"groups": {"${long_key}": {"items": [${rule_items.join(',')}]}}}')
+	assert res.status == 422
+	assert res.body.len < 512 << 10
+	errors = error_keys(res)
+	assert errors.len > 0 && errors.len < 10, '${errors.len}'
+	valid_items := []string{len: 300, init: '10'}
+	assert post_json(h, '/', '{"groups": {"${long_key}": {"items": [${valid_items.join(',')}]}}}').status == 204
+}
+
+struct InlineName {
+	name string
+}
+
+struct InlineQuery {
+	page   int
+	status string
+}
+
+fn test_validate_into_and_query_into_accept_inline_rules() {
+	h := fn (mut r Request) Response {
+		mut form := InlineName{}
+		r.validate_into(mut form, rule.field(&form.name, rule.required, rule.max(10))) or {
+			return fail(err)
+		}
+		return text(form.name)
+	}
+	mut res := post_json(h, '/', '{"name": "Acme"}')
+	assert res.status == 200 && res.body == 'Acme'
+	res = post_json(h, '/', '{"name": ""}')
+	assert res.status == 422
+	assert json_path(res, 'errors.name.0') == '"The name field is required."'
+	res = post_json(h, '/', '{"name": "WayTooLongTeamName"}')
+	assert json_path(res, 'errors.name.0') == '"The name field must not be greater than 10 characters."'
+	bag := fn (mut r Request) Response {
+		mut form := InlineName{}
+		r.validate_in_into('rename', mut form, rule.field(&form.name, rule.required)) or {
+			if err is InputError {
+				return text(err.bag)
+			}
+			return fail(err)
+		}
+		return no_content()
+	}
+	res = post_json(bag, '/', '{}')
+	assert res.status == 200 && res.body == 'rename'
+	q := fn (mut r Request) Response {
+		mut params := InlineQuery{
+			page: 1
+		}
+		r.query_into(mut params, rule.field(&params.page, rule.min(1)), rule.field(&params.status,
+			rule.required, rule.one_of('open', 'closed'))) or { return fail(err) }
+		return Response{
+			body: '{"page":${params.page},"status":${validation.to_json(params.status)}}'
+		}
+	}
+	res = get_query(q, '/?status=open&page=3')
+	assert res.status == 200 && res.body == '{"page":3,"status":"open"}'
+	res = get_query(q, '/?status=open&page=0')
+	assert res.status == 200 && res.body == '{"page":1,"status":"open"}'
+	res = get_query(q, '/')
+	assert res.status == 400
+	assert json_path(res, 'errors.status.0') == '"The status field is required."'
 }

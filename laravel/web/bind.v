@@ -88,8 +88,8 @@ fn (mut b Binder) decode(ptr voidptr, s &validation.Shape, value_in validation.V
 		panic('validation: ${s.name} can only be used as a direct struct field')
 	}
 	mut value := value_in
-	is_mixed := mixed || b.mixed[path]
-	files := b.files[path] or { []&Upload{} }
+	is_mixed := mixed || (b.mixed.len > 0 && b.mixed[path])
+	files := b.files_at(path)
 	if s.name == upload_type || s.name == uploads_type {
 		b.decode_uploads(ptr, s, value, files, path, is_mixed)
 		return
@@ -346,6 +346,15 @@ fn (mut b Binder) decode(ptr voidptr, s &validation.Shape, value_in validation.V
 	}
 }
 
+// files_at returns the uploads at path; most requests have none, and a
+// long path costs a lookup.
+fn (b &Binder) files_at(path string) []&Upload {
+	if b.files.len == 0 {
+		return []&Upload{}
+	}
+	return b.files[path] or { []&Upload{} }
+}
+
 fn fits_signed(n i64, bits int) bool {
 	if bits >= 64 {
 		return true
@@ -398,6 +407,9 @@ fn (mut b Binder) decode_uploads(ptr voidptr, s &validation.Shape, value validat
 // uploaded returns value with the uploads at and beneath path in place of
 // the nulls that shaped holds their places with, as validation sees them.
 fn (b &Binder) uploaded(value validation.Value, path string) validation.Value {
+	if b.files.len == 0 {
+		return value
+	}
 	files := b.files[path] or { []&Upload{} }
 	if files.len == 1 {
 		return validation.File(files[0])
@@ -434,8 +446,8 @@ fn (b &Binder) uploaded(value validation.Value, path string) validation.Value {
 // Sometimes the input sends. Rules skip a null, so one that a type with a
 // zero value would hold fails as required instead.
 fn (mut b Binder) decode_item(ptr voidptr, s &validation.Shape, item validation.Value, path string) {
-	files := b.files[path] or { []&Upload{} }
-	if item is validation.Null && files.len == 0 && !b.mixed[path] {
+	files := b.files_at(path)
+	if item is validation.Null && files.len == 0 && !(b.mixed.len > 0 && b.mixed[path]) {
 		if holds_value(s) {
 			if !b.preserve_defaults {
 				set_zero(ptr, s)
@@ -466,7 +478,7 @@ fn (mut b Binder) decode_struct(ptr voidptr, s &validation.Shape, fields map[str
 			transform:         named.transform
 		}
 		if named.shape.kind == .sometimes {
-			child_files := b.files[child] or { []&Upload{} }
+			child_files := b.files_at(child)
 			sent = sent || child_files.len > 0
 			if sent {
 				if b.preserve_defaults && child_files.len == 0 && is_blank_string(value) {
