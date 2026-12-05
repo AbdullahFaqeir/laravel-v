@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests waits for sessions: see "What Phase 2 doesn't have yet" |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions and CSRF protection are done |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth and authorization are done |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -699,10 +699,54 @@ The Go port's cookie, session, session store, cookie middleware, session
 middleware and CSRF tests are ported, the database store's on four
 databases.
 
+## Phase 4: auth and authorization
+
+`auth.Session[User]{}` in the web middleware group (after StartSession)
+keeps the logged-in user's ID in the session, with a remember-me cookie;
+`auth.via[User](find)` is a request guard that finds the user itself,
+such as by an API token:
+
+```v
+route.post('/login', fn (mut r web.Request) web.Response {
+	form := r.validate[LoginForm]() or { return web.fail(err) }
+	auth.attempt(mut r, form.email, form.password, form.remember) or { return web.fail(err) }
+	return auth.redirect_intended('/dashboard')
+})
+u := auth.user[User](r) or { return web.text('guest') }
+```
+
+- `attempt`, `login`, `logout`, `validate` (no session needed),
+  `check_password`, `update_password` (which ends the user's other
+  sessions) and the `current_password` rule. Logging in gives the session
+  a new ID, and an outdated password hash is rehashed.
+- `Authenticate`, `RedirectIfAuthenticated` and `RequireVerifiedEmail`
+  middleware; a guest is a 401 that sends a browser to the `login` route
+  and remembers the page it wanted.
+- Abilities decide what a user may do: `auth.ability[User](check)` denies
+  guests, `auth.guest_ability[User](check)` also asks for them; `authorize`,
+  `can`, `allows` and `authorize_for` check one, and `deny`,
+  `deny_as_not_found` and `deny_with_status` refuse with a 403, 404 or
+  another status. A form's `authorize` runs before its rules.
+- `auth.with_user(ctx, user)` for a job or command; the test client's
+  `acting_as(user)` and `with_token(token)`.
+- `Options.users: [laravel.users[User](ActiveUsers{})]` replaces
+  `auth.ModelUsers` for a user type on every route.
+
+The Go port's auth tests are ported, except those of password resets,
+email verification links and rate limits, which wait for mail, the cache
+and the rate package.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
 
+- An ability is a struct made by `auth.ability` or `auth.guest_ability`,
+  where Go has two function types; a guest is `none`.
+- A `Users[U]` provider implements all four methods (it can keep a
+  `ModelUsers` field for the ones it doesn't change): V doesn't find a
+  generic interface's methods through an embedded struct. Two providers
+  for one user type are named by their places in `Options.users`, since
+  V can't name the type inside a generic interface.
 - Route files export `web_routes` and `api_routes`: a function named `web`
   would clash with the `laravel.web` import in the same file.
 - `insert(ctx, values)` takes one row, and `insert_many(ctx, rows)` several;
