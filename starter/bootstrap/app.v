@@ -1,14 +1,20 @@
 module bootstrap
 
 import laravel
+import laravel.auth
 import laravel.config
 import laravel.console
 import laravel.db.sqlite
+import laravel.inertia
+import laravel.session
+import laravel.web
 import commands
 import database.migrations
 import database.schema
 import database.seeders
 import listeners
+import models
+import resources
 import routes
 import services
 
@@ -22,8 +28,14 @@ pub fn options() laravel.Options {
 			health: '/up'
 		}
 		middleware: fn (mut m laravel.Middleware, _ &config.Config) {
-			// m.web << my_middleware
+			m.web << auth.Session[models.User]{}
+
+			m.web << inertia.Middleware{
+				share:      shared_props
+				error_page: 'Error'
+			}
 		}
+		views:      resources.views
 		drivers:    [sqlite.driver]
 		migrations: migrations.all
 		schema:     schema.dumps
@@ -32,4 +44,20 @@ pub fn options() laravel.Options {
 		commands:   [console.Command(commands.Inspire{})]
 		services:   laravel.build_services(services.new)
 	}
+}
+
+// shared_props returns the props every Inertia page receives: the application's
+// name, and a status the previous request flashed.
+fn shared_props(mut r web.Request) !inertia.Props {
+	mut status := inertia.nothing
+	if r.has_session() {
+		mut s := r.session()
+		if flashed := session.value[string](mut s, 'status') {
+			status = inertia.Value(flashed)
+		}
+	}
+	return inertia.props({
+		'name':   inertia.Value(config.from(r).app.name)
+		'status': status
+	})
 }
