@@ -2273,3 +2273,457 @@ fn test_fixed_array_structs_clear_stale_defaults_and_validate_slots_left_out() {
 	query_ok(ptr, '/?cap=10', kept)
 	assert shared0.min == 50 && shared0.max == 100 && shared1.min == 60 && shared1.max == 120
 }
+
+// The second half of Go's validate_query_test.go: rules are checked
+// against the defaults query_into keeps.
+
+struct PaginatedStrictQuery {
+	limit  int
+	offset int
+}
+
+fn (q &PaginatedStrictQuery) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.max(100)), rule.field(&q.offset,
+		rule.required, rule.lte(&q.limit)))
+}
+
+struct PaginatedOptionalQuery {
+	limit  int
+	offset int
+}
+
+fn (q &PaginatedOptionalQuery) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.max(100)), rule.field(&q.offset,
+		rule.lte(&q.limit)))
+}
+
+struct StrictModeQuery {
+	mode string
+	q    string
+}
+
+fn (q &StrictModeQuery) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.mode, rule.one_of('strict', 'relaxed')), rule.field(&q.q,
+		rule.when(q.mode == 'strict', rule.required)))
+}
+
+struct NestedQueryFilter {
+	kind  string
+	token string
+}
+
+fn (f &NestedQueryFilter) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.kind, rule.one_of('public', 'private')),
+		rule.field(&f.token, rule.when(f.kind == 'private', rule.required)))
+}
+
+struct NestedFilterQuery {
+	filter NestedQueryFilter
+}
+
+fn test_query_into_stops_cross_field_and_conditional_fallback_bypasses() {
+	strict := query_into_handler(fn () PaginatedStrictQuery {
+		return PaginatedStrictQuery{
+			limit: 10
+		}
+	})
+	query_bad(strict, '/?limit=999999&offset=500', 'errors', '{"offset":["The offset field must be less than or equal to 10."]}')
+	query_ok(strict, '/?limit=999999&offset=5', '{"limit":10,"offset":5}')
+	query_ok(strict, '/?limit=50&offset=25', '{"limit":50,"offset":25}')
+	optional := query_into_handler(fn () PaginatedOptionalQuery {
+		return PaginatedOptionalQuery{
+			limit: 10
+		}
+	})
+	query_ok(optional, '/?limit=999999&offset=500', '{"limit":10,"offset":0}')
+	mode := query_into_handler(fn () StrictModeQuery {
+		return StrictModeQuery{
+			mode: 'strict'
+		}
+	})
+	query_bad(mode, '/?mode=bogus', 'errors.q', '["The q field is required."]')
+	query_ok(mode, '/?mode=bogus&q=hello', '{"mode":"strict","q":"hello"}')
+	nested := query_into_handler(fn () NestedFilterQuery {
+		return NestedFilterQuery{
+			filter: NestedQueryFilter{
+				kind: 'private'
+			}
+		}
+	})
+	query_bad(nested, '/?filter[kind]=bogus', 'errors', '{"filter.kind":["The selected filter.kind is invalid."]}')
+}
+
+struct DiffQueryStrict {
+	limit  int
+	offset int
+}
+
+fn (q &DiffQueryStrict) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.max(100)), rule.field(&q.offset,
+		rule.required, rule.different(&q.limit)))
+}
+
+struct DiffQueryOptional {
+	limit  int
+	offset int
+}
+
+fn (q &DiffQueryOptional) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.max(100)), rule.field(&q.offset,
+		rule.different(&q.limit)))
+}
+
+fn test_query_into_checks_different_against_restored_and_left_out_defaults() {
+	strict := through(query_into_handler(fn () DiffQueryStrict {
+		return DiffQueryStrict{
+			limit: 10
+		}
+	}), [Middleware(ConvertEmptyStringsForTest{})])
+	for target in ['/?limit=999999&offset=10', '/?offset=10', '/?limit=&offset=10'] {
+		query_bad(strict, target, 'errors.offset', '["The offset field and limit must be different."]')
+	}
+	query_ok(strict, '/?limit=999999&offset=20', '{"limit":10,"offset":20}')
+	optional := query_into_handler(fn () DiffQueryOptional {
+		return DiffQueryOptional{
+			limit: 10
+		}
+	})
+	query_ok(optional, '/?limit=999999&offset=10', '{"limit":10,"offset":0}')
+}
+
+struct QueryDateRange {
+	start civil.Date
+	end   civil.Date
+	page  int
+}
+
+fn (q &QueryDateRange) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.end, rule.after_or_equal(&q.start)), rule.field(&q.page,
+		rule.min(1)))
+}
+
+struct QueryDiffOnDefault {
+	limit  int
+	offset int
+}
+
+fn (q &QueryDiffOnDefault) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.max(100), rule.different(&q.offset)))
+}
+
+struct QueryDiffOnDefaultStrict {
+	limit  int
+	offset int
+}
+
+fn (q &QueryDiffOnDefaultStrict) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.max(100), rule.different(&q.offset)),
+		rule.field(&q.offset, rule.required))
+}
+
+struct QueryModeLimit {
+	mode  string
+	limit int
+}
+
+fn (q &QueryModeLimit) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.mode, rule.one_of('relaxed', 'strict')), rule.field(&q.limit,
+		rule.when(q.mode == 'strict', rule.max(10))))
+}
+
+struct QuerySometimesDateRange {
+	start civil.Date
+	end   validation.Sometimes[civil.Date]
+}
+
+fn (q &QuerySometimesDateRange) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.end, rule.after_or_equal(&q.start)))
+}
+
+fn test_query_into_checks_cross_field_rules_on_left_out_fields_with_defaults() {
+	dates := through(query_into_handler(fn () QueryDateRange {
+		return QueryDateRange{
+			start: jan(1)
+			end:   jan(31)
+			page:  1
+		}
+	}), [Middleware(ConvertEmptyStringsForTest{})])
+	query_ok(dates, '/', '{"start":"2026-01-01","end":"2026-01-31","page":1}')
+	query_ok(dates, '/?start=2026-01-10', '{"start":"2026-01-10","end":"2026-01-31","page":1}')
+	query_ok(dates, '/?start=2099-01-01&page=3', '{"start":"2026-01-01","end":"2026-01-31","page":3}')
+	for target in ['/?start=2099-01-01&end=2026-01-15', '/?start=2099-01-01&end=bad',
+		'/?start=2099-01-01&end='] {
+		query_ok(dates, target, '{"start":"2026-01-01","end":"2026-01-31","page":1}')
+	}
+	query_ok(dates, '/?start=2026-01-10&end=2026-01-05', '{"start":"2026-01-10","end":"2026-01-31","page":1}')
+	strict := query_into_handler(fn () QueryDateRangeRequiredStart {
+		return QueryDateRangeRequiredStart{
+			start: jan(1)
+			end:   jan(31)
+		}
+	})
+	query_bad(strict, '/?start=2099-01-01', 'errors.end', '["The end field must be a date after or equal to start."]')
+	query_bad(strict, '/?start=2099-01-01&end=2026-01-15', 'errors.end', '["The end field must be a date after or equal to start."]')
+	query_bad(strict, '/', 'errors.start', '["The start field is required."]')
+	query_ok(strict, '/?start=2026-01-10', '{"start":"2026-01-10","end":"2026-01-31"}')
+	numbers := query_into_handler(fn () NestedQueryRangeGte {
+		return NestedQueryRangeGte{
+			min: 10
+			max: 20
+		}
+	})
+	query_ok(numbers, '/?min=15', '{"min":15,"max":20}')
+	query_ok(numbers, '/?min=30', '{"min":10,"max":20}')
+	query_ok(numbers, '/?min=30&max=15', '{"min":10,"max":20}')
+	zero_min := query_into_handler(fn () NestedQueryRangeGte {
+		return NestedQueryRangeGte{
+			max: 20
+		}
+	})
+	query_ok(zero_min, '/', '{"min":0,"max":20}')
+	query_ok(zero_min, '/?min=30', '{"min":0,"max":20}')
+	diff := query_into_handler(fn () QueryDiffOnDefault {
+		return QueryDiffOnDefault{
+			limit: 10
+		}
+	})
+	query_ok(diff, '/', '{"limit":10,"offset":0}')
+	query_ok(diff, '/?offset=5', '{"limit":10,"offset":5}')
+	query_ok(diff, '/?offset=10', '{"limit":10,"offset":0}')
+	query_ok(diff, '/?limit=999&offset=10', '{"limit":10,"offset":0}')
+	diff_strict := query_into_handler(fn () QueryDiffOnDefaultStrict {
+		return QueryDiffOnDefaultStrict{
+			limit: 10
+		}
+	})
+	query_bad(diff_strict, '/?offset=10', 'errors.limit', '["The limit field and offset must be different."]')
+	query_bad(diff_strict, '/?limit=999&offset=10', 'errors.limit', '["The limit field and offset must be different."]')
+	nested := query_into_handler(fn () NestedQuerySearchGte {
+		return NestedQuerySearchGte{
+			range: NestedQueryRangeGte{
+				min: 10
+				max: 20
+			}
+		}
+	})
+	query_ok(nested, '/?range[min]=30', '{"range":{"min":10,"max":20}}')
+	query_ok(nested, '/?range[min]=15', '{"range":{"min":15,"max":20}}')
+	when := query_into_handler(fn () QueryModeLimit {
+		return QueryModeLimit{
+			mode:  'relaxed'
+			limit: 50
+		}
+	})
+	query_ok(when, '/?mode=strict', '{"mode":"relaxed","limit":50}')
+	query_ok(when, '/?mode=strict&limit=5', '{"mode":"strict","limit":5}')
+	sometimes := fn (mut r Request) Response {
+		mut q := QuerySometimesDateRange{
+			start: jan(1)
+			end:   validation.Sometimes[civil.Date]{
+				value:   jan(31)
+				present: true
+			}
+		}
+		r.query_into(mut q) or { return fail(err) }
+		return Response{
+			body: '{"end":"${q.end.value}","present":${q.end.present},"start":"${q.start}"}'
+		}
+	}
+	query_ok(sometimes, '/?start=2099-01-01', '{"start":"2026-01-01","end":"2026-01-31","present":true}')
+	query_ok(sometimes, '/?start=2026-01-10', '{"start":"2026-01-10","end":"2026-01-31","present":true}')
+}
+
+struct QueryDefaultSliceMapForm {
+	tags    []string
+	ptr_tag ?[]string                               @[json: 'ptr_tags']
+	opt_tag validation.Sometimes[[]string]          @[json: 'opt_tags']
+	meta    map[string]string
+	ptr_map ?map[string]string                      @[json: 'ptr_meta']
+	opt_map validation.Sometimes[map[string]string] @[json: 'opt_meta']
+	scores  []int
+	limits  map[string]int
+	matrix  [][]int
+	groups  map[string][]string
+	ban     string
+	cap     int
+	mode    string
+	page    int
+}
+
+fn (f &QueryDefaultSliceMapForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.tags, rule.each(rule.required, rule.different(&f.ban)),
+		rule.when(f.mode == 'strict', rule.each(rule.one_of('only')))), rule.field_named('ptr_tags',
+		rule.each(rule.different(&f.ban))), rule.field(&f.opt_tag, rule.each(rule.different(&f.ban))),
+		rule.field(&f.meta, rule.each(rule.required, rule.different(&f.ban)), rule.when(f.mode == 'strict_map',
+		rule.each(rule.one_of('only')))), rule.field_named('ptr_meta', rule.each(rule.different(&f.ban))),
+		rule.field(&f.opt_map, rule.each(rule.different(&f.ban))), rule.field(&f.scores,
+		rule.each(rule.lte(&f.cap))), rule.field(&f.limits, rule.each(rule.lte(&f.cap))),
+		rule.field(&f.matrix, rule.each(rule.each(rule.lte(&f.cap)))), rule.field(&f.groups,
+		rule.each(rule.each(rule.different(&f.ban)))), rule.field(&f.page, rule.min(1)))
+}
+
+struct QueryStrictSliceMapForm {
+	tags []string
+	meta map[string]string
+	ban  string
+}
+
+fn (f &QueryStrictSliceMapForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.tags, rule.required, rule.each(rule.different(&f.ban))),
+		rule.field(&f.meta, rule.required, rule.each(rule.different(&f.ban))))
+}
+
+fn slice_map_json(ban string, cap int, mode string, page int) string {
+	return '{"tags":["alpha","beta"],"meta":{"k1":"m_alpha"},"ban":"${ban}","cap":${cap},"mode":"${mode}","page":${page}}'
+}
+
+fn test_query_into_checks_each_rules_on_left_out_default_lists_and_maps() {
+	h := fn (mut r Request) Response {
+		mut f := QueryDefaultSliceMapForm{
+			tags:    ['alpha', 'beta']
+			ptr_tag: ['ptr_a']
+			opt_tag: validation.Sometimes[[]string]{
+				value:   ['opt_a']
+				present: true
+			}
+			meta:    {
+				'k1': 'm_alpha'
+			}
+			ptr_map: {
+				'pk': 'pm_a'
+			}
+			opt_map: validation.Sometimes[map[string]string]{
+				value:   {
+					'ok': 'om_a'
+				}
+				present: true
+			}
+			scores:  [10, 30]
+			limits:  {
+				'max': 40
+			}
+			matrix:  [[5, 25], [50]]
+			groups:  {
+				'eng': ['go', 'rust']
+			}
+			ban:     'none'
+			cap:     100
+			mode:    'open'
+			page:    1
+		}
+		r.query_into(mut f) or { return fail(err) }
+		return Response{
+			body: '{"ban":"${f.ban}","cap":${f.cap},"meta":{"k1":"${f.meta['k1'] or { '' }}"},"mode":"${f.mode}","page":${f.page},"tags":${validation.to_json(f.tags.map(validation.Value(it)))}}'
+		}
+	}
+	query_ok(h, '/', slice_map_json('none', 100, 'open', 1))
+	for banned in ['alpha', 'ptr_a', 'opt_a', 'm_alpha', 'pm_a', 'om_a', 'rust'] {
+		query_ok(h, '/?ban=${banned}&page=3', slice_map_json('none', 100, 'open', 3))
+	}
+	query_ok(h, '/?ban=gamma&page=2', slice_map_json('gamma', 100, 'open', 2))
+	for low_cap in ['20', '35', '45'] {
+		query_ok(h, '/?cap=${low_cap}&page=4', slice_map_json('none', 100, 'open', 4))
+	}
+	query_ok(h, '/?cap=60&page=4', slice_map_json('none', 60, 'open', 4))
+	for target in ['/?mode=strict', '/?mode=strict_map', '/?tags[]='] {
+		query_ok(h, target, slice_map_json('none', 100, 'open', 1))
+	}
+	strict := query_into_handler(fn () QueryStrictSliceMapForm {
+		return QueryStrictSliceMapForm{
+			tags: ['alpha']
+			meta: {
+				'k': 'v'
+			}
+		}
+	})
+	res := get_query(strict, '/')
+	assert res.status == 400, res.body
+	assert json_path(res, 'errors.tags') == norm('["The tags field is required."]')
+	assert json_path(res, 'errors.meta') == norm('["The meta field is required."]')
+}
+
+struct QueryBlankSiblingSame {
+	primary   string
+	secondary string
+	page      int
+}
+
+fn (f &QueryBlankSiblingSame) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.primary, rule.same(&f.secondary)))
+}
+
+struct QueryBlankSiblingDates {
+	start string
+	end   string
+	page  int
+}
+
+fn (f &QueryBlankSiblingDates) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.start, rule.before_or_equal(&f.end)))
+}
+
+fn test_query_into_catches_a_blank_sibling_without_convert_empty_strings() {
+	same := query_into_handler(fn () QueryBlankSiblingSame {
+		return QueryBlankSiblingSame{
+			primary:   'alpha'
+			secondary: 'alpha'
+			page:      1
+		}
+	})
+	query_ok(same, '/?secondary=&page=3', '{"primary":"alpha","secondary":"alpha","page":3}')
+	same_zero := query_into_handler(fn () QueryBlankSiblingSame {
+		return QueryBlankSiblingSame{
+			primary: 'alpha'
+			page:    1
+		}
+	})
+	query_ok(same_zero, '/', '{"primary":"alpha","secondary":"","page":1}')
+	dates := query_into_handler(fn () QueryBlankSiblingDates {
+		return QueryBlankSiblingDates{
+			start: '2026-01-01'
+			end:   '2026-01-31'
+			page:  1
+		}
+	})
+	query_ok(dates, '/?end=&page=2', '{"start":"2026-01-01","end":"2026-01-31","page":2}')
+}
+
+struct ModeConditionalRequiredQuery {
+	mode  string
+	token string
+}
+
+fn (q &ModeConditionalRequiredQuery) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.mode, rule.one_of('strict', 'relaxed')), rule.field(&q.token,
+		rule.required, rule.when(q.mode != 'relaxed', rule.min(10))))
+}
+
+struct BoundedPaginatedStrictQuery {
+	limit  int
+	offset int
+}
+
+fn (q &BoundedPaginatedStrictQuery) rules() validation.Rules {
+	return validation.rules_for(q, rule.field(&q.limit, rule.min(1), rule.max(100)), rule.field(&q.offset,
+		rule.required, rule.min(0), rule.lte(&q.limit)))
+}
+
+fn test_query_into_keeps_a_valid_required_sibling_when_an_optional_one_fails() {
+	strict := query_into_handler(fn () BoundedPaginatedStrictQuery {
+		return BoundedPaginatedStrictQuery{
+			limit: 10
+		}
+	})
+	for target in ['/?limit=abc&offset=5', '/?limit=0&offset=5', '/?limit=999999&offset=5'] {
+		query_ok(strict, target, '{"limit":10,"offset":5}')
+	}
+	for target in ['/?limit=abc&offset=50', '/?limit=0&offset=50'] {
+		query_bad(strict, target, 'errors', '{"offset":["The offset field must be less than or equal to 10."]}')
+	}
+	mode := query_into_handler(fn () ModeConditionalRequiredQuery {
+		return ModeConditionalRequiredQuery{
+			mode: 'relaxed'
+		}
+	})
+	query_ok(mode, '/?mode=bogus&token=abc', '{"mode":"relaxed","token":"abc"}')
+}
