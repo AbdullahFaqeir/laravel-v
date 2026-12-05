@@ -3,6 +3,7 @@ module model
 import context
 import time
 import laravel.db
+import laravel.meta
 
 // Loading is what a read loads into the models it returns: relationships
 // now, and counts and other aggregates of related models.
@@ -126,6 +127,15 @@ pub fn load_many[T](ctx context.Context, mut models []T, relations []string) ! {
 fn load_models[T](ctx context.Context, mut models []T, l Loading) ! {
 	if models.len == 0 {
 		return
+	}
+	// A join-row model's relationships are the model's it embeds.
+	$for field in T.fields {
+		$if field.is_embed {
+			if holds_join_row[T]() {
+				load_embedded(ctx, mut models, l, false, field.name, models[0].$(field.name))!
+				return
+			}
+		}
 	}
 	for g in groups(l.loads) {
 		load_relation(ctx, mut models, g)!
@@ -258,7 +268,7 @@ fn read_related[R](ctx context.Context, rows []db.Row, table string, nested Load
 		every_column: true
 	}
 	for row in rows {
-		found << db.fill[R](row, source)!
+		found << fill_model[R](row, source)!
 		parent, _ := key_string(row.get('laravel_parent') or { db.null })
 		parents << parent
 	}
@@ -306,7 +316,7 @@ pub fn (mut p Pages[T]) next() ![]T {
 	rows := p.rows.next()!
 	mut models := []T{cap: rows.len}
 	for row in rows {
-		models << db.fill[T](row, p.source)!
+		models << fill_model[T](row, p.source)!
 	}
 	load_models(p.ctx, mut models, p.loading)!
 	return models
@@ -371,6 +381,16 @@ pub fn load_many_missing[T](ctx context.Context, mut models []T, relations []str
 fn load_missing_models[T](ctx context.Context, mut models []T, loads []Load) ! {
 	if models.len == 0 {
 		return
+	}
+	$for field in T.fields {
+		$if field.is_embed {
+			if holds_join_row[T]() {
+				load_embedded(ctx, mut models, Loading{
+					loads: loads
+				}, true, field.name, models[0].$(field.name))!
+				return
+			}
+		}
 	}
 	for g in groups(loads) {
 		mut found := false
@@ -495,6 +515,108 @@ fn nested_missing_one[T, R](ctx context.Context, mut models []T, g Group, _ &R) 
 				mut dest := field_of(&models[i], g.name, sample)
 				unsafe {
 					*dest = &flat[k]
+				}
+			}
+		}
+	}
+}
+
+// read_set builds models from a query's rows. A result without rows is
+// still checked against T's fields, as db's reads check it.
+fn read_set[T](set db.RowSet, source db.Source) ![]T {
+	if set.rows.len == 0 {
+		db.check_fields[T](set.columns, source)!
+	}
+	mut models := []T{cap: set.rows.len}
+	for row in set.rows {
+		models << fill_model[T](row, source)!
+	}
+	return models
+}
+
+// fill_model builds a model from a row, with its join row when it holds
+// one.
+fn fill_model[T](row db.Row, source db.Source) !T {
+	mut m := db.fill[T](row, source)!
+	if row.columns.any(it.starts_with(join_prefix)) {
+		fill_join(mut m, row)!
+	}
+	return m
+}
+
+// join_prefix starts the names a query gives the join row's columns.
+const join_prefix = 'laravel_join_'
+
+fn fill_join[T](mut m T, row db.Row) ! {
+	$for field in T.fields {
+		$if field.typ is $option {
+		} $else $if field.typ is $struct {
+			$if field.typ !is time.Time {
+				if meta.has(field.attrs, 'Join') {
+					m.$(field.name) = join_value(m.$(field.name), row)!
+				}
+			}
+		}
+	}
+}
+
+// join_value reads a join row from the columns a query named for it.
+fn join_value[J](_ J, row db.Row) !J {
+	mut columns := []string{}
+	mut values := []db.Value{}
+	for i, column in row.columns {
+		if column.starts_with(join_prefix) {
+			columns << column[join_prefix.len..]
+			values << row.values[i]
+		}
+	}
+	return db.fill[J](db.Row{
+		columns: columns
+		values:  values
+	}, db.Source{
+		table:        'the join row'
+		every_column: true
+	})
+}
+
+// holds_join_row reports whether T holds a model with its join row.
+fn holds_join_row[T]() bool {
+	holder := []T{len: 1}
+	join_field, _ := join_row_of(holder[0])
+	return join_field != ''
+}
+
+// embedded_of returns a pointer to a model's embedded struct called name,
+// whose type is E.
+fn embedded_of[T, E](m &T, name string, _ E) &E {
+	$for field in T.fields {
+		$if field.is_embed {
+			if field.name == name {
+				return unsafe { &E(voidptr(&m.$(field.name))) }
+			}
+		}
+	}
+	panic('model: ${name_of[T]()} embeds no ${name}')
+}
+
+// load_embedded loads relationships into the models that join-row models
+// embed, and puts them back.
+fn load_embedded[T, E](ctx context.Context, mut models []T, l Loading, missing bool, name string, sample E) ! {
+	$if E is $struct {
+		$if E !is time.Time {
+			mut inner := []E{cap: models.len}
+			for i in 0 .. models.len {
+				inner << *embedded_of(&models[i], name, sample)
+			}
+			if missing {
+				load_missing_models[E](ctx, mut inner, l.loads)!
+			} else {
+				load_models[E](ctx, mut inner, l)!
+			}
+			for i in 0 .. models.len {
+				mut dest := embedded_of(&models[i], name, sample)
+				unsafe {
+					*dest = inner[i]
 				}
 			}
 		}

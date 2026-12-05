@@ -251,7 +251,9 @@ pub fn related[R, T](m T, relation string) Builder[R] {
 	}
 	values := db.values_of(m)
 	value := db.normalize(values[k.local] or { db.null })
-	columns := r.selected(s, target)
+	// A join-row model reads its join row, whatever the field holds.
+	given := schema_of[R]() or { return failed.failed(err.msg()) }
+	columns := r.selected(s, given)
 	if value is db.Null {
 		// A model without the key has no related models.
 		rows := r.rows(s, target, []db.Value{}) or { return failed.failed(err.msg()) }

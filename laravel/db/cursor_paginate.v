@@ -30,6 +30,23 @@ pub fn (q Query) cursor_paginate[T](ctx context.Context, page pagination.Page) !
 	}, previous, next)
 }
 
+// cursor_paginate_with is cursor_paginate, with a function that builds
+// the values from the page's rows.
+pub fn (q Query) cursor_paginate_with[T](ctx context.Context, page pagination.Page, read fn (context.Context, RowSet) ![]T) !pagination.CursorPaginator[T] {
+	mut cursor := page.cursor
+	orders := q.cursor_orders(ctx)!
+	if !cursor_fits[T](q, cursor, orders) {
+		cursor = pagination.Cursor{}
+	}
+	rows, previous, next := q.cursor_rows(ctx, orders, mut cursor, page.size)!
+	return pagination.new_cursor[T](read(ctx, RowSet{
+		rows: rows
+	})!, pagination.Page{
+		...page
+		cursor: cursor
+	}, previous, next)
+}
+
 // cursor_orders returns the columns a cursor page is ordered by: the
 // query's own order, or its id.
 pub fn (q Query) cursor_orders(ctx context.Context) ![]Order {

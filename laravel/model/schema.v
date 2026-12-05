@@ -1,5 +1,6 @@
 module model
 
+import sync
 import time
 import laravel.db
 import laravel.meta
@@ -93,6 +94,16 @@ pub:
 	// query of its table, or returns none for a name it doesn't have. It
 	// is nil for a model without a scope method.
 	scopes ScopeSource = unsafe { nil } @[skip]
+	// holder is the name of a type that holds a model with its join row,
+	// such as ArticleTag for a Tag, whose schema this is; and join_columns
+	// are the join row's columns. Both are empty for a model.
+	holder       string
+	join_columns []string
+}
+
+// shown is the name of the type a schema describes, for a message.
+fn (s &Schema) shown() string {
+	return if s.holder != '' { s.holder } else { s.name }
 }
 
 // ScopeSource adds a model's named scope to a query of its rows.
@@ -227,8 +238,40 @@ pub mut:
 // schema_of reads T's fields. A mistake in a relationship's declaration
 // is an error that says how to fix it.
 pub fn schema_of[T]() !&Schema {
+	key := typeof[T]().idx
+	mut cache := unsafe { schemas }
+	cache.mu.rlock()
+	if known := cache.by_type[key] {
+		cache.mu.runlock()
+		return known
+	}
+	cache.mu.runlock()
+	built := build_schema[T]()!
+	cache.mu.lock()
+	cache.by_type[key] = built
+	cache.mu.unlock()
+	return built
+}
+
+// Schemas holds the schema of each model type, built once: a type's
+// fields don't change while the program runs. A mistake isn't kept, so it
+// is reported each time.
+@[heap]
+struct Schemas {
+mut:
+	mu      &sync.RwMutex = sync.new_rwmutex()
+	by_type map[int]&Schema
+}
+
+const schemas = &Schemas{}
+
+fn build_schema[T]() !&Schema {
 	name := name_of[T]()
 	holder := []T{len: 1}
+	join_field, join_columns := join_row_of(holder[0])
+	if join_field != '' {
+		return joined_schema_of(holder[0], join_columns)
+	}
 	mut relations := []&Relation{}
 	mut tagged := []Tagged{}
 	collect_relations(holder[0], name, mut relations, mut tagged)!
@@ -243,6 +286,102 @@ pub fn schema_of[T]() !&Schema {
 		relations: relations
 		scopes:    scope_source[T]()
 	}
+}
+
+// A join-row model holds a related model with its row of the join table
+// that links it to its parent, for a BelongsToMany relationship. It embeds
+// the model and marks a struct of the join row's columns:
+//
+//	struct ArticleTag {
+//		Tag
+//		join Tagging @[laravel.model.Join]
+//	}
+//
+//	struct Tagging {
+//		pinned bool
+//		note   ?string
+//	}
+//
+// An article's field `taggings ?[]ArticleTag @[laravel.model.BelongsToMany]`
+// then loads its tags with their join rows.
+
+// join_row_of returns the name of a type's field marked Join and the join
+// row's columns, or '' for a model.
+fn join_row_of[T](m T) (string, []string) {
+	$for field in T.fields {
+		if meta.has(field.attrs, 'Join') {
+			$if field.typ is $option {
+			} $else $if field.typ is $struct {
+				$if field.typ !is time.Time {
+					return field.name, join_columns_of(m.$(field.name))
+				}
+			}
+			return field.name, []string{}
+		}
+	}
+	return '', []string{}
+}
+
+fn join_columns_of[J](_ J) []string {
+	return db.columns_of[J]().map(it.name)
+}
+
+// joined_schema_of returns the schema of the model a join-row model
+// embeds, with its join row's columns.
+fn joined_schema_of[T](m T, columns []string) !&Schema {
+	$for field in T.fields {
+		$if field.is_embed {
+			inner := embedded_schema(m.$(field.name))!
+			return &Schema{
+				...*inner
+				holder:       name_of[T]()
+				join_columns: columns
+			}
+		}
+	}
+	return error('model: ${name_of[T]()} holds a join row, so it embeds the model it joins, such as Tag, beside its field marked @[laravel.model.Join]')
+}
+
+fn embedded_schema[E](_ E) !&Schema {
+	return schema_of[E]()
+}
+
+// join_holder_of returns the name of the type an optional field holds,
+// when that type holds a join row, or ''.
+fn join_holder_of[B](_ ?B) string {
+	holder := []B{len: 1}
+	$if B is $array {
+		return join_holder_in(holder[0])
+	} $else $if B is $pointer {
+		return join_holder_at(holder[0])
+	}
+	return ''
+}
+
+fn join_holder_in[R](_ []R) string {
+	$if R is $struct {
+		$if R !is time.Time {
+			holder := []R{len: 1}
+			field, _ := join_row_of(holder[0])
+			if field != '' {
+				return name_of[R]()
+			}
+		}
+	}
+	return ''
+}
+
+fn join_holder_at[R](_ &R) string {
+	$if R is $struct {
+		$if R !is time.Time {
+			holder := []R{len: 1}
+			field, _ := join_row_of(holder[0])
+			if field != '' {
+				return name_of[R]()
+			}
+		}
+	}
+	return ''
 }
 
 // attach_aggregate gives an aggregate field to the relationship it reads.
@@ -335,8 +474,13 @@ fn collect_relations[T](m T, owner string, mut relations []&Relation, mut tagged
 				kind := marks[mark]
 				mut shape := 'other'
 				mut source := SchemaSource(unsafe { nil })
+				mut joined := ''
 				$if field.typ is $option {
 					shape, source = related_of(m.$(field.name))
+					joined = join_holder_of(m.$(field.name))
+				}
+				if joined != '' && !kind.joined() {
+					return error('model: ${owner}.${field.name} is a ${mark} relationship, but ${joined} holds a join row, which only a BelongsToMany relationship has')
 				}
 				relations << declare(owner, field.name, mark, kind, field.attrs, shape,
 					source)!
@@ -676,8 +820,17 @@ fn (r &Relation) read_only(s &Schema, operation string) ! {
 }
 
 // selected returns the columns a query of the related models selects.
-fn (r &Relation) selected(_ &Schema, target &Schema) []string {
-	return [target.table + '.*']
+// It adds the join row's columns, as laravel_join_ and the column, when
+// the related type holds a join row.
+fn (r &Relation) selected(parent &Schema, target &Schema) []string {
+	mut columns := [target.table + '.*']
+	if target.join_columns.len > 0 {
+		table := r.join_table(parent, target)
+		for column in target.join_columns {
+			columns << table + '.' + column + ' as laravel_join_' + column
+		}
+	}
+	return columns
 }
 
 // key_string returns a map key that matches equal values of different
