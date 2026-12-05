@@ -1502,3 +1502,215 @@ fn test_alias_types_compare_as_the_types_they_name() {
 	ok := post_json(h, '/', '{"role_a": "admin", "role_b": "guest", "same_role": "admin", "flag_a": true, "flag_b": false, "same_flag": true}')
 	assert ok.status == 204, ok.body
 }
+
+// Ported from the Go port's web/validate_numbers_test.go: numbers are
+// checked exactly, whatever their JSON spelling. V has no big integer
+// field type, so Go's big.Int cases are left out.
+
+struct TransferForm {
+	from_account_id i64
+	to_account_id   i64
+	account_ids     []i64
+	flags           []bool
+	admin           bool
+	blocked_id      i64
+	starts_at       time.Time
+	ends_at         time.Time
+	amount          num.Decimal
+	limit           i64
+}
+
+fn (f &TransferForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.to_account_id, rule.different(&f.from_account_id)),
+		rule.field(&f.account_ids, rule.doesnt_contain(i64(1)), rule.each(rule.distinct)),
+		rule.field(&f.flags, rule.doesnt_contain(true), rule.each(rule.distinct)), rule.field(&f.admin,
+		rule.not_one_of(true)), rule.field(&f.blocked_id, rule.not_one_of(i64(1))), rule.field(&f.ends_at,
+		rule.different(&f.starts_at)), rule.field(&f.amount, rule.max(100)), rule.field(&f.limit,
+		rule.max(i64(9007199254740992))))
+}
+
+fn test_coercion_and_precision_cant_slip_past_the_rules() {
+	h := validate_handler[TransferForm]()
+	res := post_json(h, '/', '{"from_account_id": 42, "to_account_id": "042", "account_ids": ["1", "01", "+1"], "flags": ["yes", "on", "TRUE"], "admin": "yes", "blocked_id": "+1", "starts_at": "2026-01-01T13:00:00+01:00", "ends_at": "2026-01-01T12:00:00Z", "amount": 100.00000000000000001, "limit": 9007199254740993}')
+	assert_invalid(res, 'to_account_id', 'account_ids', 'account_ids.0', 'account_ids.1',
+		'account_ids.2', 'flags', 'flags.0', 'flags.1', 'flags.2', 'admin', 'blocked_id',
+		'ends_at', 'amount', 'limit')
+	ok := post_json(h, '/', '{"from_account_id": 42, "to_account_id": "43", "account_ids": ["2", "3"], "flags": ["no"], "admin": "no", "blocked_id": "2", "starts_at": "2026-01-01T12:00:00Z", "ends_at": "2026-01-01T13:00:00Z", "amount": 100.00, "limit": 9007199254740992}')
+	assert ok.status == 204, ok.body
+}
+
+struct StrictBoolForm {
+	opt   validation.Sometimes[bool]
+	ptr   ?bool
+	flags []bool
+	plain bool
+}
+
+fn (f &StrictBoolForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.opt, rule.one_of(true)), rule.field_named('ptr',
+		rule.not_one_of(false)), rule.field(&f.flags, rule.each(rule.boolean)), rule.field(&f.plain,
+		rule.func(fn (_ context.Context, f validation.Field) ! {
+		return f.fail('must not bypass')
+	})))
+}
+
+fn test_an_empty_string_isnt_false() {
+	res := post_json(validate_handler[StrictBoolForm](), '/', '{"opt": "", "ptr": "", "flags": [""], "plain": ""}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"opt":["The opt field must be true or false."],"ptr":["The ptr field must be true or false."],"flags.0":["The flags.0 field must be true or false."],"plain":["The plain field must be true or false."]}')
+}
+
+struct FloatPrecisionForm {
+	cap    f64
+	amount f64
+	zero   f32
+	rate   f32
+	limit  f32
+	score  f32
+}
+
+fn (f &FloatPrecisionForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.amount, rule.lt(&f.cap)), rule.field(&f.rate,
+		rule.gt(&f.zero)), rule.field(&f.score, rule.lt(&f.limit), rule.max(f32(0.9999999))))
+}
+
+fn test_float_rounding_cant_slip_past_comparisons() {
+	h := validate_handler[FloatPrecisionForm]()
+	assert_invalid(post_json(h, '/', '{"cap": 1, "amount": 0.99999999999999999, "zero": 0, "rate": 1e-50, "limit": 1, "score": 0.99999999}'),
+		'amount', 'rate', 'score')
+	ok := post_json(h, '/', '{"cap": 1, "amount": 0.5, "zero": 0, "rate": 0.25, "limit": 1, "score": 0.5}')
+	assert ok.status == 204, ok.body
+}
+
+type RateF32 = f32
+type AmountF64 = f64
+
+struct FractionalFloatIntegerForm {
+	raw32  f32
+	rate   RateF32
+	amount AmountF64
+}
+
+fn (f &FractionalFloatIntegerForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.raw32, rule.integer), rule.field(&f.rate,
+		rule.integer), rule.field(&f.amount, rule.integer))
+}
+
+fn test_integer_refuses_fractional_floats_and_float_aliases() {
+	h := validate_handler[FractionalFloatIntegerForm]()
+	assert_invalid(post_json(h, '/', '{"raw32": 16777216.5, "rate": 16777216.5, "amount": 9007199254740992.5}'),
+		'raw32', 'rate', 'amount')
+	ok := post_json(h, '/', '{"raw32": 16777216, "rate": 42, "amount": 9007199254740992}')
+	assert ok.status == 204, ok.body
+}
+
+struct U64Payload {
+	a   u64
+	b   u64
+	dec num.Decimal
+}
+
+struct U64PrecisionForm {
+	max_check u64
+	in_check  u64
+	signed    i64
+	exact_dec num.Decimal
+}
+
+fn (f &U64PrecisionForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.max_check, rule.max(u64(9223372036854775808))),
+		rule.field(&f.in_check, rule.one_of(u64(9223372036854775808))))
+}
+
+fn test_json_u64_keeps_exact_precision_and_i64_refuses_underflow() {
+	bind := fn (mut r Request) Response {
+		mut payload := U64Payload{}
+		r.bind_into(mut payload) or { return fail(err) }
+		return Response{
+			body: '{"a":"${payload.a}","b":"${payload.b}","dec":"${payload.dec.str()}"}'
+		}
+	}
+	got := post_json(bind, '/', '{"a": 9223372036854776000, "b": 18446744073709550000, "dec": -9223372036854776000}')
+	assert got.status == 200, got.body
+	assert got.body == '{"a":"9223372036854776000","b":"18446744073709550000","dec":"-9223372036854776000"}'
+	h := fn (mut r Request) Response {
+		form := r.validate[U64PrecisionForm]() or { return fail(err) }
+		return Response{
+			body: '{"exact_dec":"${form.exact_dec.str()}","in_check":"${form.in_check}","max_check":"${form.max_check}","signed":"${form.signed}"}'
+		}
+	}
+	res := post_json(h, '/', '{"max_check": 9223372036854776000, "in_check": 9223372036854776000, "signed": -9223372036854776000}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"max_check":["The max check field must not be greater than 9223372036854775808."],"in_check":["The selected in check is invalid."],"signed":["The signed field must be an integer."]}')
+	ok := post_json(h, '/', '{"max_check": 9223372036854775808, "in_check": 9223372036854775808, "signed": -9223372036854775808, "exact_dec": 9223372036854776000}')
+	assert ok.status == 200, ok.body
+	assert ok.body == '{"exact_dec":"9223372036854776000","in_check":"9223372036854775808","max_check":"9223372036854775808","signed":"-9223372036854775808"}'
+}
+
+struct NumberTextRulesForm {
+	amount   num.Decimal
+	id       u64
+	float_in f64
+	items    []int
+}
+
+fn (f &NumberTextRulesForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.amount, rule.integer, rule.digits(2), rule.alpha_num,
+		rule.not_regex(r'\.'), rule.ends_with('0'), rule.doesnt_end_with('1')), rule.field(&f.id,
+		rule.integer, rule.ends_with('000'), rule.doesnt_end_with('5')), rule.field(&f.items,
+		rule.each(rule.distinct)))
+}
+
+fn test_number_text_rules_see_exact_text_and_exponents_stay_bounded() {
+	h := validate_handler[NumberTextRulesForm]()
+	assert_invalid(post_json(h, '/', '{"amount": 10.000000000000000001, "id": 18446744073709551615, "float_in": "1_000", "items": ["1e1000000000", 1]}'),
+		'amount', 'id', 'float_in', 'items.0')
+	assert_invalid(post_json(h, '/', '{"float_in": "0x1p10"}'), 'float_in')
+}
+
+struct LargeDecimalForm {
+	amount num.Decimal
+	limit  num.Decimal
+}
+
+fn (f &LargeDecimalForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.amount, rule.required, rule.min(0), rule.lt(&f.limit)),
+		rule.field(&f.limit, rule.required, rule.gt(&f.amount)))
+}
+
+fn test_large_decimals_validate_end_to_end() {
+	h := validate_handler[LargeDecimalForm]()
+	ok := post_json(h, '/', '{"amount": "1e400", "limit": "1e500"}')
+	assert ok.status == 204, ok.body
+	assert_invalid(post_json(h, '/', '{"amount": "1e500", "limit": "1e400"}'), 'amount', 'limit')
+}
+
+struct HugeForm {
+	amount num.Decimal
+	raw    string
+}
+
+fn test_a_huge_decimal_mantissa_fails_quickly() {
+	h := fn (mut r Request) Response {
+		mut f := HugeForm{}
+		r.validate_into(mut f) or { return fail(err) }
+		rules := validation.rules_for(&f, rule.field(&f.raw, rule.min(1)))
+		mut data := map[string]validation.Value{}
+		data['raw'] = validation.Value(f.raw)
+		errs := validation.Validator{
+			rules: rules
+		}.validate(context.background(), validation.Input{
+			data:   data
+			target: validation.target(&f)
+		}) or { return fail(err) }
+		if errs.len > 0 {
+			return invalid_errors(errs)
+		}
+		return no_content()
+	}
+	huge := '0.' + '5'.repeat(500_000)
+	start := time.now()
+	assert_invalid(post_json(h, '/', '{"amount": "${huge}", "raw": "${huge}"}'), 'amount')
+	elapsed := time.since(start)
+	assert elapsed < time.second, 'validating a huge decimal took ${elapsed}'
+}
