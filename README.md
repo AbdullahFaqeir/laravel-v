@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite and the template engine (a port of MiniJinja) are done |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja) and views are done; Inertia is next |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -771,6 +771,53 @@ which print Rust's internal structures. Instructions run through a
 handler table so that a macro calling itself uses little stack; the
 default recursion limit (500) stops runaway recursion with an error
 long before the stack ends, under tcc as well as gcc.
+
+## Phase 4: views
+
+Views are Jinja templates in `resources/views`, rendered by `laravel/jinja`
+with the Rust port's helpers. A handler returns one with `web.view`; its
+data is a struct, whose fields the view reads by name, or a map:
+
+```v
+pub fn index(mut r web.Request) web.Response {
+	users := model.query[models.User]().order_by('name').get(r) or { return web.fail(err) }
+	return web.view('users.index', UsersPage{
+		title: 'Users'
+		users: users
+	})
+}
+```
+
+- Names use dots for directories (`users.index` is `users/index.html`),
+  in `extends`, `include` and `import` too. `view.exists(r, name)` checks
+  for one, and `view.render(ctx, name, data)` renders one to a string.
+- `Options.views` embeds the views in the binary (a map of paths to
+  contents); without it they are read from disk. In debug mode they are
+  read from disk on every render, so an edit shows on the next request.
+- Helpers: `vite(..)`, `vite_react_refresh()`, `csp_nonce()`, `url(..)`,
+  `route(name, ..)` (named routes, filled by position, by name or from a
+  map's `id`), `attributes(..)` for components, `csrf_token()`,
+  `csrf_field()`, `session(..)`, `old(..)` and `error(..)`; the filters
+  `js`, `date` (Jiff's strftime, any IANA time zone), `for_humans` and
+  `compact_for_humans`; and `app_name` and `app_url`. `errors` and
+  `form_errors` need no guards.
+- Data shared with every view (`Options.with_views` and `v.share`), with
+  a request's views (`view.share(mut r, ..)` in a middleware), markup
+  (`.with_html`), fragments (`.fragment('list')`), validation errors given
+  to the view itself (`.with_error`, `.with_errors`), `route.view`,
+  namespaces for packages' views with `vendor/` overrides, and filters and
+  functions of your own (`v.jinja(fn (mut env jinja.Environment) {..})`).
+- An application's `errors/404.html`, `errors/4xx.html` or
+  `errors/5xx.html` renders its error pages.
+- A template that fails names its file and line, and the helper that view
+  data of the same name hides.
+- Tests: `assert_view_is`, `assert_view_has`, `assert_view_where`,
+  `assert_view_present` and `assert_view_missing`.
+
+The Rust port's view tests that apply are ported (`laraveltest/view_test.v`),
+with the date tests and the component attribute guide. Not yet: `head()`
+(head metadata), feature flags in templates, other template engines, and
+the page that reloads itself when the server restarts.
 
 ## Differences from the Go port
 
