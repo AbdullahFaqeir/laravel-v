@@ -8,6 +8,7 @@ import sync
 import laravel.config
 import laravel.container
 import laravel.crypt
+import laravel.event
 
 pub const version = '0.1.0'
 
@@ -32,6 +33,9 @@ pub mut:
 	cipher       &crypt.Encrypter = unsafe { nil }
 	cipher_error string
 	cipher_once  &sync.Once = sync.new_once()
+	// events delivers the events the application dispatches to its
+	// listeners.
+	events &event.Dispatcher = unsafe { nil }
 }
 
 // encrypter returns the application's encrypter, made from APP_KEY,
@@ -59,6 +63,9 @@ const app_key = 'laravel.app'
 pub fn with_app(parent context.Context, app &App) context.Context {
 	mut ctx := context.with_value(config.with_config(parent, &app.config), app_key, context.Any(app))
 	ctx = crypt.with_source(ctx, crypt.Source(app))
+	if app.events != unsafe { nil } {
+		ctx = event.with_dispatcher(ctx, app.events)
+	}
 	if app.container != unsafe { nil } {
 		ctx = container.with(ctx, app.container)
 	}

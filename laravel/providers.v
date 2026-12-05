@@ -4,6 +4,7 @@ import laravel.config
 import laravel.console
 import laravel.container
 import laravel.db
+import laravel.event
 
 // ServiceProvider is the entry point for everything a package adds to an
 // application. A package exposes one, and the application lists it in the
@@ -56,6 +57,7 @@ mut:
 	commands   []console.Command
 	migrations []db.Migration
 	seeders    []Seeder
+	listeners  []event.Listener
 }
 
 // config is the application's final configuration, after every provider's
@@ -163,6 +165,12 @@ pub fn (mut r Registrar) migrations(migrations []db.Migration) {
 // name takes a package's place.
 pub fn (mut r Registrar) seeders(seeders []Seeder) {
 	r.seeders << seeders
+}
+
+// listeners adds a package's event listeners, which run before the
+// application's own.
+pub fn (mut r Registrar) listeners(listeners ...event.Listener) {
+	r.listeners << listeners
 }
 
 // merge_seeders returns the packages' seeders that the application
