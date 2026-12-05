@@ -36,6 +36,9 @@ pub mut:
 	// events delivers the events the application dispatches to its
 	// listeners.
 	events &event.Dispatcher = unsafe { nil }
+	// users holds the application's auth.Users by user type name, each
+	// behind an auth.UsersBox pointer, as Options.users registers them.
+	users map[string]voidptr
 }
 
 // encrypter returns the application's encrypter, made from APP_KEY,

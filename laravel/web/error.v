@@ -124,12 +124,48 @@ fn write_report(ctx context.Context, err IError, request_attrs []log.Attr, attrs
 // render_error answers an error: JSON for a client that expects it, and a
 // page otherwise. Server errors that the handler didn't choose are logged.
 pub fn render_error(r &Request, err IError) Response {
-	status := status_of(err)
-	message := public_message(r, err)
-	debug := debug_of(r)
 	if is_fault(err) {
 		report_request(r, err)
 	}
+	mut rr := unsafe { r }
+	// An error that renders its own response, such as an unauthenticated
+	// visitor sent to the login page, does; one that fails falls through.
+	if err is Responder {
+		if mut own := err.respond(r) {
+			if _ := own.finish(mut rr) {
+			} else {
+				return own
+			}
+		}
+	}
+	// A form's invalid input goes back to the form with its errors and
+	// input, for a browser on a route with a session.
+	if err is InputError && status_of(err) == 422 && r.has_session() && !r.expects_json() {
+		return redirect_invalid(mut rr, err)
+	}
+	return render_error_page(r, err)
+}
+
+// Responder is an error that renders its own response; none, or one that
+// fails, falls back to the error page.
+pub interface Responder {
+	respond(r &Request) ?Response
+}
+
+fn redirect_invalid(mut r Request, invalid InputError) Response {
+	mut s := r.session()
+	bag := if invalid.bag != '' { invalid.bag } else { r.error_bag() }
+	s.flash_errors(bag, invalid.fields)
+	s.flash_input(input_as_json(r.data()))
+	mut res := back()
+	res.finish(mut r)
+	return res
+}
+
+fn render_error_page(r &Request, err IError) Response {
+	status := status_of(err)
+	message := public_message(r, err)
+	debug := debug_of(r)
 	mut res := if r.expects_json() {
 		// Go writes the keys of the body in order.
 		mut parts := []string{}

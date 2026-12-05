@@ -8,6 +8,7 @@ import sync
 import time
 import json2
 import laravel
+import laravel.auth
 import laravel.console
 import laravel.cookie
 import laravel.crypt
@@ -79,6 +80,26 @@ mut:
 	plain map[string]string
 	// headers go with every request that doesn't set them itself.
 	headers map[string]string
+	// contexts change every request's context, as acting_as does.
+	contexts []fn (context.Context) context.Context
+}
+
+// acting_as returns a copy of c whose requests are made as the user, past
+// the session and request guards.
+pub fn (c &Client) acting_as[U](u U) &Client {
+	mut clone := &Client{
+		...*c
+		contexts: c.contexts.clone()
+	}
+	clone.contexts << fn [u] [U](ctx context.Context) context.Context {
+		return auth.with_user(ctx, u)
+	}
+	return clone
+}
+
+// with_token returns a copy of c that sends a bearer token.
+pub fn (c &Client) with_token(token string) &Client {
+	return c.with_header('Authorization', 'Bearer ${token}')
 }
 
 // with_header returns a copy of c that sends a header with every request.
@@ -346,6 +367,7 @@ pub fn (c &Client) request(method string, target string, opts RequestOptions) Te
 		r.header.add_custom('Cookie', pairs.join('; ')) or {}
 	}
 	r.set_plain_cookies(plain)
+	r.context_changes = c.contexts.clone()
 	mut res := c.app.handle(mut r)
 	if method.to_upper() == 'HEAD' {
 		res.body = ''
@@ -747,10 +769,24 @@ pub fn (t TestResponse) assert_redirect(to string) TestResponse {
 	if t.res.status < 300 || t.res.status >= 400 {
 		t.fail('expected a redirect, got status ${t.res.status}')
 	}
-	if to != '' && t.header('Location') != to {
-		t.fail('expected a redirect to ${to}, got ${t.header('Location')}')
+	got := t.header('Location')
+	if to != '' && got != to && path_of(got) != to {
+		t.fail('expected a redirect to ${to}, got ${got}')
 	}
 	return t
+}
+
+// path_of returns a location without its scheme and host, as the Go port's
+// test client compares redirects: http://localhost/login is /login.
+fn path_of(location string) string {
+	scheme_end := location.index('://') or { return location }
+	rest := location[scheme_end + 3..]
+	slash := rest.index_any('/?#')
+	if slash < 0 {
+		return '/'
+	}
+	path := rest[slash..]
+	return if path.starts_with('/') { path } else { '/' + path }
 }
 
 pub fn (t TestResponse) assert_see(text string) TestResponse {
@@ -873,4 +909,128 @@ fn (c &Client) model_exists[M](m M) bool {
 		panic('finding the row of a ${typeof[M]().name}: ${err.msg()}')
 	}
 	return true
+}
+
+// validation_errors returns a response's validation errors by field: a
+// 422's JSON errors, or the errors a redirect flashed to a bag of its
+// session.
+fn (t TestResponse) validation_errors(bag string) map[string][]string {
+	mut out := map[string][]string{}
+	if t.res.status == 422 {
+		data := json2.decode[json2.Any](t.res.body) or { return out }
+		errs := data.as_map()['errors'] or { return out }
+		for field, list in errs.as_map() {
+			out[field] = list.as_array().map(it.str())
+		}
+		return out
+	}
+	if t.res.status >= 300 && t.res.status < 400 && t.request.has_session() {
+		mut s := t.request.session()
+		for e in s.errors(bag) {
+			out[e.field] = e.messages
+		}
+	}
+	return out
+}
+
+// assert_invalid fails unless validation failed with an error for each of
+// fields, in a 422's JSON or the default bag a redirect flashed.
+pub fn (t TestResponse) assert_invalid(fields ...string) TestResponse {
+	return t.assert_invalid_in('', ...fields)
+}
+
+// assert_invalid_in is assert_invalid for a named bag.
+pub fn (t TestResponse) assert_invalid_in(bag string, fields ...string) TestResponse {
+	errs := t.validation_errors(bag)
+	missing := fields.filter((errs[it] or { []string{} }).len == 0)
+	if errs.len == 0 {
+		t.fail("validation didn't fail")
+	} else if missing.len > 0 {
+		t.fail('validation has no error for ${missing}')
+	}
+	return t
+}
+
+// assert_json_path fails unless the JSON value at a dot path (such as
+// "data.0.name") equals want.
+pub fn (t TestResponse) assert_json_path[T](path string, want T) TestResponse {
+	expected := json2.decode[json2.Any](json2.encode(want)) or {
+		t.fail('cannot encode the expected value: ${err}')
+		return t
+	}
+	mut got := json2.decode[json2.Any](t.res.body) or {
+		t.fail('the body is not valid JSON: ${err}')
+		return t
+	}
+	if path != '' {
+		for key in path.split('.') {
+			got = match got {
+				map[string]json2.Any {
+					got[key] or {
+						t.fail('the JSON body has nothing at "${path}"')
+						return t
+					}
+				}
+				[]json2.Any {
+					i := key.int()
+					if key != i.str() || i < 0 || i >= got.len {
+						t.fail('the JSON body has nothing at "${path}"')
+						return t
+					}
+					got[i]
+				}
+				else {
+					t.fail('the JSON body has nothing at "${path}"')
+					return t
+				}
+			}
+		}
+	}
+	if canonical(got) != canonical(expected) {
+		t.fail('want "${path}" to be ${canonical(expected)}, got ${canonical(got)}')
+	}
+	return t
+}
+
+// assert_invalid_message fails unless a message for the field contains
+// text, in a 422's JSON or the default bag a redirect flashed.
+pub fn (t TestResponse) assert_invalid_message(field string, text string) TestResponse {
+	return t.assert_invalid_message_in('', field, text)
+}
+
+// assert_invalid_message_in is assert_invalid_message for a named bag.
+pub fn (t TestResponse) assert_invalid_message_in(bag string, field string, text string) TestResponse {
+	messages := t.validation_errors(bag)[field] or { []string{} }
+	if !messages.any(it.contains(text)) {
+		t.fail('no error for "${field}" contains "${text}"')
+	}
+	return t
+}
+
+// assert_valid fails when validation reported errors in the default bag,
+// or, with fields, for any of them.
+pub fn (t TestResponse) assert_valid(fields ...string) TestResponse {
+	errs := t.validation_errors('')
+	if t.res.status == 422 && errs.len == 0 {
+		t.fail('validation failed with a 422 that has no JSON errors')
+	}
+	if fields.len == 0 && errs.len > 0 {
+		t.fail('want validation to pass, got ${errs}')
+	}
+	for f in fields {
+		if (errs[f] or { []string{} }).len > 0 {
+			t.fail('want ${f} to be valid, got ${errs[f]}')
+		}
+	}
+	return t
+}
+
+// assert_unauthorized fails unless the status is 401.
+pub fn (t TestResponse) assert_unauthorized() TestResponse {
+	return t.assert_status(401)
+}
+
+// assert_forbidden fails unless the status is 403.
+pub fn (t TestResponse) assert_forbidden() TestResponse {
+	return t.assert_status(403)
 }
