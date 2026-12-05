@@ -7,6 +7,7 @@ import laravel.db
 import laravel.db.mysql
 import laravel.db.postgres
 import laravel.db.sqlite
+import laravel.pagination
 import laravel.schema
 
 // These are the Go port's model_test.go tests of single models.
@@ -1183,4 +1184,191 @@ fn test_auto_generated_uuid_and_ulid_primary_keys() {
 		key_generator[NumberMarked]()!
 	}) == 'model: NumberMarked.id is marked @[laravel.db.Uuid], which makes text, so its type must be string'
 	assert key_generator[Post]()! == ''
+}
+
+fn test_find_many_returns_the_models_with_the_keys() {
+	for ctx in contexts() {
+		hello := find_post(ctx, 'hello')
+		draft := find_post(ctx, 'draft')
+		posts := query[Post]().order_by('title').find_many(ctx, [db.Value(draft.id), hello.id, i64(9999)])!
+		assert posts.map(it.title) == ['Draft', 'Hello']
+		assert find_many[Post](ctx, []db.Value{})!.len == 0
+	}
+}
+
+struct Settings {
+	theme         string
+	notifications bool
+}
+
+struct Member {
+mut:
+	id          i64
+	name        string
+	preferences Settings @[laravel.db.JsonColumn]
+	updated_at  ?time.Time
+}
+
+fn (m Member) table_name() string {
+	return 'modeltest_members'
+}
+
+fn test_update_writes_one_key_of_a_json_column() {
+	for ctx in contexts() {
+		schema.drop_if_exists(ctx, 'modeltest_members')!
+		schema.create(ctx, 'modeltest_members', fn (mut table schema.Blueprint) {
+			table.id()
+			table.string('name')
+			table.json('preferences')
+			table.timestamp('updated_at').nullable()
+		})!
+		mut taylor := Member{
+			name:        'Taylor'
+			preferences: Settings{
+				theme:         'light'
+				notifications: true
+			}
+		}
+		mut other := Member{
+			name:        'Abigail'
+			preferences: Settings{
+				theme:         'light'
+				notifications: true
+			}
+		}
+		create(ctx, mut taylor)!
+		create(ctx, mut other)!
+
+		update(ctx, mut taylor, {
+			'preferences->theme': db.Value('dark')
+			'name':               'Taylor Otwell'
+		})!
+		want := Settings{
+			theme:         'dark'
+			notifications: true
+		}
+		assert taylor.preferences == want && taylor.name == 'Taylor Otwell' && taylor.updated_at != none
+		assert fresh(ctx, taylor)!.preferences == want
+		assert fresh(ctx, other)!.preferences.theme == 'light'
+
+		// A query writes the key on every matching row.
+		query[Member]().update(ctx, {
+			'preferences->notifications': db.Value(false)
+		})!
+		assert fresh(ctx, other)!.preferences == Settings{
+			theme: 'light'
+		}
+		assert message(fn [ctx, taylor] () ! {
+			mut changed := taylor
+			update(ctx, mut changed, {
+				'prefs->theme': db.Value('dark')
+			})!
+		}) == 'model: Member has no column "prefs": its columns are id, name, preferences, updated_at'
+	}
+}
+
+// These are the Go port's lifecycle_test.go tests of single models. Its
+// destroy test also checks the Deleted events, which wait for the event
+// package.
+
+fn test_fresh_reads_the_row_into_a_new_model() {
+	for ctx in contexts() {
+		mut hello := find_post(ctx, 'hello')
+		query[Post]().where('slug', '=', 'hello').update(ctx, {
+			'title': db.Value('Changed')
+		})!
+		renewed := fresh(ctx, hello)!
+		assert renewed.title == 'Changed' && hello.title == 'Hello'
+		delete(ctx, hello)!
+		fresh(ctx, hello) or {
+			assert db.is_not_found(err)
+			continue
+		}
+		assert false, 'fresh found a deleted post'
+	}
+}
+
+fn test_destroy_deletes_each_model_with_its_hooks() {
+	for ctx in contexts() {
+		hello := find_post(ctx, 'hello')
+		draft := find_post(ctx, 'draft')
+		assert destroy[Post](ctx, hello.id, draft.id, i64(9999))! == 2
+		left := query[Post]().to_query().pluck[string](ctx, 'slug')!
+		assert left == ['popular']
+
+		// A deleting hook that refuses rolls back every delete.
+		mut locked := Story{
+			title:  'Locked'
+			status: 'locked'
+		}
+		mut other := Story{
+			title: 'Other'
+		}
+		create(ctx, mut locked)!
+		create(ctx, mut other)!
+		assert message(fn [ctx, other, locked] () ! {
+			destroy[Story](ctx, other.id, locked.id)!
+		}) == 'the story is locked'
+		assert query[Story]().where_in('id', [db.Value(other.id), locked.id]).count(ctx)! == 2
+	}
+}
+
+fn test_keys_returns_the_models_ids_in_order() {
+	posts := [Post{
+		id: 3
+	}, Post{
+		id: 1
+	}, Post{
+		id: 2
+	}]
+	assert keys(posts) == [db.Value(i64(3)), i64(1), i64(2)]
+}
+
+// These are the Go port's paginate_test.go tests.
+
+fn test_model_queries_paginate() {
+	for ctx in contexts() {
+		popular := query[Post]().scope(only_published).order_by_desc('votes')
+		second := popular.paginate(ctx, pagination.Page{
+			number: 2
+			size:   1
+		})!
+		assert second.items().map(it.title) == ['Hello'] && second.total() == 2
+		first := popular.simple_paginate(ctx, pagination.Page{
+			size: 1
+		})!
+		assert first.items().map(it.title) == ['Popular'] && first.has_more_pages()
+	}
+}
+
+fn test_model_queries_cursor_paginate_by_qualified_columns() {
+	for ctx in contexts() {
+		// create stamps every post in the same second, so the id decides.
+		newest := query[Post]().latest('created_at').latest('id')
+		first := newest.cursor_paginate(ctx, pagination.Page{
+			size: 2
+		})!
+		next := pagination.parse_cursor(first.next_cursor().str())!
+		assert 'modeltest_posts.created_at' in next.values, '${next.values}'
+
+		second := newest.cursor_paginate(ctx, pagination.Page{
+			size:   2
+			cursor: next
+		})!
+		assert [first.items().map(it.title), second.items().map(it.title)] == [
+			['Draft', 'Popular'],
+			['Hello'],
+		]
+		back := newest.cursor_paginate(ctx, pagination.Page{
+			size:   2
+			cursor: second.previous_cursor()
+		})!
+		assert back.items().map(it.title) == ['Draft', 'Popular'] && back.on_first_page()
+
+		// A model query without an order pages by id.
+		by_id := query[Post]().cursor_paginate(ctx, pagination.Page{
+			size: 2
+		})!
+		assert by_id.items().map(it.title) == ['Hello', 'Popular']
+	}
 }

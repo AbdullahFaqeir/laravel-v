@@ -681,3 +681,19 @@ fn test_morph_doesnt_have_plans_anti_join_on_postgres() {
 		})!
 	}
 }
+
+fn test_where_belongs_to_a_morph_parent_compares_its_type() {
+	for b in morph_blogs() {
+		ctx := b.ctx
+		// Intro and the clip share an id, so only the type tells them apart.
+		on_intro := where_belongs_to(query[Remark](), 'commentable', b.intro).order_by('id').get(ctx)!
+		assert on_intro.map(it.body) == ['First', 'Second']
+		on_clip := where_belongs_to(query[Remark](), 'commentable', b.clip).get(ctx)!
+		assert on_clip.map(it.body) == ['Nice']
+		assert morph_failure(fn [ctx] () ! {
+			where_belongs_to(query[Remark](), 'commentable', Topic{
+				id: 1
+			}).get(ctx)!
+		}) == "model: Remark's commentable holds a Commentable, but where_belongs_to was given a Topic, which isn't one of its models"
+	}
+}

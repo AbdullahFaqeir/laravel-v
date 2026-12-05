@@ -1872,3 +1872,67 @@ fn test_doesnt_have_and_has_count_plan_anti_join_on_postgres() {
 		})!
 	}
 }
+
+// These are the Go port's belongs_test.go tests. Its test of a key that
+// is a driver.Valuer has no V counterpart: V has no such interface.
+
+fn test_where_belongs_to_keeps_the_parents_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		assert article_titles(where_belongs_to(query[Article](), 'user', b.abigail), ctx) == ['Guest']
+		// A BelongsTo with an owner key compares with that column.
+		authored := or_where_belongs_to(where_belongs_to(query[Article](), 'author', b.abigail),
+			'author', b.nuno)
+		assert article_titles(authored, ctx) == ['Second']
+	}
+}
+
+fn test_where_belongs_to_refuses_the_wrong_parent() {
+	ctx := connections()[0]
+	assert failure(fn [ctx] () ! {
+		where_belongs_to(query[Article](), 'user', Tag{
+			id: 1
+		}).get(ctx)!
+	}) == "model: Article's user refers to a User, not a Tag"
+	assert failure(fn [ctx] () ! {
+		where_belongs_to(query[User](), 'articles', Article{
+			id: 1
+		}).get(ctx)!
+	}) == "model: where_belongs_to keeps models by a BelongsTo or MorphTo relationship, but User's articles is HasMany: query the related models with model.related"
+}
+
+fn test_or_has_joins_the_existence_condition_with_or() {
+	for b in blogs() {
+		ctx := b.ctx
+		// Nuno has no articles, Abigail has one, and only Taylor a profile.
+		assert user_names(query[User]().where('name', '=', 'Nuno').or_has('profile'), ctx) == ['Nuno',
+			'Taylor']
+		assert user_names(or_where_has(query[User]().where('id', '=', b.abigail.id), 'articles',
+			popular), ctx) == ['Abigail', 'Taylor']
+		assert user_names(query[User]().where('id', '=', b.taylor.id).or_doesnt_have('articles'), ctx) == [
+			'Nuno', 'Taylor']
+		assert user_names(or_where_doesnt_have(query[User]().where('id', '=', b.nuno.id), 'articles',
+			popular), ctx) == ['Abigail', 'Nuno']
+	}
+}
+
+// These are the Go port's lifecycle_test.go tests that need related
+// models; the others are in model_test.v.
+
+fn test_refresh_reloads_the_relationships_the_model_holds() {
+	for b in blogs() {
+		ctx := b.ctx
+		mut taylor := query[User]().with(['articles']).find(ctx, b.taylor.id)!
+		mut third := Article{
+			user_id:      taylor.id
+			author_email: taylor.email
+			title:        'Third'
+			votes:        1
+		}
+		create(ctx, mut third)!
+		refresh(ctx, mut taylor)!
+		assert titles(taylor.articles) == ['Hello', 'Second', 'Third']
+		// A relationship the model didn't hold stays unloaded.
+		assert taylor.profile == none
+	}
+}
