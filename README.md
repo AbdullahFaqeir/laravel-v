@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja) and views are done; Inertia is next |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Started: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth, authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia are done, and the starter's pages are Inertia pages; next are the parts that wait for mail, caching and broadcasting |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -49,12 +49,18 @@ PostgreSQL needs only `libpq`.
 ```sh
 cd starter
 cp .env.example .env
+npm install
+npm run build            # or npm run dev: Vite, and the server rebuilt on changes
 v run . migrate          # creates storage/database.sqlite and its tables
 v run . db:seed
 v run .                  # serves on http://127.0.0.1:8000
 v run . route:list       # or: list, about, migrate:status, inspire
 v -W test tests          # feature tests
 ```
+
+The pages are React components rendered with Inertia
+(`resources/js/pages`), as in the Go and Rust starters, and the root view
+is `resources/views/app.html`.
 
 Build with `-W` (warnings are errors), so a misspelled attribute name fails.
 
@@ -794,7 +800,7 @@ pub fn index(mut r web.Request) web.Response {
 - `Options.views` embeds the views in the binary (a map of paths to
   contents); without it they are read from disk. In debug mode they are
   read from disk on every render, so an edit shows on the next request.
-- Helpers: `vite(..)`, `vite_react_refresh()`, `csp_nonce()`, `url(..)`,
+- Helpers: `head()`, `vite(..)`, `vite_react_refresh()`, `csp_nonce()`, `url(..)`,
   `route(name, ..)` (named routes, filled by position, by name or from a
   map's `id`), `attributes(..)` for components, `csrf_token()`,
   `csrf_field()`, `session(..)`, `old(..)` and `error(..)`; the filters
@@ -815,13 +821,94 @@ pub fn index(mut r web.Request) web.Response {
   `assert_view_present` and `assert_view_missing`.
 
 The Rust port's view tests that apply are ported (`laraveltest/view_test.v`),
-with the date tests and the component attribute guide. Not yet: `head()`
-(head metadata), feature flags in templates, other template engines, and
-the page that reloads itself when the server restarts.
+with the date tests and the component attribute guide. Not yet: feature
+flags in templates, other template engines, and the page that reloads
+itself when the server restarts.
+
+## Phase 4: page head metadata
+
+`laravel/head` ports the Go port's `head` package: a page's title,
+description, canonical link, robots, Open Graph and Twitter tags, theme
+colors, icons, preloads, feeds, links and JSON-LD, built in layers.
+`Options.head` sets the defaults and the error pages' head, a router or a
+route adds its own with `.with_head(head.Head{..})`, and a handler calls
+`head.merge(r, head.Head{..})`. Views render the tags with `head()` (or
+`head(title)`), and Inertia pages receive them as their `head` prop and
+in the root view's `inertia_head`.
+
+```v
+head.merge(r, head.Head{
+	title:   post.title
+	images:  [head.Image{url: '/images/hero.jpg', alt: post.title}]
+	schemas: [head.schema(jsonld.Article{headline: post.title})]
+})
+```
+
+`head.paginated(posts)` keeps a paginator's page in the canonical link
+and adds prev and next links. `laravel/head/jsonld` has the Go port's
+schema.org types; `head.schema(value)` takes them, or any struct or map
+with a `schema_type()` method. Tests read the head with `assert_title`,
+`assert_meta`, `assert_meta_missing`, `assert_link`, `assert_link_missing`
+and `assert_schema`. The Go port's head tests are ported
+(`laraveltest/head_test.v`).
+
+`laravel/jsontext` writes JSON as Go's `encoding/json` does with
+`Deterministic` (a struct's fields in order, a map's keys sorted, Go's
+number format, HTML escaping when asked), so the JSON-LD and Inertia's
+page object match the Go port's byte for byte.
+
+## Phase 4: Inertia
+
+`laravel/inertia` ports the Go port's Inertia v3 server: `inertia.render`,
+`inertia.render_page` for a typed page, `inertia.Middleware` (shared
+props, asset versions from Vite's manifest, validation errors with bags,
+an error page component, history encryption, the root element's id, all
+errors, big integers), partial reloads, and the props `always`,
+`optional`, `deferred` (with groups and `rescue`), `merge` (`prepend`,
+`append_at`, `prepend_at`, `match_on`), `deep_merge`, `once` (`as`,
+`for_duration`, `until`, `fresh`) and `scroll` for infinite scrolling.
+Also `inertia.location`, `flash`, `share`, `view_data`,
+`encrypt_history`, `clear_history`, `preserve_fragment`,
+`preserve_big_integers`, `without_ssr`, server-side rendering
+(`INERTIA_SSR`, `INERTIA_SSR_URL`) and `route.inertia(uri, component)`.
+
+```v
+pub fn index(mut r web.Request) web.Response {
+	return inertia.render('Users/Index', inertia.props({
+		'filters': r.query_value('search')
+		'users':   inertia.lazy(fn (ctx context.Context) ![]models.User {
+			return model.query[models.User]().get(ctx)
+		})
+		'stats':   inertia.deferred(load_stats, 'reports')
+	}))
+}
+```
+
+The root view is Jinja, with the Rust port's names: `page` (its
+`component`, `props`, `url` and `version`), `inertia` (the element the
+app mounts in), `inertia_head` and `ssr`, and the view data at the top.
+Tests use `assert_inertia`, `assert_prop`, `assert_prop_missing`,
+`assert_flash`, `assert_deferred`, `reload_only`, `reload_except`,
+`load_deferred_props` and their relatives. The Go port's Inertia tests
+are ported (`laraveltest/inertia_test.v`), but for live props, which wait
+for broadcasting, and the test of the errors' respond hook, which this
+port doesn't have yet.
 
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
+
+- An Inertia prop is an `inertia.Value`: a string, number, bool or list,
+  nested `inertia.Props`, an `inertia.Func`, a `Prop`, or any other value
+  through `inertia.value(v)`. `inertia.props({..})` gives a map literal of
+  mixed types its type. A typed function is a prop through `inertia.func`
+  or `inertia.lazy`. Go's `Defer` and `For` are `deferred` and
+  `for_duration` (`defer` and `for` are V keywords).
+- An Inertia page's nested map filters by path on partial reloads when it
+  is `inertia.Props`; a struct or a V map given through `inertia.value`
+  goes whole, as Go's structs do.
+- Error pages name a status as the Go port does: "Server Error" for a 500,
+  "Unprocessable Content" for a 422.
 
 - An ability is a struct made by `auth.ability` or `auth.guest_ability`,
   where Go has two function types; a guest is `none`.

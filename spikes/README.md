@@ -148,3 +148,12 @@ by providers or by the application, not discovered.
 - `$if T is time.Duration` holds for every i64, since Duration is an alias:
   check the plain integer types first, and take durations through their
   own function.
+- A sum type named `Value` with another module's `Value` among its
+  variants (`pub type Value = jinja.Value | Func | ...`) confuses the two:
+  `Value(jinja.none_value)` builds a value whose tag is another variant's,
+  so `is Func` holds and calling it crashes. `laravel.inertia` wraps the
+  other module's value in a struct of its own (`Json`).
+- A sum type can hold a struct that holds the sum type when the field is
+  a list (`value []Value`), which needs no pointer.
+- `http.fetch` with `max_retries: 0` makes no attempt at all; one attempt
+  is `max_retries: 1`.
