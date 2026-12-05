@@ -201,3 +201,61 @@ pub fn run(url string, driver db.Driver) ! {
 	conn.close()
 	return error('FAILED: the tests created the application\'s own database')
 }
+
+@[heap]
+struct Runs {
+mut:
+	n int
+}
+
+// run_seed_once checks that seed_once seeds a copy of the test database
+// once, with rows that every test starts with. url names the application's
+// own database, which must differ from the one run is given, since one
+// test program seeds a copy one way.
+pub fn run_seed_once(url string, driver db.Driver) ! {
+	// The copy is rebuilt, and seeded, whatever an earlier run left.
+	name := db.database_name(url)
+	for n in 1 .. 5 {
+		mut stale := driver.open(db.Options{
+			url:    db.with_database_name(url, '${name}_test_${n}')
+			scheme: url.all_before(':')
+		}) or { continue }
+		stale.exec("update laraveltest_build set binary_sha256 = 'an earlier build'", []db.Value{}) or {}
+		stale.close()
+	}
+	runs := &Runs{}
+	opts := laravel.Options{
+		...options(url, driver)
+		seeders: [
+			laravel.Seeder{
+				name: 'accounts'
+				run:  fn [runs] (ctx context.Context) ! {
+					mut counted := unsafe { runs }
+					counted.n++
+					seed_accounts(ctx)!
+				}
+			},
+		]
+	}
+	first := laraveltest.new(opts, refresh_database: true, seed_once: ['accounts'])
+	first.post('/accounts', {
+		'email': 'one@example.com'
+	}).assert_status(201)
+	first.assert_database_count('accounts', 3)
+
+	// The seeded rows are committed, so the next test starts with them,
+	// without the first test's.
+	second := laraveltest.new(opts, refresh_database: true, seed_once: ['accounts'])
+	second.assert_database_has('accounts', {
+		'email': 'taylor@example.com'
+	}).assert_database_count('accounts', 2)
+	check(runs.n == 1, 'the seeder ran ${runs.n} times, want once')!
+
+	// Every test of the program seeds the copy the same way.
+	if _ := laraveltest.try_new(opts, refresh_database: true) {
+		return error('FAILED: a test without seed_once used the seeded copy')
+	} else {
+		want := 'laraveltest: preparing the test database: this test seeds the database once with no seeders, but an earlier test of the program seeded it with `accounts`; give every test of a program the same seed_once, such as in a shared helper'
+		check(err.msg() == want, 'the failure is ${err.msg()}')!
+	}
+}

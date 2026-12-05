@@ -14,6 +14,7 @@ fn test_the_test_client_on_mysql() {
 		return
 	}
 	clientsuite.run(db.with_database_name(url, 'laravel_app_my'), mysql.driver)!
+	clientsuite.run_seed_once(db.with_database_name(url, 'laravel_seed_my'), mysql.driver)!
 }
 
 fn test_the_test_client_on_mariadb() {
@@ -23,4 +24,5 @@ fn test_the_test_client_on_mariadb() {
 		return
 	}
 	clientsuite.run(db.with_database_name(url, 'laravel_app_ma'), mysql.driver)!
+	clientsuite.run_seed_once(db.with_database_name(url, 'laravel_seed_ma'), mysql.driver)!
 }

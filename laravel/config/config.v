@@ -1,6 +1,7 @@
 module config
 
 import context
+import time
 import laravel.crypt
 
 // The environments Laravel knows by name. APP_ENV may hold any name, such
@@ -53,6 +54,9 @@ pub mut:
 	write_url  string
 	read_hosts []string
 	sticky     bool = true
+	// max_lifetime is how long a pooled connection stays open before the
+	// pool replaces it; zero keeps it open.
+	max_lifetime time.Duration
 }
 
 // Database holds the default database, read from DATABASE_URL and
@@ -73,6 +77,9 @@ pub mut:
 	// init holds statements to run on each new connection to the
 	// default database.
 	init []string
+	// max_lifetime is how long a pooled connection to the default
+	// database stays open before the pool replaces it; zero keeps it open.
+	max_lifetime time.Duration
 	// time_precision is how many digits of a second the default database
 	// keeps in a time, from DB_TIME_PRECISION: 6 unless you set it. Queries
 	// truncate the times they write to it, and the schema builder's time

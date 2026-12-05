@@ -24,6 +24,19 @@ pub:
 	// must and rebuilds when the tests change. A DATABASE_URL in env here
 	// is used as it is, after running its pending migrations.
 	refresh_database bool
+	// seed_once runs the seeders it names, or every seeder when it names
+	// none (as db:seed does), once whenever refresh_database rebuilds the
+	// test program's copy of the database:
+	//
+	//	client := laraveltest.new(bootstrap.options(), refresh_database: true, seed_once: ['roles'])
+	//
+	// Their rows are committed into the copy, so every test starts with
+	// them, and the seeders run again only when the tests change. Since the
+	// copy is seeded once, give every test of a program the same seed_once,
+	// such as in a shared helper: a test that names other seeders fails, as
+	// does one without refresh_database. On SQLite, or with a DATABASE_URL
+	// in env, the seeders run inside each test's transaction instead.
+	seed_once ?[]string
 	// keep_clients leaves the clients made before this one open. On a
 	// server database, a new client otherwise ends the earlier ones of the
 	// test program, whose open transactions would hold locks the new test
@@ -43,11 +56,24 @@ mut:
 // new builds the application from opts for a test. A startup problem fails
 // the test with every problem listed.
 pub fn new(opts laravel.Options, setup Setup) &Client {
+	return try_new(opts, setup) or { panic(err.msg()) }
+}
+
+// try_new is new, returning what stops the client being built, such as a
+// startup problem or a test database it can't prepare, instead of failing
+// the test. A test of your own test helpers can check that message.
+pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 	mut env := opts.env.clone()
 	for k, v in setup.env {
 		env[k] = v
 	}
 	mut on_server := false
+	mut seeded_once := false
+	if _ := setup.seed_once {
+		if !setup.refresh_database {
+			return error('laraveltest: seed_once seeds the test database, so set refresh_database too')
+		}
+	}
 	if setup.refresh_database {
 		// A database the test names itself is used as it is.
 		named := 'DATABASE_URL' in setup.env
@@ -64,12 +90,13 @@ pub fn new(opts laravel.Options, setup Setup) &Client {
 			}
 			if named {
 				migrate_once(configured, opts, env) or {
-					panic('laraveltest: preparing the test database: ${err.msg()}')
+					return error('laraveltest: preparing the test database: ${err.msg()}')
 				}
 			} else {
-				env['DATABASE_URL'] = claim_copy(configured, opts, env) or {
-					panic('laraveltest: preparing the test database: ${err.msg()}')
+				env['DATABASE_URL'] = claim_copy(configured, opts, env, setup.seed_once) or {
+					return error('laraveltest: preparing the test database: ${err.msg()}')
 				}
+				seeded_once = true
 			}
 		}
 	}
@@ -77,19 +104,31 @@ pub fn new(opts laravel.Options, setup Setup) &Client {
 		...opts
 		env:     env
 		testing: true
-	}) or { panic(err.msg()) }
+	})!
 	mut client := &Client{
 		app: app
 	}
 	if setup.refresh_database {
 		if !on_server {
-			app.migrate(app.context()) or { panic('laraveltest: migrating the test database: ${err.msg()}') }
+			app.migrate(app.context()) or {
+				app.close()
+				return error('laraveltest: migrating the test database: ${err.msg()}')
+			}
 		}
 		client.tx = in_transaction(mut app) or {
-			panic('laraveltest: beginning the test\'s transaction: ${err.msg()}')
+			app.close()
+			return error('laraveltest: beginning the test\'s transaction: ${err.msg()}')
 		}
 		if on_server {
 			remember_client(client)
+		}
+		if names := setup.seed_once {
+			if !seeded_once {
+				app.seed(app.context(), ...names) or {
+					client.close()
+					return error('laraveltest: seeding the test database: ${err.msg()}')
+				}
+			}
 		}
 	}
 	return client
@@ -381,6 +420,15 @@ pub fn (r CommandResult) assert_output_contains(s string) CommandResult {
 pub fn (r CommandResult) assert_output_missing(s string) CommandResult {
 	if r.stdout.contains(s) {
 		panic('expected the command\'s output not to contain "${s}", got:\n${r.stdout}')
+	}
+	return r
+}
+
+// assert_error_output checks that the command's messages on standard error
+// are exactly s.
+pub fn (r CommandResult) assert_error_output(s string) CommandResult {
+	if r.stderr != s {
+		panic('expected the command\'s error output to be "${s}", got:\n${r.stderr}')
 	}
 	return r
 }

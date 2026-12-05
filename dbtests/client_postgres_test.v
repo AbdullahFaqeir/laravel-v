@@ -14,4 +14,5 @@ fn test_the_test_client_on_postgres() {
 		return
 	}
 	clientsuite.run(db.with_database_name(url, 'laravel_app_pg'), postgres.driver)!
+	clientsuite.run_seed_once(db.with_database_name(url, 'laravel_seed_pg'), postgres.driver)!
 }

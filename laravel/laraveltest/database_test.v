@@ -7,6 +7,7 @@ import os
 import laravel
 import laravel.config
 import laravel.db
+import laravel.log
 import laravel.db.sqlite
 import laravel.routing
 import laravel.schema
@@ -401,6 +402,9 @@ fn test_schema_dump_squashes_migrations_and_migrate_loads_it() {
 	os.write_file(os.join_path(dir, '2026_01_01_000000_create_subscribers_table.v'), 'module migrations\n')!
 	os.write_file(os.join_path(dir, '2026_01_02_000000_add_notes_to_subscribers.v'), 'module migrations\n')!
 	os.write_file(os.join_path(dir, 'migrations.v'), "module migrations\n\nimport laravel.db\n\npub const all = [\n\tdb.Migration{\n\t\tname: '2026_01_01_000000_create_subscribers_table'\n\t\trun:  create_subscribers_table\n\t},\n]\n")!
+	embedding := os.join_path(root, 'database', 'schema', 'schema.v')
+	os.mkdir_all(os.dir(embedding))!
+	os.write_file(embedding, 'module schema\n\npub const dumps = map[string]string{}\n')!
 	c := new(laravel.Options{
 		...db_options()
 		root: root
@@ -415,6 +419,8 @@ fn test_schema_dump_squashes_migrations_and_migrate_loads_it() {
 	assert contents.contains('subscribers') && contents.contains('2026_01_02_000000_add_notes_to_subscribers')
 	assert os.ls(dir)! == ['migrations.v']
 	assert os.read_file(os.join_path(dir, 'migrations.v'))!.contains('pub const all = []db.Migration{}')
+	// database/schema/schema.v now embeds the dump in the next build
+	assert os.read_file(embedding)!.contains("pub const dumps = {\n\t'default-schema.sql': \$embed_file('default-schema.sql').to_string()\n}\n")
 	// make:migration adds to the emptied list
 	c.command('make:migration create_posts_table').assert_successful()
 	assert os.read_file(os.join_path(dir, 'migrations.v'))!.contains('pub const all = [\n\tdb.Migration{')
@@ -445,4 +451,141 @@ fn test_schema_dump_squashes_migrations_and_migrate_loads_it() {
 	fresh.command('migrate:status').assert_successful().assert_output_contains('2026_02_01_000000_create_plans_table').assert_output_missing('create_subscribers_table').assert_error_output_contains('2 migrations are squashed into the schema dump.')
 	// a dump named on the command line that doesn't exist: the migrations run
 	fresh.command('migrate --schema-path=database/schema/missing.sql').assert_successful().assert_error_output_contains('No pending migrations found.')
+}
+
+fn test_migrate_loads_the_embedded_or_given_dump() {
+	root := os.join_path(os.temp_dir(), 'lv_embedded_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'given.sql'), 'create table ferries (id integer primary key);\ncreate table migrations (id integer primary key autoincrement, migration varchar not null, batch integer not null);\ninsert into migrations (migration, batch) values (\'2026_01_01_000000_create_subscribers_table\', 1);\n')!
+	embedded := {
+		// The .dump file takes the place of the .sql file, and another
+		// connection's dump isn't the default connection's.
+		'default-schema.dump':  'create table flights (id integer primary key);\n'
+		'default-schema.sql':   'create table trains (id integer primary key);\n'
+		'reporting-schema.sql': 'create table buses (id integer primary key);\n'
+		'sqlite-schema.sql':    'create table ships (id integer primary key);\n'
+	}
+	opts := laravel.Options{
+		...db_options()
+		root:   root
+		schema: embedded
+	}
+	tables := fn (c &Client) string {
+		return db.select[string](c.context(), "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name") or {
+			[err.msg()]
+		}.join(' ')
+	}
+	c := new(opts, env: {
+		'DATABASE_URL': 'sqlite::memory:'
+	})
+	c.command('migrate').assert_successful().assert_error_output_contains('Loading schema dump `database/schema/default-schema.dump`...')
+	assert tables(c) == 'flights migrations subscribers'
+
+	// --schema-path reads the file, and --schema-only runs no migrations
+	given := new(opts, env: {
+		'DATABASE_URL': 'sqlite::memory:'
+	})
+	given.command('migrate:fresh --schema-path=given.sql --schema-only').assert_successful().assert_error_output('Dropping all tables...\nLoading schema dump `given.sql`...\n')
+	assert tables(given) == 'ferries migrations'
+
+	// a test's database loads the dump too
+	tested := new(opts, refresh_database: true)
+	assert tables(tested) == 'flights migrations subscribers'
+}
+
+// seed_once on SQLite, where each client has its own database. The copies
+// that server databases share are tested in dbtests.
+
+@[heap]
+struct SeederRuns {
+mut:
+	n int
+}
+
+fn counted_options(runs &SeederRuns) laravel.Options {
+	return laravel.Options{
+		...db_options()
+		seeders: [
+			laravel.Seeder{
+				name: 'subscribers'
+				run:  fn [runs] (ctx context.Context) ! {
+					mut counted := unsafe { runs }
+					counted.n++
+					seed_subscribers(ctx)!
+				}
+			},
+		]
+	}
+}
+
+fn test_seed_once_seeds_each_client_on_sqlite() {
+	runs := &SeederRuns{}
+	for _ in 0 .. 2 {
+		client := new(counted_options(runs), refresh_database: true, seed_once: []string{})
+		client.assert_database_count('subscribers', 40)
+	}
+	assert runs.n == 2, 'the seeder ran ${runs.n} times, want once for each client'
+}
+
+fn test_seed_once_names_its_seeders() {
+	runs := &SeederRuns{}
+	client := new(counted_options(runs), refresh_database: true, seed_once: ['subscribers'])
+	client.assert_database_count('subscribers', 40)
+	assert runs.n == 1
+
+	if _ := try_new(counted_options(runs), refresh_database: true, seed_once: ['nope']) {
+		assert false, 'a seeder that isn\'t defined was seeded'
+	} else {
+		assert err.msg() == "laraveltest: seeding the test database: seeder `nope` isn't defined; the seeders are `subscribers`"
+	}
+}
+
+fn test_seed_once_needs_refresh_database() {
+	runs := &SeederRuns{}
+	if _ := try_new(counted_options(runs), seed_once: ['subscribers']) {
+		assert false, 'seed_once worked without refresh_database'
+	} else {
+		assert err.msg() == 'laraveltest: seed_once seeds the test database, so set refresh_database too'
+	}
+	assert runs.n == 0
+}
+
+fn test_describe_seeders() {
+	assert describe_seeders(none) == 'no seeders'
+	assert describe_seeders([]string{}) == 'every seeder'
+	assert describe_seeders(['roles', 'users']) == '`roles`, `users`'
+}
+
+fn test_a_changed_dump_changes_the_build() {
+	dumps := {
+		'default-schema.sql': 'create table a (id integer);'
+	}
+	a := this_build('/nonexistent-laravel-root', dumps)!
+	b := this_build('/nonexistent-laravel-root', {
+		'default-schema.sql': 'create table b (id integer);'
+	})!
+	assert a.binary_sha256 != b.binary_sha256, 'a changed dump in the binary changes the build'
+	assert a.binary_sha256 == this_build('/nonexistent-laravel-root', dumps)!.binary_sha256
+}
+
+@[heap]
+struct LoggedLines {
+mut:
+	lines []string
+}
+
+fn test_the_application_logger_logs_its_statements() {
+	logged := &LoggedLines{}
+	c := new(laravel.Options{
+		...db_options()
+		logger: log.new(log.text_handler(fn [logged] (line string) {
+			mut lines := unsafe { logged }
+			lines.lines << line
+		}, .debug))
+	}, refresh_database: true)
+	c.seed()
+	assert logged.lines.any(it.contains('msg=query sql="insert into \\"subscribers\\"')), 'the logger logged ${logged.lines}'
 }

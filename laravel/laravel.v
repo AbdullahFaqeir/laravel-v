@@ -9,6 +9,7 @@ import laravel.container
 import laravel.crypt
 import laravel.date
 import laravel.db
+import laravel.log
 import laravel.foundation
 import laravel.middleware
 import laravel.routing
@@ -76,7 +77,20 @@ pub:
 	// as sqlite.driver. DATABASE_URL picks one by its scheme.
 	drivers    []db.Driver
 	migrations []db.Migration
-	seeders    []Seeder
+	// schema holds the schema dumps that schema:dump writes, by file name,
+	// typically embedded in the binary by database/schema as schema.dumps.
+	// A dump is named for its connection, such as default-schema.sql, and
+	// a .dump file takes the place of a .sql file for the same connection.
+	// migrate loads a connection's dump into a database that has run no
+	// migrations, before the migrations that are still pending. A
+	// connection without a dump here reads its dump from database/schema
+	// on disk.
+	schema  map[string]string
+	seeders []Seeder
+	// logger receives what the application logs: for now, the statements
+	// of its database connections, at the debug level. Logging from
+	// LOG_CHANNEL, request logs and reported errors are still to come.
+	logger &log.Logger = unsafe { nil }
 }
 
 // services_of reads your application's services from a request or context:
@@ -96,6 +110,7 @@ pub mut:
 	migrations []db.Migration
 	seeders    []Seeder
 	drivers    []db.Driver
+	schema     map[string]string
 mut:
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
@@ -172,7 +187,7 @@ pub fn new(opts Options) !&Application {
 	// The framework's own services come first, so a provider or the
 	// application can replace one.
 	registrar.services.instance[date.Clock](date.new_clock())
-	settings := database_settings(app.config.database, opts.drivers, root)
+	settings := database_settings(app.config.database, opts.drivers, root, opts.logger)
 	mut database_problems := db.check(settings)
 	if app.config.database.default != '' && settings.default !in settings.connections {
 		database_problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
@@ -307,6 +322,7 @@ pub fn new(opts Options) !&Application {
 		migrations: migrations
 		seeders:    seeders
 		drivers:    opts.drivers
+		schema:     opts.schema
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)
