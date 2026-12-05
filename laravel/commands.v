@@ -80,7 +80,7 @@ fn (b Builtin) description() string {
 fn (b Builtin) run(_ context.Context, mut _ console.Console) ! {}
 
 fn builtin_commands() []console.Command {
-	return [
+	mut all := [
 		console.Command(Builtin{'serve', 'Serve the application (--host, --port)'}),
 		Builtin{'list', 'List the available commands'},
 		Builtin{'route:list', 'List the registered routes'},
@@ -96,11 +96,18 @@ fn builtin_commands() []console.Command {
 		Builtin{'cache:clear', 'Clear the application cache (STORE: the store to clear, or CACHE_STORE\'s)'},
 		Builtin{'cache:prune', 'Prune expired cache entries (STORE: the store to prune, or CACHE_STORE\'s)'},
 	]
+	for b in queue_builtins() {
+		all << console.Command(b)
+	}
+	return all
 }
 
 fn (mut a Application) run_builtin(name string, ctx context.Context, mut c console.Console) int {
 	if name.starts_with('migrate') || name.starts_with('db:') || name in ['make:migration', 'schema:dump'] {
 		return a.database_command(name, ctx, mut c)
+	}
+	if name.starts_with('queue:') {
+		return a.queue_command(name, ctx, mut c)
 	}
 	match name {
 		'list' {
