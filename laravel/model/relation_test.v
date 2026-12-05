@@ -1364,3 +1364,232 @@ fn (o OptionalStamps) stamps() Stamps {
 		updated_at: o.updated_at
 	}
 }
+
+fn test_create_related_sets_the_keys_that_link_the_models() {
+	for b in blogs() {
+		ctx := b.ctx
+		// The Go port's test also checks the Created events, which wait for
+		// the event package.
+		mut comment := Comment{
+			user_id: b.nuno.id
+			body:    'First!'
+		}
+		create_related(ctx, b.second, 'comments', mut comment)!
+		assert comment.id != 0 && comment.article_id == b.second.id
+
+		mut profile := Profile{
+			bio: 'Pest'
+		}
+		create_related(ctx, b.nuno, 'profile', mut profile)!
+		assert profile.user_id == b.nuno.id
+
+		// authored matches author_email with the user's email, not an id.
+		mut authored := Article{
+			user_id: b.taylor.id
+			title:   'By email'
+		}
+		create_related(ctx, b.nuno, 'authored', mut authored)!
+		assert authored.author_email == b.nuno.email
+
+		mut laravel := Tag{
+			name: 'laravel'
+		}
+		create_related(ctx, b.second, 'tags', mut laravel)!
+		assert laravel.id != 0
+		assert tags_of(ctx, b.second, 'tags') == ['laravel']
+		mut label := Tag{
+			name: 'label'
+		}
+		create_related(ctx, b.second, 'labels', mut label)!
+		label_ids := db.table('modeltest_labels').where('post_id', '=', b.second.id).pluck[i64](ctx, 'label_id')!
+		assert label_ids == [label.id]
+
+		mut comments := [Comment{
+			user_id: b.taylor.id
+			body:    'One'
+		}, Comment{
+			user_id: b.nuno.id
+			body:    'Two'
+		}]
+		create_many_related(ctx, b.guest, 'comments', mut comments)!
+		assert comments[0].article_id == b.guest.id && comments[1].article_id == b.guest.id
+		assert comments[1].id != 0
+
+		// When the join row can't be inserted, the tag rolls back with it.
+		db.exec(ctx, 'drop table modeltest_labels')!
+		mut lost := Tag{
+			name: 'lost'
+		}
+		hello := b.hello
+		assert failure(fn [ctx, hello, mut lost] () ! {
+			create_related(ctx, hello, 'labels', mut lost)!
+		}) != ''
+		assert !query[Tag]().where('name', '=', 'lost').exists(ctx)!
+
+		assert failure(fn [ctx] () ! {
+			mut empty := Comment{}
+			create_related(ctx, Article{}, 'comments', mut empty)!
+		}).contains('model.create')
+	}
+}
+
+fn test_associate_sets_the_foreign_key_and_the_parent() {
+	for b in blogs() {
+		ctx := b.ctx
+		mut comment := Comment{
+			article_id: b.hello.id
+			body:       'Moved'
+		}
+		assert associated(comment, 'user')! == false
+		associate(mut comment, 'user', b.abigail)!
+		assert comment.user_id == b.abigail.id && name_of_user(comment.user) == 'Abigail'
+		assert associated(comment, 'user')!
+		create(ctx, mut comment)!
+		assert query[Comment]().where('body', '=', 'Moved').first(ctx)!.user_id == b.abigail.id
+
+		// A user without an id leaves the key empty.
+		associate(mut comment, 'user', User{})!
+		assert comment.user_id == 0 && !associated(comment, 'user')!
+
+		// author is matched by email.
+		mut article := Article{}
+		associate(mut article, 'author', b.nuno)!
+		assert article.author_email == b.nuno.email
+
+		mut note := Comment{}
+		relate(b.second, 'comments', mut note)!
+		assert note.article_id == b.second.id
+	}
+}
+
+fn test_relationship_mistakes_are_errors_with_the_fix() {
+	ctx := connections()[0]
+	article := Article{
+		id: 1
+	}
+	cases := {
+		'unknown':                                     fn [ctx] () ! {
+			query[Article]().with(['coments']).get(ctx)!
+		}
+		'unknown nested':                              fn [ctx] () ! {
+			query[Article]().with(['comments.author']).get(ctx)!
+		}
+		'none':                                        fn [ctx] () ! {
+			query[Profile]().has('comments').get(ctx)!
+		}
+		'no count field':                              fn [ctx] () ! {
+			query[Article]().with_count(['tags']).get(ctx)!
+		}
+		'wrong builder':                               fn [ctx] () ! {
+			with_query(query[Article](), 'comments', rusty).get(ctx)!
+		}
+		'attach to has many':                          fn [ctx, article] () ! {
+			attach(ctx, article, 'comments', [1])!
+		}
+		'join row in a model query':                   fn [ctx] () ! {
+			query[ArticleTag]().get(ctx)!
+		}
+		'join row in a write':                         fn [ctx] () ! {
+			mut joined := ArticleTag{}
+			create(ctx, mut joined)!
+		}
+		'join row through has many':                   fn [ctx] () ! {
+			query[JoinedComments]().get(ctx)!
+		}
+		'join row through a relationship without one': fn [ctx] () ! {
+			related[ArticleTag, User](User{
+				id: 1
+			}, 'articles').get(ctx)!
+		}
+		'create through belongs to':                   fn [ctx, article] () ! {
+			mut user := User{}
+			create_related(ctx, article, 'user', mut user)!
+		}
+		'create the wrong model':                      fn [ctx, article] () ! {
+			mut tag := Tag{}
+			create_related(ctx, article, 'comments', mut tag)!
+		}
+		'create through a through relationship':       fn [ctx] () ! {
+			mut comment := Comment{}
+			create_related(ctx, User{
+				id: 1
+			}, 'article_comments', mut comment)!
+		}
+		'missing scope':                               fn [ctx] () ! {
+			query[ScopeMissing]().has('posts').get(ctx)!
+		}
+		'of_many':                                     fn [ctx] () ! {
+			query[OfManyBroken]().get(ctx)!
+		}
+		'through a belongs_to':                        fn [ctx] () ! {
+			query[ThroughBroken]().has('authors').get(ctx)!
+		}
+		'no aggregate field':                          fn [ctx] () ! {
+			query[Article]().with_sum('comments', 'id').get(ctx)!
+		}
+		'aggregate field type':                        fn [ctx] () ! {
+			query[AvgBroken]().get(ctx)!
+		}
+		'count operator':                              fn [ctx] () ! {
+			query[User]().has_count('articles', 'like', 2).get(ctx)!
+		}
+		'wrong field type':                            fn [ctx] () ! {
+			query[Broken]().get(ctx)!
+		}
+	}
+	wants := {
+		'unknown':                                     'model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels, taggings, stamped, pinned_tags'
+		'unknown nested':                              'model: Comment has no relationship "author": its relationships are user'
+		'none':                                        'model: Profile has no relationship "comments": it has none, so mark a field such as `comments ?[]Comment @[laravel.model.HasMany]`'
+		'no count field':                              "model: Article's tags has no count field: add `tags_count ?int @[laravel.model.WithCount]`"
+		'wrong builder':                               "model: Article's comments are Comment models, but with_query was given a function of a model.Builder[Tag]"
+		'attach to has many':                          "model: attach writes a join table, but Article's comments is a HasMany relationship, not BelongsToMany, MorphToMany, or MorphedByMany"
+		'join row in a model query':                   "model: ArticleTag holds a Tag with its join row, so it's read through the relationship that joins them, with model.related[ArticleTag, ...] or with"
+		'join row in a write':                         'model: create takes a model, but ArticleTag holds a Tag with its join row: pass the Tag it embeds, such as x.Tag'
+		'join row through has many':                   'model: JoinedComments.taggings is a HasMany relationship, but ArticleTag holds a join row, which only a BelongsToMany relationship has'
+		'join row through a relationship without one': "model: User's articles are Article models, but related was given a function of a model.Builder[ArticleTag]"
+		'create through belongs to':                   "model: create_related creates a model whose row refers to the Article, but Article's user is the Article's foreign key: create the User with model.create, then set the key"
+		'create the wrong model':                      "model: Article's comments are Comment models, but create_related was given a Tag"
+		'create through a through relationship':       "model: create_related writes through User's article_comments, but a through relationship only reads: write through Article's comments relationship instead"
+		'missing scope':                               "model: ScopeMissing.posts's attribute has the option scope: featured, so Article has the method `fn (m Article) scope(name string, q model.Builder[Article]) ?model.Builder[Article]` that returns the query for 'featured'"
+		'of_many':                                     "model: OfManyBroken.latest's attribute has the option of_many: newest, but of_many is latest, oldest, max:column, or min:column"
+		'through a belongs_to':                        "model: ThroughBroken.authors reaches its models through Article's user, which is a BelongsTo relationship, but a through relationship reaches them through HasOne, HasMany, MorphOne, or MorphMany relationships without of_many"
+		'no aggregate field':                          "model: Article has no field for the sum of its comments: add a field marked @[laravel.model.WithSum(of: 'comments.id')]"
+		'aggregate field type':                        "model: AvgBroken.average is marked @[laravel.model.WithAvg(of: 'articles.votes')], so it's a float or an optional one"
+		'count operator':                              'model: a count compares with =, <>, <, <=, >, or >=, not "like"'
+		'wrong field type':                            "model: Broken.owner is a BelongsTo relationship, so it's an optional reference to a model, such as ?&User"
+	}
+	for name, use in cases {
+		assert failure(use) == wants[name], name
+	}
+}
+
+// Broken has a relationship field of the wrong type.
+struct Broken {
+	id    i64
+	owner User @[laravel.model.BelongsTo]
+}
+
+// ScopeMissing names a scope that Article doesn't have. (Profile has no
+// scope method at all, so the Go port's Post becomes Article here.)
+struct ScopeMissing {
+	id    i64
+	posts ?[]Article @[laravel.model.HasMany(scope: 'featured')]
+}
+
+struct OfManyBroken {
+	id     i64
+	latest ?&Article @[laravel.model.HasOne(of_many: 'newest')]
+}
+
+struct ThroughBroken {
+	id       i64
+	articles ?[]Article @[laravel.model.HasMany]
+	authors  ?[]User    @[laravel.model.HasManyThrough(through: 'articles.user')]
+}
+
+struct AvgBroken {
+	id       i64
+	articles ?[]Article @[laravel.model.HasMany]
+	average  string     @[laravel.model.WithAvg(of: 'articles.votes')]
+}
