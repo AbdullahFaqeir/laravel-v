@@ -3,6 +3,7 @@ module routing
 import net.urllib
 import os
 import strings
+import laravel.head
 import laravel.web
 
 struct Entry {
@@ -150,9 +151,13 @@ fn (route &Route) build() web.Handler {
 	guarded := route.constrained(web.through(inner, route.stack()))
 	info := route.info()
 	limits := route.scope.limits
-	return fn [guarded, info, limits] (mut r web.Request) web.Response {
+	heads := route.scope.heads.clone()
+	return fn [guarded, info, limits, heads] (mut r web.Request) web.Response {
 		r.set_route(info)
 		r.set_limits(r.limits().merged(limits))
+		for h in heads {
+			head.merge(r, h)
+		}
 		return guarded(mut r)
 	}
 }

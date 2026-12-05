@@ -4,6 +4,8 @@
 // two routes could answer the same request with neither more specific.
 module routing
 
+import laravel.head
+import laravel.inertia
 import laravel.web
 
 struct Scope {
@@ -16,6 +18,7 @@ mut:
 	json       bool
 	group      string
 	limits     web.Limits // zero fields keep the defaults
+	heads      []head.Head
 }
 
 fn (s &Scope) clone() Scope {
@@ -28,6 +31,7 @@ fn (s &Scope) clone() Scope {
 		json:       s.json
 		group:      s.group
 		limits:     s.limits
+		heads:      s.heads.clone()
 	}
 }
 
@@ -119,6 +123,19 @@ pub fn (rt &Router) labelled(group string) &Router {
 	return d
 }
 
+// with_head returns a router that merges h into the <head> of every route
+// it registers, such as robots rules for an admin section:
+//
+//	mut admin := route.prefix('/admin').with_head(head.Head{robots: 'noindex, nofollow'})
+//
+// A route's own head wins over its router's, and head.merge in a handler
+// wins over both.
+pub fn (rt &Router) with_head(h head.Head) &Router {
+	mut scoped := rt.derive()
+	scoped.scope.heads << h
+	return scoped
+}
+
 // group registers routes through a function, to indent them under their
 // shared settings.
 pub fn (rt &Router) group(register fn (mut route Router)) {
@@ -198,6 +215,15 @@ pub fn (mut rt Router) view[T](uri string, name string, data T) &Route {
 	})
 }
 
+// inertia answers GET requests with an Inertia page component and no
+// props, for a page that needs no handler of its own:
+// route.inertia('/about', 'About'). The route needs inertia.Middleware.
+pub fn (mut rt Router) inertia(uri string, component string) &Route {
+	return rt.get(uri, fn [component] (mut r web.Request) web.Response {
+		return inertia.render(component)
+	})
+}
+
 // fallback answers requests under this router's prefix that no route and
 // no public file answers.
 pub fn (mut rt Router) fallback(handler web.Handler) &Route {
@@ -260,6 +286,13 @@ pub fn (mut route Route) where(param string, constraint Constraint) &Route {
 // for an upload: route.post('/videos', store).limits(web.Limits{uploads: 512 << 20}).
 pub fn (mut route Route) limits(limits web.Limits) &Route {
 	route.scope.limits = route.scope.limits.merged(limits)
+	return route
+}
+
+// with_head merges h into the route's <head>, over its router's:
+// route.view('/contact', 'contact', web.nothing).with_head(head.Head{title: 'Contact Us'}).
+pub fn (mut route Route) with_head(h head.Head) &Route {
+	route.scope.heads << h
 	return route
 }
 

@@ -110,6 +110,17 @@ pub mut:
 	log      Log
 	cloud    LaravelCloud
 	session  Session
+	inertia  Inertia
+}
+
+// Inertia holds the server-side rendering settings of Inertia pages.
+pub struct Inertia {
+pub mut:
+	// ssr renders Inertia pages on the server, from INERTIA_SSR.
+	ssr bool
+	// ssr_url is the address of the SSR server, without a trailing slash,
+	// from INERTIA_SSR_URL: http://127.0.0.1:13714 by default.
+	ssr_url string = 'http://127.0.0.1:13714'
 }
 
 // Hashing holds the password hashing configuration.
@@ -192,6 +203,10 @@ pub fn from_env(mut env Env) Config {
 		}
 		log:      log_from_env(mut env)
 		session:  session_from_env(mut env, name)
+		inertia:  Inertia{
+			ssr:     env.bool('INERTIA_SSR', false)
+			ssr_url: env.string('INERTIA_SSR_URL', 'http://127.0.0.1:13714').trim_right('/')
+		}
 		cloud:    LaravelCloud{
 			socket: env.string('LARAVEL_CLOUD_LOG_SOCKET', 'unix:///tmp/cloud-init.sock')
 		}

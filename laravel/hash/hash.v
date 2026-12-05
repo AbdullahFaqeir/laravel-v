@@ -32,7 +32,7 @@ pub const min_rounds = 4
 pub const max_rounds = 31
 
 // TooLong is the error of a password longer than max_bytes. A handler
-// that fails with it answers 422 Unprocessable Entity.
+// that fails with it answers 422 Unprocessable Content.
 pub struct TooLong {
 	Error
 }
