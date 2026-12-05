@@ -278,3 +278,25 @@ pub fn string_rest_args(state &State, values []Value) ![]string {
 	}
 	return rv
 }
+
+// split_kwargs splits a call's arguments into its positional arguments and
+// its keyword arguments, which come last.
+pub fn split_kwargs(args []Value) ([]Value, &Kwargs) {
+	if args.len > 0 {
+		if k := extract_kwargs(args.last()) {
+			return args[..args.len - 1], k
+		}
+	}
+	return args, empty_kwargs()
+}
+
+// keys lists the keyword arguments' names.
+pub fn (k &Kwargs) keys() []string {
+	mut names := []string{}
+	for key in k.m.keys {
+		if s := key.as_str() {
+			names << s
+		}
+	}
+	return names
+}

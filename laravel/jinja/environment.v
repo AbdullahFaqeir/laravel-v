@@ -1,5 +1,7 @@
 module jinja
 
+import sync
+
 // The environment: templates, filters, tests and globals, as MiniJinja's.
 
 const max_recursion_depth = 500
@@ -32,6 +34,9 @@ pub mut:
 	loader                  ?LoaderFn
 mut:
 	templates map[string]&CompiledTemplate
+	// mu guards templates, so one environment may render for several
+	// threads, each loading the templates it needs.
+	mu &sync.RwMutex = sync.new_rwmutex()
 }
 
 // new_environment returns an environment with the built-in filters,
@@ -66,15 +71,21 @@ pub fn default_auto_escape_callback(name string) AutoEscape {
 // add_template compiles a template and keeps it under a name.
 pub fn (mut e Environment) add_template(name string, source string) ! {
 	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	e.mu.lock()
 	e.templates[name] = t
+	e.mu.unlock()
 }
 
 pub fn (mut e Environment) remove_template(name string) {
+	e.mu.lock()
 	e.templates.delete(name)
+	e.mu.unlock()
 }
 
 pub fn (mut e Environment) clear_templates() {
+	e.mu.lock()
 	e.templates = map[string]&CompiledTemplate{}
+	e.mu.unlock()
 }
 
 pub fn (mut e Environment) set_loader(f LoaderFn) {
@@ -100,10 +111,13 @@ pub fn (mut e Environment) add_global(name string, value Value) {
 // get_template returns a template by name, loading and compiling it with
 // the loader the first time.
 pub fn (mut e Environment) get_template(name string) !&Template {
-	if t := e.templates[name] {
+	e.mu.rlock()
+	cached := e.templates[name] or { unsafe { nil } }
+	e.mu.runlock()
+	if cached != unsafe { nil } {
 		return &Template{
 			env:      e
-			compiled: t
+			compiled: cached
 		}
 	}
 	loader := e.loader or { return new_not_found(name) }
@@ -111,8 +125,14 @@ pub fn (mut e Environment) get_template(name string) !&Template {
 	if !found {
 		return new_not_found(name)
 	}
-	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
-	e.templates[name] = t
+	compiled := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	// Another thread may have loaded it meanwhile; the first one stays.
+	e.mu.lock()
+	t := e.templates[name] or {
+		e.templates[name] = compiled
+		compiled
+	}
+	e.mu.unlock()
 	return &Template{
 		env:      e
 		compiled: t
@@ -234,8 +254,18 @@ fn (e &Environment) debug(depth int) string {
 	return lines.join('\n')
 }
 
+fn (e &Environment) template_copy() map[string]&CompiledTemplate {
+	e.mu.rlock()
+	defer {
+		e.mu.runlock()
+	}
+	return e.templates.clone()
+}
+
 fn (e &Environment) template_names() []string {
+	e.mu.rlock()
 	mut names := e.templates.keys()
+	e.mu.runlock()
 	names.sort()
 	return names
 }
@@ -284,7 +314,7 @@ pub fn (e &Environment) clone() &Environment {
 		unknown_method_callback: e.unknown_method_callback
 		path_join_callback:      e.path_join_callback
 		loader:                  e.loader
-		templates:               e.templates.clone()
+		templates:               e.template_copy()
 	}
 }
 

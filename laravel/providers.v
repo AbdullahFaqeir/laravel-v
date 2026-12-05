@@ -5,6 +5,7 @@ import laravel.console
 import laravel.container
 import laravel.db
 import laravel.event
+import laravel.view
 
 // ServiceProvider is the entry point for everything a package adds to an
 // application. A package exposes one, and the application lists it in the
@@ -58,6 +59,7 @@ mut:
 	migrations []db.Migration
 	seeders    []Seeder
 	listeners  []event.Listener
+	views      []fn (mut v view.Config, cfg &config.Config)
 }
 
 // config is the application's final configuration, after every provider's
@@ -169,6 +171,16 @@ pub fn (mut r Registrar) seeders(seeders []Seeder) {
 
 // listeners adds a package's event listeners, which run before the
 // application's own.
+// views configures the application's views, such as to register a
+// package's views under a namespace, or a filter its views use:
+//
+//	app.views(fn (mut v view.Config, _ &config.Config) {
+//		v.namespace('billing', view.Embedded{dir: 'resources/views', files: files})
+//	})
+pub fn (mut r Registrar) views(configure fn (mut v view.Config, cfg &config.Config)) {
+	r.views << configure
+}
+
 pub fn (mut r Registrar) listeners(listeners ...event.Listener) {
 	r.listeners << listeners
 }

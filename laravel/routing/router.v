@@ -190,6 +190,14 @@ fn (mut rt Router) redirect_with(from string, to string, status int) &Route {
 	return route
 }
 
+// view answers GET requests with a view and its data, for a page that
+// needs no handler of its own: route.view('/about', 'about', web.nothing).
+pub fn (mut rt Router) view[T](uri string, name string, data T) &Route {
+	return rt.get(uri, fn [name, data] [T](mut r web.Request) web.Response {
+		return web.view(name, data)
+	})
+}
+
 // fallback answers requests under this router's prefix that no route and
 // no public file answers.
 pub fn (mut rt Router) fallback(handler web.Handler) &Route {

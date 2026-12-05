@@ -534,3 +534,12 @@ fn kwargs_value(m ValueMap) Value {
 		m: m
 	})
 }
+
+// clone is a copy of the map that changes on its own.
+pub fn (m &ValueMap) clone() ValueMap {
+	return ValueMap{
+		keys:  m.keys.clone()
+		vals:  m.vals.clone()
+		index: m.index.clone()
+	}
+}

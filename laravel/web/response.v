@@ -24,6 +24,7 @@ pub mut:
 	cookies []cookie.Cookie
 mut:
 	thens []Then
+	view  ?&ViewState
 }
 
 pub fn (r Response) with_header(key string, value string) Response {

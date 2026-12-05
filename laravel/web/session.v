@@ -88,17 +88,6 @@ pub fn (r Response) with_input() Response {
 	})
 }
 
-// with_errors flashes validation errors to a bag, for the next request's
-// forms.
-pub fn (r Response) with_errors(bag string, errors validation.Errors) Response {
-	return r.then(fn [bag, errors] (mut r Request, mut _ Response) ! {
-		if r.has_session() {
-			mut s := r.session()
-			s.flash_errors(bag, errors)
-		}
-	})
-}
-
 fn input_as_json(data map[string]validation.Value) map[string]json2.Any {
 	text := validation.to_json(validation.Value(data))
 	return (json2.decode[json2.Any](text) or { json2.Any(map[string]json2.Any{}) }).as_map()

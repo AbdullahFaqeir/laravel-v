@@ -181,7 +181,7 @@ fn source_debug(source IError) string {
 
 // as_template_error returns err as a TemplateError, wrapping any other
 // error as an invalid operation.
-fn as_template_error(err IError) TemplateError {
+pub fn as_template_error(err IError) TemplateError {
 	if err is TemplateError {
 		return err
 	}

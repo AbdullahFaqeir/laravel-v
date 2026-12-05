@@ -9,6 +9,7 @@ import laravel.config
 import laravel.container
 import laravel.crypt
 import laravel.event
+import laravel.jinja
 import laravel.vite
 
 pub const version = '0.1.0'
@@ -43,6 +44,41 @@ pub mut:
 	// assets finds the Vite build's tags and URLs, for the public
 	// directory: vite.from(ctx).
 	assets &vite.Vite = unsafe { nil }
+	// views renders the application's views: web.view and view.render use
+	// them. An application without them renders no views.
+	views ?Views
+}
+
+// Views renders an application's views by name, such as posts.show for
+// resources/views/posts/show.html.
+pub interface Views {
+	// has reports whether a view exists.
+	has(name string) bool
+	// render renders a view with the context's request, when it has one.
+	render(ctx context.Context, view ViewCall) !string
+}
+
+// ViewCall is a view to render: its name, its data and how to render it.
+pub struct ViewCall {
+pub:
+	name string
+	// data is the view's own data, a map of names to values.
+	data jinja.Value = jinja.none_value
+	// fragments render only these blocks of the view, one after another.
+	fragments []string
+	// markup is displayed without escaping, by name, over the data.
+	markup map[string]string
+	// errors are validation errors given to the view itself, which the
+	// view reads in place of the session's, in a bag (default when empty).
+	errors     ?[]ViewFieldErrors
+	errors_bag string
+}
+
+// ViewFieldErrors are a field's messages, for ViewCall.errors.
+pub struct ViewFieldErrors {
+pub:
+	field    string
+	messages []string
 }
 
 // encrypter returns the application's encrypter, made from APP_KEY,
