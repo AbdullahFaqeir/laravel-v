@@ -12,6 +12,7 @@
 module mysql
 
 import net.urllib
+import sync
 import time
 import laravel.db
 
@@ -90,6 +91,12 @@ fn C.mysql_stmt_error(&C.MYSQL_STMT) &char
 fn C.mysql_stmt_sqlstate(&C.MYSQL_STMT) &char
 fn C.mysql_stmt_affected_rows(&C.MYSQL_STMT) u64
 fn C.mysql_stmt_insert_id(&C.MYSQL_STMT) u64
+fn C.mysql_stmt_next_result(&C.MYSQL_STMT) int
+fn C.mysql_stmt_free_result(&C.MYSQL_STMT) bool
+fn C.mysql_stmt_reset(&C.MYSQL_STMT) bool
+fn C.mysql_use_result(&C.MYSQL) &C.MYSQL_RES
+fn C.laravel_column_refetch(&C.MYSQL_STMT, &C.laravel_columns, u32) int
+fn C.laravel_socket_shutdown(i64)
 
 fn C.laravel_mysql_socket(&C.MYSQL) i64
 fn C.laravel_socket_alive(i64) int
@@ -117,6 +124,8 @@ fn C.laravel_row_bytes(&&char, u32) &char
 // CLIENT_FOUND_ROWS: an update counts the rows it matches, as PostgreSQL
 // and SQLite do, not only the rows it changes.
 const client_found_rows = u64(2)
+// client_multi_results lets a procedure's call return its result sets.
+const client_multi_results = u64(131072)
 const multi_statements_on = 0
 const multi_statements_off = 1
 const no_data = 100
@@ -143,6 +152,10 @@ fn init() {
 struct Conn {
 mut:
 	handle &C.MYSQL = unsafe { nil }
+	// socket is the connection's socket, which interrupt shuts from
+	// another thread, under live.
+	socket i64 = -1
+	live   &sync.Mutex = sync.new_mutex()
 }
 
 // Settings are a connection's settings, read from its URL.
@@ -254,7 +267,7 @@ fn open(options db.Options) !db.Conn {
 	}
 	database := if settings.database == '' { &char(unsafe { nil }) } else { &char(settings.database.str) }
 	if C.mysql_real_connect(handle, &char(settings.host.str), &char(settings.user.str),
-		&char(settings.password.str), database, settings.port, unsafe { nil }, client_found_rows) == unsafe { nil } {
+		&char(settings.password.str), database, settings.port, unsafe { nil }, client_found_rows | client_multi_results) == unsafe { nil } {
 		code := C.mysql_errno(handle)
 		message := unsafe { cstring_to_vstring(C.mysql_error(handle)) }
 		C.mysql_close(handle)
@@ -266,6 +279,7 @@ fn open(options db.Options) !db.Conn {
 	}
 	mut conn := &Conn{
 		handle: handle
+		socket: C.laravel_mysql_socket(handle)
 	}
 	// Times are written and read in UTC, so the session's zone is UTC too
 	// and CURRENT_TIMESTAMP is the time the application reads back.
@@ -291,11 +305,23 @@ pub fn (c &Conn) alive() bool {
 }
 
 pub fn (mut c Conn) close() {
+	c.live.lock()
 	if c.handle != unsafe { nil } {
 		C.mysql_thread_init()
 		C.mysql_close(c.handle)
 		c.handle = unsafe { nil }
+		c.socket = -1
 	}
+	c.live.unlock()
+}
+
+// interrupt ends the connection's socket, as the Go driver closes its
+// connection to cancel: the statement fails with a lost connection, and
+// the pool doesn't keep the connection.
+pub fn (mut c Conn) interrupt() {
+	c.live.lock()
+	C.laravel_socket_shutdown(c.socket)
+	c.live.unlock()
 }
 
 // failure_of turns the server's or the client's error number into a kind
@@ -394,14 +420,6 @@ mut:
 	result  db.Result
 }
 
-// plain runs a statement without values, as text.
-fn (mut c Conn) plain(stmt string) !Outcome {
-	if C.mysql_real_query(c.handle, &char(stmt.str), u64(stmt.len)) != 0 {
-		return c.failure()
-	}
-	return c.read_result()
-}
-
 // read_result reads the result of the statement that just ran as text.
 fn (mut c Conn) read_result() !Outcome {
 	mut outcome := Outcome{}
@@ -426,19 +444,9 @@ fn (mut c Conn) read_result() !Outcome {
 		if row == unsafe { nil } {
 			break
 		}
-		mut values := []db.Value{cap: columns.len}
-		for i in 0 .. u32(columns.len) {
-			bytes := C.laravel_row_bytes(row, i)
-			if bytes == unsafe { nil } {
-				values << db.Value(db.Null{})
-				continue
-			}
-			values << convert(C.laravel_field_at(result, i), bytes, C.laravel_row_length(result,
-				i))
-		}
 		outcome.rows << db.Row{
 			columns: columns
-			values:  values
+			values:  text_values(result, row, columns.len)
 		}
 	}
 	if C.mysql_errno(c.handle) != 0 {
@@ -447,19 +455,81 @@ fn (mut c Conn) read_result() !Outcome {
 	return outcome
 }
 
-// prepared runs a statement with its values bound, so no value is ever
-// part of the SQL.
-fn (mut c Conn) prepared(stmt string, args []db.Value) !Outcome {
+fn text_values(result &C.MYSQL_RES, row &&char, count int) []db.Value {
+	mut values := []db.Value{cap: count}
+	for i in 0 .. u32(count) {
+		bytes := C.laravel_row_bytes(row, i)
+		if bytes == unsafe { nil } {
+			values << db.Value(db.Null{})
+			continue
+		}
+		values << convert(C.laravel_field_at(result, i), bytes, C.laravel_row_length(result,
+			i))
+	}
+	return values
+}
+
+// read_results reads every result of a text statement, a procedure's
+// call or several statements, even after one fails, so the connection is
+// ready for its next statement.
+fn (mut c Conn) read_results() ![]Outcome {
+	mut outcomes := []Outcome{}
+	mut failed := ?IError(none)
+	for {
+		if failed == none {
+			outcome := c.read_result() or {
+				failed = err
+				Outcome{}
+			}
+			if failed == none {
+				outcomes << outcome
+			}
+		} else {
+			if result := c.store_quietly() {
+				C.mysql_free_result(result)
+			}
+		}
+		status := C.mysql_next_result(c.handle)
+		if status == -1 {
+			break
+		}
+		if status > 0 {
+			if failed == none {
+				failed = IError(c.failure())
+			}
+			break
+		}
+	}
+	if problem := failed {
+		return problem
+	}
+	return outcomes
+}
+
+fn (mut c Conn) store_quietly() ?&C.MYSQL_RES {
+	result := C.mysql_store_result(c.handle)
+	if result == unsafe { nil } {
+		return none
+	}
+	return result
+}
+
+// compile prepares a statement on the server.
+fn (mut c Conn) compile(stmt string) !&C.MYSQL_STMT {
 	statement := C.mysql_stmt_init(c.handle)
 	if statement == unsafe { nil } {
 		return c.failure()
 	}
-	defer {
-		C.mysql_stmt_close(statement)
-	}
 	if C.mysql_stmt_prepare(statement, &char(stmt.str), u64(stmt.len)) != 0 {
-		return statement_failure(statement)
+		failure := statement_failure(statement)
+		C.mysql_stmt_close(statement)
+		return failure
 	}
+	return statement
+}
+
+// execute binds a prepared statement's values and runs it.
+fn execute(statement &C.MYSQL_STMT, args []db.Value) ! {
 	expected := int(C.mysql_stmt_param_count(statement))
 	if expected != args.len {
 		return db.DriverError{
@@ -519,10 +589,33 @@ fn (mut c Conn) prepared(stmt string, args []db.Value) !Outcome {
 	if args.len > 0 && C.mysql_stmt_bind_param(statement, C.laravel_params_binds(params)) {
 		return statement_failure(statement)
 	}
-	C.laravel_stmt_update_max_length(statement)
 	if C.mysql_stmt_execute(statement) != 0 {
 		return statement_failure(statement)
 	}
+}
+
+// fetch_row reads the row a statement fetched, growing a buffer that cut
+// a value short.
+fn fetch_row(statement &C.MYSQL_STMT, meta &C.MYSQL_RES, bound &C.laravel_columns, columns []string) ![]db.Value {
+	mut values := []db.Value{cap: columns.len}
+	for i in 0 .. u32(columns.len) {
+		if C.laravel_column_is_null(bound, i) == 1 {
+			values << db.Value(db.Null{})
+			continue
+		}
+		if C.laravel_column_truncated(bound, i) == 1 {
+			if C.laravel_column_refetch(statement, bound, i) != 0 {
+				return statement_failure(statement)
+			}
+		}
+		values << convert(C.laravel_field_at(meta, i), C.laravel_column_bytes(bound, i),
+			C.laravel_column_length(bound, i))
+	}
+	return values
+}
+
+// read_set reads the result a prepared statement is at, stored whole.
+fn read_set(statement &C.MYSQL_STMT) !Outcome {
 	mut outcome := Outcome{}
 	meta := C.mysql_stmt_result_metadata(statement)
 	if meta == unsafe { nil } {
@@ -560,40 +653,64 @@ fn (mut c Conn) prepared(stmt string, args []db.Value) !Outcome {
 		if status != 0 && status != data_truncated {
 			return statement_failure(statement)
 		}
-		mut values := []db.Value{cap: columns.len}
-		for i in 0 .. u32(columns.len) {
-			if C.laravel_column_is_null(bound, i) == 1 {
-				values << db.Value(db.Null{})
-				continue
-			}
-			if C.laravel_column_truncated(bound, i) == 1 {
-				return db.DriverError{
-					message: 'mysql: the column ${columns[int(i)]} is longer than the client reported'
-				}
-			}
-			values << convert(C.laravel_field_at(meta, i), C.laravel_column_bytes(bound,
-				i), C.laravel_column_length(bound, i))
-		}
 		outcome.rows << db.Row{
 			columns: columns
-			values:  values
+			values:  fetch_row(statement, meta, bound, columns)!
 		}
 	}
+	C.mysql_stmt_free_result(statement)
 	return outcome
 }
 
-fn (mut c Conn) run(stmt string, args []db.Value) !Outcome {
+// read_sets reads every result of a prepared statement that ran: one,
+// or a procedure call's several.
+fn read_sets(statement &C.MYSQL_STMT) ![]Outcome {
+	mut outcomes := []Outcome{}
+	for {
+		outcomes << read_set(statement)!
+		status := C.mysql_stmt_next_result(statement)
+		if status == -1 {
+			break
+		}
+		if status > 0 {
+			return statement_failure(statement)
+		}
+	}
+	return outcomes
+}
+
+// prepared runs a statement with its values bound, so no value is ever
+// part of the SQL.
+fn (mut c Conn) prepared(stmt string, args []db.Value) ![]Outcome {
+	statement := c.compile(stmt)!
+	defer {
+		C.mysql_stmt_close(statement)
+	}
+	C.laravel_stmt_update_max_length(statement)
+	execute(statement, args)!
+	return read_sets(statement)
+}
+
+// run runs a statement and returns each of its results.
+fn (mut c Conn) run(stmt string, args []db.Value) ![]Outcome {
 	C.mysql_thread_init()
 	// MySQL prepares only some statements (not begin or savepoint, for
 	// one), so a statement without values runs as text.
 	if args.len == 0 {
-		return c.plain(stmt)
+		if C.mysql_real_query(c.handle, &char(stmt.str), u64(stmt.len)) != 0 {
+			return c.failure()
+		}
+		return c.read_results()
 	}
 	return c.prepared(stmt, args)
 }
 
+fn first(outcomes []Outcome) Outcome {
+	return if outcomes.len > 0 { outcomes[0] } else { Outcome{} }
+}
+
 pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
-	outcome := c.run(stmt, args)!
+	outcome := first(c.run(stmt, args)!)
 	return db.RowSet{
 		columns: outcome.columns
 		rows:    outcome.rows
@@ -601,7 +718,262 @@ pub fn (mut c Conn) query(stmt string, args []db.Value) !db.RowSet {
 }
 
 pub fn (mut c Conn) exec(stmt string, args []db.Value) !db.Result {
-	return c.run(stmt, args)!.result
+	return first(c.run(stmt, args)!).result
+}
+
+// query_sets returns each result set a statement returned, such as a
+// procedure's, leaving out the status a call ends with.
+pub fn (mut c Conn) query_sets(stmt string, args []db.Value) ![]db.RowSet {
+	mut sets := []db.RowSet{}
+	for outcome in c.run(stmt, args)! {
+		if outcome.columns.len > 0 {
+			sets << db.RowSet{
+				columns: outcome.columns
+				rows:    outcome.rows
+			}
+		}
+	}
+	return sets
+}
+
+pub fn (mut c Conn) stream(stmt string, args []db.Value) !db.Rows {
+	C.mysql_thread_init()
+	if args.len == 0 {
+		if C.mysql_real_query(c.handle, &char(stmt.str), u64(stmt.len)) != 0 {
+			return c.failure()
+		}
+		result := C.mysql_use_result(c.handle)
+		if result == unsafe { nil } {
+			if C.mysql_field_count(c.handle) != 0 {
+				return c.failure()
+			}
+			c.read_results()!
+			return &TextRows{
+				conn: c
+				done: true
+			}
+		}
+		return &TextRows{
+			conn:   c
+			result: result
+			names:  columns_of(result)
+		}
+	}
+	statement := c.compile(stmt)!
+	return start_rows(c, statement, args, true) or {
+		C.mysql_stmt_close(statement)
+		return err
+	}
+}
+
+// TextRows reads a text statement's rows as the server sends them.
+@[heap]
+struct TextRows {
+mut:
+	conn    &Conn = unsafe { nil }
+	result  &C.MYSQL_RES = unsafe { nil }
+	names   []string
+	current db.Row
+	done    bool
+}
+
+pub fn (r &TextRows) columns() []string {
+	return r.names
+}
+
+pub fn (mut r TextRows) next() !bool {
+	if r.done {
+		return false
+	}
+	row := C.mysql_fetch_row(r.result)
+	if row == unsafe { nil } {
+		failed := C.mysql_errno(r.conn.handle) != 0
+		failure := r.conn.failure()
+		r.close()
+		if failed {
+			return failure
+		}
+		return false
+	}
+	r.current = db.Row{
+		columns: r.names
+		values:  text_values(r.result, row, r.names.len)
+	}
+	return true
+}
+
+pub fn (r &TextRows) row() db.Row {
+	return r.current
+}
+
+pub fn (mut r TextRows) close() {
+	if r.done {
+		return
+	}
+	r.done = true
+	// Freeing the result reads the rows left; the results after it are
+	// read too, so the connection is ready for its next statement.
+	C.mysql_free_result(r.result)
+	for C.mysql_next_result(r.conn.handle) == 0 {
+		if result := r.conn.store_quietly() {
+			C.mysql_free_result(result)
+		}
+	}
+}
+
+// start_rows runs a prepared statement and reads its rows as they come.
+fn start_rows(c &Conn, statement &C.MYSQL_STMT, args []db.Value, owned bool) !db.Rows {
+	execute(statement, args)!
+	meta := C.mysql_stmt_result_metadata(statement)
+	if meta == unsafe { nil } {
+		if C.mysql_stmt_errno(statement) != 0 {
+			return statement_failure(statement)
+		}
+		return &StatementRows{
+			conn:      c
+			statement: statement
+			owned:     owned
+			done:      true
+		}
+	}
+	bound := C.laravel_columns_bind(statement, meta)
+	if bound == unsafe { nil } {
+		C.mysql_free_result(meta)
+		return db.DriverError{
+			message: 'mysql: the result\'s columns couldn\'t be bound'
+		}
+	}
+	return &StatementRows{
+		conn:      c
+		statement: statement
+		meta:      meta
+		bound:     bound
+		names:     columns_of(meta)
+		owned:     owned
+	}
+}
+
+// StatementRows reads a prepared statement's rows as the server sends
+// them.
+@[heap]
+struct StatementRows {
+mut:
+	conn      &Conn = unsafe { nil }
+	statement &C.MYSQL_STMT    = unsafe { nil }
+	meta      &C.MYSQL_RES     = unsafe { nil }
+	bound     &C.laravel_columns = unsafe { nil }
+	names     []string
+	current   db.Row
+	// owned rows close their statement; a prepared statement's rows only
+	// reset it.
+	owned bool
+	done  bool
+}
+
+pub fn (r &StatementRows) columns() []string {
+	return r.names
+}
+
+pub fn (mut r StatementRows) next() !bool {
+	if r.done {
+		return false
+	}
+	status := C.mysql_stmt_fetch(r.statement)
+	if status == no_data {
+		r.close()
+		return false
+	}
+	if status != 0 && status != data_truncated {
+		failure := statement_failure(r.statement)
+		r.close()
+		return failure
+	}
+	values := fetch_row(r.statement, r.meta, r.bound, r.names) or {
+		r.close()
+		return err
+	}
+	r.current = db.Row{
+		columns: r.names
+		values:  values
+	}
+	return true
+}
+
+pub fn (r &StatementRows) row() db.Row {
+	return r.current
+}
+
+pub fn (mut r StatementRows) close() {
+	if r.done && r.meta == unsafe { nil } && !r.owned {
+		return
+	}
+	r.done = true
+	if r.bound != unsafe { nil } {
+		C.laravel_columns_free(r.bound)
+		r.bound = unsafe { nil }
+	}
+	if r.meta != unsafe { nil } {
+		C.mysql_free_result(r.meta)
+		r.meta = unsafe { nil }
+	}
+	C.mysql_stmt_free_result(r.statement)
+	for C.mysql_stmt_next_result(r.statement) == 0 {
+		C.mysql_stmt_free_result(r.statement)
+	}
+	if r.owned {
+		C.mysql_stmt_close(r.statement)
+		r.owned = false
+	} else {
+		C.mysql_stmt_reset(r.statement)
+	}
+}
+
+pub fn (mut c Conn) prepare(stmt string) !db.Statement {
+	C.mysql_thread_init()
+	statement := c.compile(stmt)!
+	C.laravel_stmt_update_max_length(statement)
+	return &Statement{
+		conn:      c
+		statement: statement
+	}
+}
+
+// Statement is a statement the server prepared once.
+@[heap]
+struct Statement {
+mut:
+	conn      &Conn = unsafe { nil }
+	statement &C.MYSQL_STMT = unsafe { nil }
+}
+
+fn (mut s Statement) run(args []db.Value) ![]Outcome {
+	C.mysql_thread_init()
+	execute(s.statement, args)!
+	return read_sets(s.statement)
+}
+
+pub fn (mut s Statement) query(args []db.Value) !db.RowSet {
+	outcome := first(s.run(args)!)
+	return db.RowSet{
+		columns: outcome.columns
+		rows:    outcome.rows
+	}
+}
+
+pub fn (mut s Statement) exec(args []db.Value) !db.Result {
+	return first(s.run(args)!).result
+}
+
+pub fn (mut s Statement) stream(args []db.Value) !db.Rows {
+	C.mysql_thread_init()
+	return start_rows(s.conn, s.statement, args, false)
+}
+
+pub fn (mut s Statement) close() {
+	if s.statement != unsafe { nil } {
+		C.mysql_stmt_close(s.statement)
+		s.statement = unsafe { nil }
+	}
 }
 
 // script runs several statements separated by semicolons. The connection
@@ -617,27 +989,5 @@ pub fn (mut c Conn) script(stmt string) ! {
 	if C.mysql_real_query(c.handle, &char(stmt.str), u64(stmt.len)) != 0 {
 		return c.failure()
 	}
-	// Every statement's result is read even after one fails, so the
-	// connection is ready for its next statement.
-	mut failed := ?IError(none)
-	for {
-		c.read_result() or {
-			if failed == none {
-				failed = err
-			}
-		}
-		status := C.mysql_next_result(c.handle)
-		if status == -1 {
-			break
-		}
-		if status > 0 {
-			if failed == none {
-				failed = IError(c.failure())
-			}
-			break
-		}
-	}
-	if problem := failed {
-		return problem
-	}
+	c.read_results()!
 }
