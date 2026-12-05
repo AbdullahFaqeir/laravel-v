@@ -241,7 +241,7 @@ pub fn related[R, T](m T, relation string) Builder[R] {
 	s := schema_of[T]() or { return failed.failed(err.msg()) }
 	r := s.relation(relation) or { return failed.failed(err.msg()) }
 	if r.kind == .morph_to {
-		return failed.failed('model: ${s.name}\'s ${relation} is a MorphTo relationship, which related can\'t query: load it with model.load')
+		return failed.failed('model: ${s.name}\'s ${relation} is a MorphTo relationship, which related can\'t query: load it with model.load, or read it with model.find_morph')
 	}
 	check_related[R](s, relation, 'related') or { return failed.failed(err.msg()) }
 	target := r.related() or { return failed.failed(err.msg()) }

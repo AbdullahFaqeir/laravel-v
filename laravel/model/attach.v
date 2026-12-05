@@ -47,7 +47,10 @@ fn join_of[T](m T, relation string, operation string) !Join {
 	if r.scope != '' {
 		scoped = r.rows(s, target, none)!.where(r.keys(s, target)!.remote, '=', key)
 	}
+	morph_column, morph := r.join_morph(s, target)
 	return Join{
+		morph_column:   morph_column
+		morph:          morph
 		created_at:     if 'created_at' in target.join_columns { 'created_at' } else { '' }
 		updated_at:     if 'updated_at' in target.join_columns { 'updated_at' } else { '' }
 		table:          r.join_table(s, target)

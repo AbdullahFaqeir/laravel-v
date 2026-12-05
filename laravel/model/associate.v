@@ -46,6 +46,10 @@ struct Creator {
 	// value it gets; or the join table, for a BelongsToMany relationship.
 	foreign string
 	local   db.Value
+	// morph_column is a MorphOne or MorphMany relationship's type column,
+	// and morph the parent's morph name it gets.
+	morph_column string
+	morph        string
 	join    ?Join
 	owner   string
 	name    string
@@ -54,7 +58,7 @@ struct Creator {
 
 fn (c Creator) create[R](ctx context.Context, mut m R) ! {
 	j := c.join or {
-		relate_to(mut m, c.foreign, c.local, c.owner, c.op)!
+		c.relate(mut m)!
 		create(ctx, mut m)!
 		return
 	}
@@ -69,6 +73,14 @@ fn (c Creator) create[R](ctx context.Context, mut m R) ! {
 		}
 	})!
 	m = created
+}
+
+// relate sets the columns of a related model that refer to its parent.
+fn (c Creator) relate[R](mut m R) ! {
+	relate_to(mut m, c.foreign, c.local, c.owner, c.op)!
+	if c.morph_column != '' {
+		relate_to(mut m, c.morph_column, db.Value(c.morph), c.owner, c.op)!
+	}
 }
 
 // relate_to sets a related model's column that refers to its parent.
@@ -109,6 +121,14 @@ fn creator_of[T, R](m T, relation string, operation string) !Creator {
 			op:    operation
 		}
 	}
+	mut morph_column := ''
+	if r.kind in [.morph_one, .morph_many] {
+		r.check_inverse(s, target)!
+		morph_column = r.morph + '_type'
+		if morph_column !in target.columns {
+			return error('model: the ${r.name} relationship reads ${target.name}\'s ${morph_column} column, but ${target.name} has no field for it')
+		}
+	}
 	k := r.keys(s, target)!
 	foreign := k.remote[target.table.len + 1..]
 	if foreign !in target.columns {
@@ -122,11 +142,13 @@ fn creator_of[T, R](m T, relation string, operation string) !Creator {
 		return error('model: ${operation} sets the keys of ${s.name}\'s ${relation}, which refer to its ${k.local}, but this ${s.name}\'s ${k.local} is null')
 	}
 	return Creator{
-		foreign: foreign
-		local:   local
-		owner:   s.name
-		name:    relation
-		op:      operation
+		foreign:      foreign
+		local:        local
+		morph_column: morph_column
+		morph:        s.morph
+		owner:        s.name
+		name:         relation
+		op:           operation
 	}
 }
 
@@ -145,7 +167,7 @@ pub fn relate[T, R](m T, relation string, mut related R) ! {
 		return
 	}
 	creator := creator_of[T, R](m, relation, 'relate')!
-	relate_to(mut related, creator.foreign, creator.local, creator.owner, 'relate')!
+	creator.relate(mut related)!
 }
 
 // associate sets a model's foreign key to the key of the parent it
@@ -156,6 +178,10 @@ pub fn relate[T, R](m T, relation string, mut related R) ! {
 //	model.save(r, mut comment)!
 pub fn associate[T, P](mut m T, relation string, parent P) ! {
 	s, r := parent_of[T](relation, 'associate')!
+	if r.kind == .morph_to {
+		associate_morph(mut m, s, r, parent)!
+		return
+	}
 	target := r.related()!
 	given := schema_of[P]()!
 	if given.name != target.name || given.table != target.table || given.holder != '' {
@@ -193,16 +219,43 @@ pub fn associate[T, P](mut m T, relation string, parent P) ! {
 // relationship holds a key, without a query.
 pub fn associated[T](m T, relation string) !bool {
 	s, r := parent_of[T](relation, 'associated')!
-	k := r.keys(s, r.related()!)!
-	value := db.normalize(db.values_of(m)[k.local] or { db.null })
+	column := if r.kind == .morph_to { relation + '_id' } else { r.keys(s, r.related()!)!.local }
+	value := db.normalize(db.values_of(m)[column] or { db.null })
 	return value !is db.Null && !db.is_zero(value)
+}
+
+// associate_morph sets a MorphTo relationship's type and key columns to a
+// parent's morph name and key, and its field to the parent.
+fn associate_morph[T, P](mut m T, s &Schema, r &Relation, parent P) ! {
+	given := schema_of[P]()!
+	if given.holder != '' || r.variants.all(it.model != given.name) {
+		return error('model: ${s.name}\'s ${r.name} holds a ${r.morph_type}, but associate was given a ${given.shown()}, which isn\'t one of its models')
+	}
+	for column in [r.name + '_type', r.name + '_id'] {
+		if column !in s.columns {
+			return error('model: the ${r.name} relationship reads ${s.name}\'s ${column} column, but ${s.name} has no field for it')
+		}
+	}
+	db.merge(mut m, db.Row{
+		columns: [r.name + '_type', r.name + '_id']
+		values:  [db.Value(given.morph), db.normalize(key_of(parent))]
+	}) or {
+		return error('model: associate sets ${s.name}\'s ${r.name}_type and ${r.name}_id to the ${given.name}\'s: ${err.msg()}')
+	}
+	$for field in T.fields {
+		$if field.typ is $option {
+			if field.name == r.name {
+				set_morph(mut m.$(field.name), parent)
+			}
+		}
+	}
 }
 
 fn parent_of[T](name string, operation string) !(&Schema, &Relation) {
 	refuse_join_row[T](operation)!
 	s := schema_of[T]()!
 	r := s.relation(name)!
-	if r.kind != .belongs_to {
+	if r.kind !in [.belongs_to, .morph_to] {
 		return error('model: ${operation} reads a foreign key of the ${s.name}, but ${s.name}\'s ${name} is a ${r.kind.mark()} relationship, not BelongsTo or MorphTo')
 	}
 	return s, r

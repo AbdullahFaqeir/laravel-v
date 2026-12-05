@@ -30,6 +30,8 @@ pub:
 struct Load {
 	path  string
 	query Constraint = unsafe { nil }
+	// of names the model of a MorphTo relationship that query is for.
+	of string
 }
 
 // Group is the loads of one relationship: its clauses, and the loads of
@@ -39,6 +41,8 @@ struct Group {
 mut:
 	query  Constraint = unsafe { nil }
 	nested []Load
+	// typed are a MorphTo relationship's clauses for each of its models.
+	typed map[string]Constraint
 }
 
 // groups gathers loads by their first relationship, so comments and
@@ -63,7 +67,10 @@ fn groups(loads []Load) []Group {
 			out[at].nested << Load{
 				path:  l.path.all_after_first('.')
 				query: l.query
+				of:    l.of
 			}
+		} else if l.query != unsafe { nil } && l.of != '' {
+			out[at].typed[l.of] = l.query
 		} else if l.query != unsafe { nil } {
 			out[at].query = l.query
 		}
@@ -152,7 +159,8 @@ fn load_relation[T](ctx context.Context, mut models []T, g Group) ! {
 	s := schema_of[T]()!
 	r := s.relation(g.name)!
 	if r.kind == .morph_to {
-		return error('model: ${s.name}.${r.name} is a MorphTo relationship, which this version can\'t load yet')
+		load_morph(ctx, mut models, s, r, g)!
+		return
 	}
 	target := r.related()!
 	k := r.keys(s, target)!
