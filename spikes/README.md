@@ -68,6 +68,20 @@ All spikes build with `-W` (warnings are errors).
 
 These should be reported upstream to vlang/v with minimal reproductions.
 
+- **A struct field named `new` anywhere in a program breaks a generic call
+  whose argument is a function named `new`**: with `model.Change` holding
+  a field `new`, `laravel.build_services(services.new)` in the starter
+  left `laravel__build_services` undefined at link time. The field is now
+  `after` (and `old` is `before`).
+- Inside a module of the framework, `import rand` finds a sibling module
+  named `rand` before V's own, so a framework module may not be called
+  `rand` (or any other name of V's library that a sibling imports). Go's
+  PCG port is `laravel.pcg`.
+- `$embed_file('x')` reads the file at run time in a build without
+  `-prod`, from the path it had at compile time; `-prod` embeds it.
+- A local variable can't be named like a function of its module
+  (`count`, `shown`), or V gives a "shadows a function" notice.
+
 ## The service container (`container/`)
 
 PHP Laravel and the Rust port have a service container, and so does this

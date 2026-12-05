@@ -204,6 +204,16 @@ pub fn with_config(parent context.Context, cfg &Config) context.Context {
 	return context.with_value(parent, context_key, context.Any(cfg))
 }
 
+// lookup returns the configuration that a context carries, or none when it
+// carries no application.
+pub fn lookup(ctx context.Context) ?&Config {
+	v := ctx.value(context_key)?
+	if v is &Config {
+		return v
+	}
+	return none
+}
+
 // from reads the application's configuration from a request or a context:
 // config.from(r).app.name. It panics when the context carries no application.
 pub fn from(ctx context.Context) &Config {
