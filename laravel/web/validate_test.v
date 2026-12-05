@@ -1043,3 +1043,294 @@ fn test_transformed_confirmation_scales_linearly() {
 	res := tsend(email, '{"email": "Taylor@Example.COM", "email_confirmation": {"nested": ["Taylor@Example.COM"]}, "role": "member", "note": "hello"}')
 	assert_invalid(res, 'email')
 }
+
+// Ported from the Go port's web/validate_shapes_test.go: lists, fixed
+// arrays, nulls and uploads bind only items the rules checked.
+
+struct ArrayAndBoundsForm {
+	codes    [2]int
+	items    [2]StoreOrderItem
+	signed   i64
+	unsigned u64
+	addr     validation.Sometimes[EditProfileAddress]
+	opt_addr validation.Sometimes[?EditProfileAddress] @[json: 'opt_addr']
+	list     []EditProfileAddress
+}
+
+fn (f &ArrayAndBoundsForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.codes, rule.each(rule.min(1))), rule.field(&f.unsigned,
+		rule.max(u64(18446744073709551615))))
+}
+
+fn test_bind_arrays_exact_integers_u64_and_null_value_structs() {
+	h := fn (mut r Request) Response {
+		form := r.validate[ArrayAndBoundsForm]() or { return fail(err) }
+		opt_nil := if _ := form.opt_addr.value { false } else { true }
+		return Response{
+			body: '{"codes":[${form.codes[0]},${form.codes[1]}],"opt_nil":${opt_nil},"opt_pres":${form.opt_addr.present},"signed":${form.signed},"unsigned":"${form.unsigned}"}'
+		}
+	}
+	mut res := post_json(h, '/', '{"codes": [10, 20], "items": [{"quantity": 1}, {"quantity": 2}], "signed": 9007199254740993.0, "unsigned": 18446744073709551615, "opt_addr": null}')
+	assert res.status == 200, res.body
+	assert res.body == '{"codes":[10,20],"opt_nil":true,"opt_pres":true,"signed":9007199254740993,"unsigned":"18446744073709551615"}'
+	res = post_json(h, '/', '{"codes": [1, 2, 3], "items": [{"quantity": 1}, {"quantity": 0}], "signed": 9223372036854775808, "unsigned": 18446744073709551616, "addr": null, "list": [null]}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"codes":["The codes field must not have more than 2 items."],"items.1.quantity":["The quantity of item #2 field must be at least 1."],"signed":["The signed field must be an integer."],"unsigned":["The unsigned field must be an integer."],"addr":["The addr field is required."],"list.0":["The list.0 field is required."]}')
+	res = post_json(h, '/', '{"codes": "not-an-array", "items": [{"quantity": 1}, {"quantity": 1}], "signed": 9007199254740993.5, "unsigned": -1}')
+	assert res.status == 422
+	assert json_path(res, 'errors.codes') == norm('["The codes field must be a list."]')
+	assert json_path(res, 'errors.signed') == norm('["The signed field must be an integer."]')
+	assert json_path(res, 'errors.unsigned') == norm('["The unsigned field must be at least 0."]')
+}
+
+struct SparseArrayItem {
+	name string
+	role string
+}
+
+fn (f &SparseArrayItem) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.name, rule.required), rule.field(&f.role,
+		rule.required))
+}
+
+struct SparseArrayForm {
+	items [2]SparseArrayItem
+}
+
+fn test_a_sparse_form_index_on_a_fixed_array_validates_the_slot_left_out() {
+	res := post_form(validate_handler[SparseArrayForm](), '/', 'items[1][name]=ok&items[1][role]=user')
+	assert_invalid(res, 'items.0.name', 'items.0.role')
+}
+
+struct PairItem {
+	a int
+}
+
+struct FixedArrayRulesForm {
+	codes [3]int
+	ptrs  [3]?int
+	pairs [2]PairItem
+}
+
+fn (f &FixedArrayRulesForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.codes, rule.doesnt_contain(0), rule.one_of(10,
+		20, 30), rule.each(rule.required, rule.min(10), rule.not_one_of(0), rule.distinct)),
+		rule.field(&f.ptrs, rule.each(rule.required)), rule.field(&f.pairs, rule.each(rule.distinct)))
+}
+
+fn test_fixed_array_slots_left_out_cant_bypass_rules_or_keep_stale_data() {
+	mut stale := &[]string{}
+	h := fn [mut stale] (mut r Request) Response {
+		mut form := FixedArrayRulesForm{
+			codes: [99, 98, 97]!
+		}
+		r.validate_into(mut form) or {
+			if form.codes[1] != 0 || form.codes[2] != 0 {
+				stale << '${form.codes}'
+			}
+			return fail(err)
+		}
+		return Response{
+			body: '[${form.codes[0]},${form.codes[1]},${form.codes[2]}]'
+		}
+	}
+	res := post_json(h, '/', '{"codes": [20], "ptrs": [20], "pairs": [{"a": 0}]}')
+	assert_invalid(res, 'codes.1', 'codes.2', 'ptrs.1', 'ptrs.2', 'pairs.0')
+	assert stale.len == 0, '${stale}'
+	ok := post_json(h, '/', '{"codes": [10, 20, 30], "ptrs": [1, 2, 3], "pairs": [{"a": 1}, {"a": 2}]}')
+	assert ok.status == 200, ok.body
+	assert ok.body == '[10,20,30]'
+}
+
+struct FixedPtrArrayInForm {
+	codes [3]?int
+}
+
+fn (f &FixedPtrArrayInForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.codes, rule.one_of(1, 2)))
+}
+
+fn test_one_of_on_a_fixed_array_refuses_slots_left_out() {
+	h := validate_handler[FixedPtrArrayInForm]()
+	assert_invalid(post_json(h, '/', '{"codes": [1]}'), 'codes')
+	assert post_json(h, '/', '{"codes": [1, 2, 1]}').status == 204
+}
+
+struct ListShapeForm {
+	tags   []string
+	fixed  [2]string
+	fixed3 [3]string
+}
+
+fn (f &ListShapeForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.tags, rule.list), rule.field(&f.fixed, rule.list),
+		rule.field(&f.fixed3, rule.list))
+}
+
+fn test_the_list_rule_refuses_sparse_maps_on_lists_and_arrays() {
+	h := validate_handler[ListShapeForm]()
+	mut res := post_form(h, '/', 'tags[0]=a&tags[2]=b')
+	assert res.status == 422
+	assert json_path(res, 'errors.tags') == norm('["The tags field must be a list."]')
+	for name in ['tags', 'fixed', 'fixed3'] {
+		res = post_json(h, '/', '{"${name}": {"0": "a", "2": "b"}}')
+		assert res.status == 422
+		assert json_path(res, 'errors.${name}') == norm('["The ${name} field must be a list."]')
+	}
+	assert post_json(h, '/', '{"tags": ["a", "b"], "fixed": ["x", "y"], "fixed3": ["p", "q", "r"]}').status == 204
+	assert post_form(h, '/', 'tags[0]=a&tags[1]=b&fixed[0]=x&fixed[1]=y').status == 204
+	direct := ListShapeForm{
+		tags:   ['a', 'b']
+		fixed:  ['x', 'y']!
+		fixed3: ['p', 'q', 'r']!
+	}
+	errs := validation.Validator{}.validate(context.background(), validation.Input{
+		target: validation.target(&direct)
+	}) or { panic(err) }
+	assert errs.len == 0, '${errs}'
+}
+
+struct InvalidAncestorEachForm {
+	items []int
+	fixed [2]int
+}
+
+fn (f &InvalidAncestorEachForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.items, rule.each(rule.min(10))), rule.field(&f.fixed,
+		rule.each(rule.min(10))))
+}
+
+fn test_an_invalid_ancestor_skips_its_childrens_each_rules() {
+	res := post_json(validate_handler[InvalidAncestorEachForm](), '/', '{"items": {"a": 1}, "fixed": [1, 2, 3]}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"items":["The items field must be a list."],"fixed":["The fixed field must not have more than 2 items."]}')
+}
+
+struct DocsForm {
+	docs []&Upload
+}
+
+fn test_nested_numeric_upload_conflicts_fail_every_time() {
+	h := fn (mut r Request) Response {
+		form := r.validate[DocsForm]() or { return fail(err) }
+		return Response{
+			body: '{"count":${form.docs.len}}'
+		}
+	}
+	for _ in 0 .. 20 {
+		res := upload(h, '/', [][]string{}, [TestFile{'docs[0]', 'a.txt', 'a'},
+			TestFile{'docs[0][0]', 'b.txt', 'b'}])
+		assert res.status == 422
+		assert json_path(res, 'errors.docs') == norm('["The docs field must be a file."]')
+	}
+	mut res := upload(h, '/', [][]string{}, [TestFile{'docs', 'a.txt', 'a'},
+		TestFile{'docs[0]', 'b.txt', 'b'}])
+	assert res.status == 422
+	assert json_path(res, 'errors.docs') == norm('["The docs field must be a file."]')
+	res = upload(h, '/', [][]string{}, [TestFile{'docs[0]', 'a.txt', 'a'},
+		TestFile{'docs[1]', 'b.txt', 'b'}])
+	assert res.status == 200, res.body
+	assert res.body == '{"count":2}'
+}
+
+struct ValidateIntoClearForm {
+	title string
+	count int
+	note  ?string
+	tags  []string
+	meta  map[string]string
+	codes [2]int
+	at    time.Time
+	opt   validation.Sometimes[?string]
+}
+
+fn (f &ValidateIntoClearForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.title, rule.max(50)))
+}
+
+fn test_validate_into_clears_fields_the_input_sends_null_or_leaves_out() {
+	h := fn (mut r Request) Response {
+		mut form := ValidateIntoClearForm{
+			title: 'stale-title'
+			count: 42
+			note:  'stale-note'
+			tags:  ['a']
+			meta:  {
+				'k': 'v'
+			}
+			codes: [1, 2]!
+			at:    time.unix(1767225600)
+			opt:   validation.Sometimes[?string]{
+				value:   'stale-opt'
+				present: true
+			}
+		}
+		r.validate_into(mut form) or { return fail(err) }
+		note_nil := if _ := form.note { false } else { true }
+		opt_nil := if _ := form.opt.value { false } else { true }
+		return Response{
+			body: '{"at_zero":${form.at.unix() == time.Time{}.unix()},"codes":[${form.codes[0]},${form.codes[1]}],"count":${form.count},"meta_len":${form.meta.len},"note_nil":${note_nil},"opt_nil":${opt_nil},"opt_present":${form.opt.present},"tags_len":${form.tags.len},"title":${validation.to_json(form.title)}}'
+		}
+	}
+	mut res := post_json(h, '/', '{"title": null, "count": null, "note": null, "tags": null, "meta": null, "codes": null, "at": null, "opt": null}')
+	assert res.status == 200, res.body
+	assert res.body == '{"at_zero":true,"codes":[0,0],"count":0,"meta_len":0,"note_nil":true,"opt_nil":true,"opt_present":true,"tags_len":0,"title":""}'
+	res = post_json(h, '/', '{}')
+	assert res.status == 200, res.body
+	assert res.body == '{"at_zero":true,"codes":[0,0],"count":0,"meta_len":0,"note_nil":true,"opt_nil":true,"opt_present":false,"tags_len":0,"title":""}'
+}
+
+struct QueryOptForm {
+	opt validation.Sometimes[?string]
+}
+
+fn test_query_into_clears_an_option_sent_null() {
+	h := through(fn (mut r Request) Response {
+		mut q := QueryOptForm{
+			opt: validation.Sometimes[?string]{
+				value:   'stale'
+				present: true
+			}
+		}
+		r.query_into(mut q) or { return fail(err) }
+		is_nil := if _ := q.opt.value { false } else { true }
+		return Response{
+			body: '{"is_nil":${is_nil},"present":${q.opt.present}}'
+		}
+	}, [Middleware(ConvertEmptyStringsForTest{})])
+	res := get_query(h, '/?opt=')
+	assert res.status == 200, res.body
+	assert res.body == '{"is_nil":true,"present":true}'
+}
+
+struct NullItemMessagesForm {
+	tags  []string
+	ids   []i64
+	codes [2]int
+	age   validation.Sometimes[int]
+}
+
+fn (f &NullItemMessagesForm) rules() validation.Rules {
+	return validation.rules_for(f, rule.field(&f.tags, rule.each(rule.required.message("Tag #:position can't be blank."),
+		rule.distinct.message('Tag #:position is listed twice.')).label('tag').invalid('Tag #:position must be text.')),
+		rule.field(&f.ids, rule.each(rule.min(1)).invalid('ID #:position must be a number.')),
+		rule.field(&f.codes, rule.each(rule.required.message('Code #:position is required.'),
+		rule.min(1)).invalid('Code #:position must be a number.')), rule.field(&f.age,
+		rule.required.message('Please provide an age.'), rule.min(1)).invalid('Age must be a whole number.'))
+}
+
+fn test_null_items_take_the_required_message_not_the_invalid_one() {
+	h := through(fn (mut r Request) Response {
+		r.validate[NullItemMessagesForm]() or { return fail(err) }
+		return no_content()
+	}, [Middleware(ConvertEmptyStringsForTest{})])
+	mut res := post_json(h, '/', '{"tags": ["a", "", "a"], "ids": [null], "codes": [10], "age": null}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"tags.0":["Tag #1 is listed twice."],"tags.1":["Tag #2 can\'t be blank."],"tags.2":["Tag #3 is listed twice."],"ids.0":["The ids.0 field is required."],"codes.1":["Code #2 is required."],"age":["Please provide an age."]}')
+	res = post_json(h, '/', '{"tags": ["a", null], "ids": [1], "codes": [10, 20]}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"tags.1":["Tag #2 can\'t be blank."]}')
+	res = post_json(h, '/', '{"tags": ["a", 123], "ids": ["bad"], "codes": [10, "bad"], "age": "abc"}')
+	assert res.status == 422
+	assert json_path(res, 'errors') == norm('{"tags.1":["Tag #2 must be text."],"ids.0":["ID #1 must be a number."],"codes.1":["Code #2 must be a number."],"age":["Age must be a whole number."]}')
+}
