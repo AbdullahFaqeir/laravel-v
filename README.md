@@ -25,7 +25,7 @@ builds them; see "The service container" below.
 | 1 | Core kernel: configuration, routing, middleware, errors, console, test client | Done |
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
-| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Nearly done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia are done, and the starter's pages are Inertia pages; next are the starter's login pages, the phase's gate |
+| 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
 | 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work and ticks are done; next are chains and batches, scheduling, notifications, storage, the HTTP client and Redis |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
@@ -62,6 +62,16 @@ v -W test tests          # feature tests
 The pages are React components rendered with Inertia
 (`resources/js/pages`), as in the Go and Rust starters, and the root view
 is `resources/views/app.html`.
+
+Unlike the Go and Rust starters, this one has accounts, as Laravel's React
+starter kit does (`handlers/accounts`, `routes/web.v`): log in (five failed
+attempts for an email from one address wait a minute), log out, register,
+forgot and reset password, email verification, and a dashboard for users
+who verified their email. The reset and verification emails are queued;
+with `MAIL_MAILER=log` and `QUEUE_CONNECTION=sync` they appear in the log.
+`tests/feature/auth_test.v` checks each flow (20 tests). The kit's
+settings pages (profile, password, appearance) and password confirmation
+aren't here yet.
 
 Build with `-W` (warnings are errors), so a misspelled attribute name fails.
 

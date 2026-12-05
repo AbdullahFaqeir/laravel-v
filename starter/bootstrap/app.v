@@ -47,8 +47,21 @@ pub fn options() laravel.Options {
 }
 
 // shared_props returns the props every Inertia page receives: the application's
-// name, and a status the previous request flashed.
+// name, the logged-in user, and a status the previous request flashed.
 fn shared_props(mut r web.Request) !inertia.Props {
+	mut user := inertia.nothing
+	if u := auth.user[models.User](r) {
+		user = inertia.Value(inertia.props({
+			'id':                inertia.Value(u.id)
+			'name':              inertia.Value(u.name)
+			'email':             inertia.Value(u.email)
+			'email_verified_at': if verified := u.email_verified_at {
+				inertia.Value(verified.format_rfc3339())
+			} else {
+				inertia.nothing
+			}
+		}))
+	}
 	mut status := inertia.nothing
 	if r.has_session() {
 		mut s := r.session()
@@ -58,6 +71,9 @@ fn shared_props(mut r web.Request) !inertia.Props {
 	}
 	return inertia.props({
 		'name':   inertia.Value(config.from(r).app.name)
+		'auth':   inertia.Value(inertia.props({
+			'user': user
+		}))
 		'status': status
 	})
 }

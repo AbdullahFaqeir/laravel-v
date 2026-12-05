@@ -114,7 +114,13 @@ pub fn verify_email[U](mut r web.Request) !U {
 	}
 	a := accounts_of[U](r)!
 	users := a.users
-	if users is EmailVerifier[U] {
+	// The application's own Users are checked for the method; the default
+	// ModelUsers has it, which V 0.5 doesn't always see through the generic
+	// interface when U comes from another module.
+	if users is ModelUsers[U] {
+		mut marked := u
+		users.mark_email_as_verified(r, mut marked)!
+	} else if users is EmailVerifier[U] {
 		verifier := EmailVerifier[U](users)
 		mut marked := u
 		verifier.mark_email_as_verified(r, mut marked)!
