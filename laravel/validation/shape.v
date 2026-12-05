@@ -312,8 +312,40 @@ pub fn at(p voidptr, offset int) voidptr {
 	return unsafe { voidptr(&u8(p) + offset) }
 }
 
+// ValueBox holds a Value on the heap.
+struct ValueBox {
+mut:
+	value Value = null
+}
+
 fn alloc_value[T]() voidptr {
-	return unsafe { voidptr(vcalloc(int(sizeof(T)))) }
+	$if T is Value {
+		mut box := &ValueBox{}
+		return voidptr(&box.value)
+	}
+	mut fresh := unsafe { &T(voidptr(vcalloc(int(sizeof(T))))) }
+	$if T !is $option {
+		unsafe {
+			*fresh = zero_value[T]()
+		}
+	}
+	return voidptr(fresh)
+}
+
+// zero_value returns T's zero value as V makes it: a struct with its
+// defaults, a Value holding null, an empty map.
+fn zero_value[T]() T {
+	$if T is Value {
+		return null
+	} $else $if T is $struct {
+		return T{}
+	} $else $if T is $map {
+		return T{}
+	} $else $if T is $array {
+		return T{}
+	} $else {
+		return unsafe { *(&T(vcalloc(int(sizeof(T))))) }
+	}
 }
 
 // declares_method reports whether T declares a method itself; methods an
@@ -540,7 +572,11 @@ fn list_resize[E](p voidptr, n int) {
 	mut list := unsafe { &[]E(p) }
 	mut items := []E{cap: n}
 	for _ in 0 .. n {
-		items << unsafe { *(&E(vcalloc(int(sizeof(E))))) }
+		$if E is $option {
+			items << unsafe { *(&E(vcalloc(int(sizeof(E))))) }
+		} $else {
+			items << zero_value[E]()
+		}
 	}
 	unsafe {
 		*list = items

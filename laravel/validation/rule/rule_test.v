@@ -119,6 +119,13 @@ fn test_rules() {
 			data:  '{"age": 0.0, "agree": false}'
 		},
 		RuleCase{
+			name:  'other rules skip a missing or null field'
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field_named('bio', max(3)), field(&o.email, email)]
+			})
+			data:  '{"bio": null}'
+		},
+		RuleCase{
 			name:  'max measures text in characters, not bytes'
 			rules: order_rules(fn (o &Order) []validation.FieldRules {
 				return [field(&o.name, max(5))]
@@ -162,6 +169,18 @@ fn test_rules() {
 				return [field(&o.tags, each(required))]
 			})
 			data:  '{}'
+		},
+		RuleCase{
+			name:  'every rule that fails reports, until a presence rule fails'
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field(&o.name, min(5), alpha), field(&o.email, required, email)]
+			})
+			data:  '{"name": "ab1"}'
+			want:  {
+				'name':  ['The name field must be at least 5 characters.',
+					'The name field must only contain letters.']
+				'email': ['The email field is required.']
+			}
 		},
 		RuleCase{
 			name:  "bail stops at the field's first failure"
@@ -263,6 +282,16 @@ fn test_rules() {
 			}
 		},
 		RuleCase{
+			name:  'email rejects a display name'
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field(&o.email, email)]
+			})
+			data:  '{"email": "Taylor <taylor@example.com>"}'
+			want:  {
+				'email': ['The email field must be a valid email address.']
+			}
+		},
+		RuleCase{
 			name:  'starts with lists the prefixes'
 			rules: order_rules(fn (o &Order) []validation.FieldRules {
 				return [field(&o.name, starts_with('+1', '+44'))]
@@ -346,6 +375,18 @@ fn test_rules() {
 			data:  '{"preferences": {"locale": "en"}}'
 			want:  {
 				'preferences': ['The preferences field must contain entries for: theme.']
+			}
+		},
+		RuleCase{
+			name:  "a prohibited rule that fails doesn't stop the field's later rules"
+			rules: order_rules(fn (o &Order) []validation.FieldRules {
+				return [field(&o.email, prohibited, email), field(&o.password, missing, email)]
+			})
+			data:  '{"email": "abc", "password": "abc"}'
+			want:  {
+				'email':    ['The email field is prohibited.',
+					'The email field must be a valid email address.']
+				'password': ['The password field must be missing.']
 			}
 		},
 		RuleCase{
@@ -495,6 +536,13 @@ struct Batch {
 	owner ImportedUser
 }
 
+struct Row {
+	name     string
+	email    string
+	confirm  string
+	internal string
+}
+
 struct BrokenError {
 	Error
 }
@@ -529,6 +577,27 @@ fn test_validate_checks_structs_directly() {
 		'owner.name':  ['Every row needs a name.']
 		'owner.email': ['The email address field is required.']
 	}
+
+	// Rules given to validate check a struct of no type of its own.
+	r := Row{
+		email:   'not-an-email'
+		confirm: 'other@example.com'
+	}
+	assert validation.validate(ctx, &r, field(&r.name, required), field(&r.email, required,
+		email), field(&r.confirm, same(&r.email)))! == validation.Errors([
+		validation.FieldError{
+			field:    'name'
+			messages: ['The name field is required.']
+		},
+		validation.FieldError{
+			field:    'email'
+			messages: ['The email field must be a valid email address.']
+		},
+		validation.FieldError{
+			field:    'confirm'
+			messages: ['The confirm field must match email.']
+		},
+	])
 
 	// An error other than a Failure stops validation.
 	o := Order{
@@ -1168,6 +1237,159 @@ fn test_a_large_failing_wildcard_list_orders_and_formats_in_linear_time() {
 	assert failed[0].field == 'tags.0' && failed[0].messages[0] == 'Tag #1 must be at least 1.'
 	assert failed[count - 1].field == 'tags.4999'
 		&& failed[count - 1].messages[0] == 'Tag #5000 must be at least 1.'
+}
+
+struct ScheduleForm {
+	at        time.Time
+	other_at  time.Time
+	same_at   time.Time
+	slots     []time.Time
+	day       civil.Date
+	other_day civil.Date
+	days      []civil.Date
+	any_at    validation.Value
+	any_other validation.Value
+	any_slots []validation.Value
+	any_day   validation.Value
+	any_days  []validation.Value
+}
+
+struct CsvRow {
+	name      string
+	email     string
+	age       int
+	active    bool
+	note      ?string
+	tags      []string
+	empty     []string
+	at        time.Time
+	day       civil.Date
+	opt_skip  validation.Sometimes[string]
+	opt_blank validation.Sometimes[string]
+	opt_val   validation.Sometimes[string]
+	forbidden string
+	blocked   string
+}
+
+fn test_direct_struct_time_date_and_presence_validation() {
+	utc := time.new(time.Time{
+		year:   2026
+		month:  1
+		day:    2
+		hour:   3
+		minute: 4
+		second: 5
+	})
+	// 05:04:05 at UTC+2 is the same instant as 03:04:05 UTC; V's times
+	// hold their instant.
+	plus2 := utc
+	later := time.new(time.Time{
+		year:  2026
+		month: 1
+		day:   2
+		hour:  4
+	})
+	day1 := civil.Date{2026, 1, 2}
+	day2 := civil.Date{2026, 1, 3}
+	f := ScheduleForm{}
+	rules := validation.rules_for(&f, field(&f.at, not_one_of('2026-01-02T03:04:05Z'), different(&f.other_at)),
+		field(&f.same_at, same(&f.other_at)), field(&f.slots, each(distinct)), field(&f.day,
+		not_one_of('2026-01-02'), different(&f.other_day)), field(&f.days, each(distinct)),
+		field(&f.any_at, not_one_of('2026-01-02T03:04:05Z'), different(&f.any_other)), field(&f.any_slots,
+		each(distinct)), field(&f.any_day, not_one_of('2026-01-02')), field(&f.any_days, each(distinct)))
+	// Equal times and dates fail not_one_of, different and distinct, and
+	// pass same.
+	matching := ScheduleForm{
+		at:        plus2
+		other_at:  utc
+		same_at:   plus2
+		slots:     [utc, plus2]
+		day:       day1
+		other_day: day1
+		days:      [day1, day1]
+		any_at:    plus2
+		any_other: utc
+		any_slots: [validation.Value(utc), plus2]
+		any_day:   day1
+		any_days:  [validation.Value(day1), day1]
+	}
+	mut errs := must_validate(rules, validation.Input{
+		target: validation.target(&matching)
+	})
+	for name in ['at', 'slots.0', 'slots.1', 'day', 'days.0', 'days.1', 'any_at', 'any_slots.0',
+		'any_slots.1', 'any_day', 'any_days.0', 'any_days.1'] {
+		assert errs.messages(name).len > 0, name
+	}
+	assert errs.messages('at').len >= 2 && errs.messages('day').len >= 2
+		&& errs.messages('any_at').len >= 2
+	assert errs.messages('same_at').len == 0
+
+	// Different times and dates pass.
+	distinct_form := ScheduleForm{
+		at:        later
+		other_at:  utc
+		same_at:   plus2
+		slots:     [utc, later]
+		day:       day2
+		other_day: day1
+		days:      [day1, day2]
+		any_at:    later
+		any_other: utc
+		any_slots: [validation.Value(utc), later]
+		any_day:   day2
+		any_days:  [validation.Value(day1), day2]
+	}
+	assert must_validate(rules, validation.Input{
+		target: validation.target(&distinct_form)
+	}).len == 0
+
+	// Validating a struct alone: presence, blank text, zero times and
+	// dates, empty lists and Sometimes.
+	row := CsvRow{
+		name:      '   '
+		email:     'not-an-email'
+		opt_blank: validation.Sometimes[string]{
+			present: true
+		}
+		opt_val:   validation.Sometimes[string]{
+			value:   'ab'
+			present: true
+		}
+		blocked:   'present'
+	}
+	row_rules := validation.rules_for(&row, field(&row.name, required, min(3)), field(&row.email,
+		required, email), field(&row.age, required, present, filled, min(1)), field(&row.active,
+		required, declined), field_named('note', required, email), field(&row.tags, required,
+		min(1)), field(&row.empty, required, min(1)), field(&row.at, required, date_time),
+		field(&row.day, required, date), field(&row.opt_skip, required, min(5)), field(&row.opt_blank,
+		required), field(&row.opt_val, required, min(5)), field(&row.forbidden, prohibited),
+		field(&row.blocked, prohibited))
+	errs = must_validate(row_rules, validation.Input{
+		target: validation.target(&row)
+	})
+	assert errs.to_map() == {
+		'name':      ['The name field is required.']
+		'email':     ['The email field must be a valid email address.']
+		'age':       ['The age field must be at least 1.']
+		'note':      ['The note field is required.']
+		'tags':      ['The tags field is required.']
+		'empty':     ['The empty field is required.']
+		'at':        ['The at field is required.']
+		'day':       ['The day field is required.']
+		'opt_blank': ['The opt blank field is required.']
+		'opt_val':   ['The opt val field must be at least 5 characters.']
+		'blocked':   ['The blocked field is prohibited.']
+	}
+
+	// A zero time or date and an empty list skip other rules. V has no
+	// nil list, so an empty one reads as missing too, where Go fails a
+	// non-nil empty slice with min(1).
+	opt_row := CsvRow{}
+	errs = must_validate(validation.rules_for(&opt_row, field(&opt_row.tags, min(1)), field(&opt_row.empty,
+		min(1)), field(&opt_row.at, date_time), field(&opt_row.day, date)), validation.Input{
+		target: validation.target(&opt_row)
+	})
+	assert errs.len == 0
 }
 // bind_test_value fills a struct from request data the way the Go port's
 // tests do: what fits binds, what doesn't is left out.
