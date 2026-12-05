@@ -212,3 +212,15 @@ fn part_sql(dialect Dialect, part Part, column string) string {
 		}
 	}
 }
+
+// where_lower keeps rows whose column equals a value without regard to
+// case, comparing lower(column) with lower(value) on every database.
+pub fn (q Query) where_lower(column string, value Value) Query {
+	return q.custom('and', fn [column, value] (dialect Dialect) !Expr {
+		right := operand(dialect, value)!
+		return Expr{
+			sql:  'lower(${quote(dialect, column)}) = lower(${right.sql})'
+			args: right.args
+		}
+	})
+}
