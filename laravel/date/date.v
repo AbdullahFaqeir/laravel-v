@@ -23,7 +23,8 @@ pub fn new_clock() &Clock {
 	return &Clock{}
 }
 
-// now returns the clock's time, in the local time zone as time.now does.
+// now returns the clock's time: the computer's, in the local time zone as
+// time.now gives it, or the time the clock was stopped at.
 pub fn (mut c Clock) now() time.Time {
 	c.mu.rlock()
 	stopped, at := c.stopped, c.at
@@ -31,12 +32,15 @@ pub fn (mut c Clock) now() time.Time {
 	return if stopped { at } else { time.now() }
 }
 
-// stop_at stops the clock at a time, which now returns until the clock
-// runs again or is stopped at another time.
+// stop_at stops the clock at a time, which now returns as it was given
+// until the clock runs again or is stopped at another time. A time in UTC,
+// such as time.unix gives, keeps its exact instant: V converts a local time
+// back to UTC with the offset in force now, which is an hour out for a
+// time on the other side of a daylight saving change.
 pub fn (mut c Clock) stop_at(t time.Time) {
 	c.mu.lock()
 	c.stopped = true
-	c.at = t.local()
+	c.at = t
 	c.mu.unlock()
 }
 
