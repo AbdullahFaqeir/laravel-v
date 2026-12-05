@@ -20,6 +20,8 @@ mut:
 	// unioned says the query has a union, whose order names the columns
 	// without the table.
 	unioned bool
+	// loading is what a read loads into the models it returns.
+	loading Loading
 }
 
 // query starts a query for models of type T.
@@ -30,12 +32,24 @@ pub fn query[T]() Builder[T] {
 	}
 }
 
-// with returns the builder with another query in place of its own.
-fn (b Builder[T]) with(q db.Query) Builder[T] {
+// using returns the builder with another query in place of its own.
+fn (b Builder[T]) using(q db.Query) Builder[T] {
 	return Builder[T]{
 		q:       q
 		unioned: b.unioned
+		loading: b.loading
 	}
+}
+
+// source says where the query's rows come from, for reading them.
+fn (b Builder[T]) source() db.Source {
+	return b.q.origin()
+}
+
+// failed returns the builder with a mistake that its query reports when
+// it runs.
+fn (b Builder[T]) failed(problem string) Builder[T] {
+	return b.using(b.q.fail(problem))
 }
 
 // Checked is a column that a clause named, with its table, and the
@@ -83,10 +97,10 @@ fn column_of[T](column string) Checked {
 fn (b Builder[T]) checked(q db.Query, columns []Checked) Builder[T] {
 	for column in columns {
 		if column.problem != '' {
-			return b.with(q.fail(column.problem))
+			return b.using(q.fail(column.problem))
 		}
 	}
-	return b.with(q)
+	return b.using(q)
 }
 
 // order_column is a column to order by: without the table in a union,
@@ -149,7 +163,7 @@ pub fn (b Builder[T]) when(condition bool, apply fn (Builder[T]) Builder[T]) Bui
 // widen the query's other conditions.
 pub fn (b Builder[T]) scope(apply fn (Builder[T]) Builder[T]) Builder[T] {
 	unioned := b.unioned
-	return b.with(b.q.scope(fn [apply, unioned] [T](q db.Query) db.Query {
+	return b.using(b.q.scope(fn [apply, unioned] [T](q db.Query) db.Query {
 		return apply(Builder[T]{
 			q:       q
 			unioned: unioned
@@ -159,11 +173,11 @@ pub fn (b Builder[T]) scope(apply fn (Builder[T]) Builder[T]) Builder[T] {
 
 // where_group puts the conditions a function adds in parentheses.
 pub fn (b Builder[T]) where_group(group fn (Builder[T]) Builder[T]) Builder[T] {
-	return b.with(b.q.where_group(inner(b, group)))
+	return b.using(b.q.where_group(inner(b, group)))
 }
 
 pub fn (b Builder[T]) or_where_group(group fn (Builder[T]) Builder[T]) Builder[T] {
-	return b.with(b.q.or_where_group(inner(b, group)))
+	return b.using(b.q.or_where_group(inner(b, group)))
 }
 
 fn inner[T](b Builder[T], group fn (Builder[T]) Builder[T]) fn (db.Query) db.Query {
@@ -181,6 +195,7 @@ pub fn (b Builder[T]) union(other Builder[T]) Builder[T] {
 	return Builder[T]{
 		q:       b.q.union(other.q)
 		unioned: true
+		loading: b.loading
 	}
 }
 
@@ -188,6 +203,7 @@ pub fn (b Builder[T]) union_all(other Builder[T]) Builder[T] {
 	return Builder[T]{
 		q:       b.q.union_all(other.q)
 		unioned: true
+		loading: b.loading
 	}
 }
 
@@ -228,7 +244,7 @@ pub fn (b Builder[T]) group_by(columns []string) Builder[T] {
 		}
 		names << checked.name
 	}
-	return b.with(q.group_by(...names))
+	return b.using(q.group_by(...names))
 }
 
 pub fn (b Builder[T]) where_in(column string, values []db.Value) Builder[T] {
@@ -261,19 +277,19 @@ pub fn (b Builder[T]) in_order_of(column string, values []db.Value) Builder[T] {
 // where_raw adds a condition written in SQL, with the list of the values
 // it binds: where_raw('votes > ? and votes < ?', [10, 100]).
 pub fn (b Builder[T]) where_raw(expr string, args []db.Value) Builder[T] {
-	return b.with(b.q.where_raw(expr, ...args))
+	return b.using(b.q.where_raw(expr, ...args))
 }
 
 pub fn (b Builder[T]) or_where_raw(expr string, args []db.Value) Builder[T] {
-	return b.with(b.q.or_where_raw(expr, ...args))
+	return b.using(b.q.or_where_raw(expr, ...args))
 }
 
 pub fn (b Builder[T]) having_raw(expr string, args []db.Value) Builder[T] {
-	return b.with(b.q.having_raw(expr, ...args))
+	return b.using(b.q.having_raw(expr, ...args))
 }
 
 pub fn (b Builder[T]) order_by_raw(expr string, args []db.Value) Builder[T] {
-	return b.with(b.q.order_by_raw(expr, ...args))
+	return b.using(b.q.order_by_raw(expr, ...args))
 }
 
 // where adds a condition on a column: where('votes', '>', 100).
@@ -554,47 +570,47 @@ pub fn (b Builder[T]) right_join(table_name string, first string, op string, sec
 }
 
 pub fn (b Builder[T]) cross_join(table_name string) Builder[T] {
-	return b.with(b.q.cross_join(table_name))
+	return b.using(b.q.cross_join(table_name))
 }
 
 pub fn (b Builder[T]) join_on(table_name string, on fn (q db.Query) db.Query) Builder[T] {
-	return b.with(b.q.join_on(table_name, on))
+	return b.using(b.q.join_on(table_name, on))
 }
 
 pub fn (b Builder[T]) left_join_on(table_name string, on fn (q db.Query) db.Query) Builder[T] {
-	return b.with(b.q.left_join_on(table_name, on))
+	return b.using(b.q.left_join_on(table_name, on))
 }
 
 pub fn (b Builder[T]) right_join_on(table_name string, on fn (q db.Query) db.Query) Builder[T] {
-	return b.with(b.q.right_join_on(table_name, on))
+	return b.using(b.q.right_join_on(table_name, on))
 }
 
 pub fn (b Builder[T]) where_exists(sub db.Query) Builder[T] {
-	return b.with(b.q.where_exists(sub))
+	return b.using(b.q.where_exists(sub))
 }
 
 pub fn (b Builder[T]) where_not_exists(sub db.Query) Builder[T] {
-	return b.with(b.q.where_not_exists(sub))
+	return b.using(b.q.where_not_exists(sub))
 }
 
 pub fn (b Builder[T]) order_by_sub(sub db.Query) Builder[T] {
-	return b.with(b.q.order_by_sub(sub))
+	return b.using(b.q.order_by_sub(sub))
 }
 
 pub fn (b Builder[T]) order_by_sub_desc(sub db.Query) Builder[T] {
-	return b.with(b.q.order_by_sub_desc(sub))
+	return b.using(b.q.order_by_sub_desc(sub))
 }
 
 pub fn (b Builder[T]) where_sub(sub db.Query, op string, value db.Value) Builder[T] {
-	return b.with(b.q.where_sub(sub, op, value))
+	return b.using(b.q.where_sub(sub, op, value))
 }
 
 pub fn (b Builder[T]) having(column string, op string, value db.Value) Builder[T] {
-	return b.with(b.q.having(column, op, value))
+	return b.using(b.q.having(column, op, value))
 }
 
 pub fn (b Builder[T]) or_having(column string, op string, value db.Value) Builder[T] {
-	return b.with(b.q.or_having(column, op, value))
+	return b.using(b.q.or_having(column, op, value))
 }
 
 pub fn (b Builder[T]) order_by(column string) Builder[T] {
@@ -623,53 +639,55 @@ pub fn (b Builder[T]) order_by_direction(column string, direction db.Direction) 
 }
 
 pub fn (b Builder[T]) distinct() Builder[T] {
-	return b.with(b.q.distinct())
+	return b.using(b.q.distinct())
 }
 
 pub fn (b Builder[T]) in_random_order() Builder[T] {
-	return b.with(b.q.in_random_order())
+	return b.using(b.q.in_random_order())
 }
 
 pub fn (b Builder[T]) reorder() Builder[T] {
-	return b.with(b.q.reorder())
+	return b.using(b.q.reorder())
 }
 
 pub fn (b Builder[T]) lock_for_update() Builder[T] {
-	return b.with(b.q.lock_for_update())
+	return b.using(b.q.lock_for_update())
 }
 
 pub fn (b Builder[T]) shared_lock() Builder[T] {
-	return b.with(b.q.shared_lock())
+	return b.using(b.q.shared_lock())
 }
 
 pub fn (b Builder[T]) skip_locked() Builder[T] {
-	return b.with(b.q.skip_locked())
+	return b.using(b.q.skip_locked())
 }
 
 pub fn (b Builder[T]) no_wait() Builder[T] {
-	return b.with(b.q.no_wait())
+	return b.using(b.q.no_wait())
 }
 
 pub fn (b Builder[T]) limit(n int) Builder[T] {
-	return b.with(b.q.limit(n))
+	return b.using(b.q.limit(n))
 }
 
 pub fn (b Builder[T]) offset(n int) Builder[T] {
-	return b.with(b.q.offset(n))
+	return b.using(b.q.offset(n))
 }
 
 pub fn (b Builder[T]) for_page(page int, per_page int) Builder[T] {
-	return b.with(b.q.for_page(page, per_page))
+	return b.using(b.q.for_page(page, per_page))
 }
 
 // get returns the models that match, and an empty list when none does.
 pub fn (b Builder[T]) get(ctx context.Context) ![]T {
-	return b.q.get[T](ctx)
+	mut models := b.q.get[T](ctx)!
+	load_models(ctx, mut models, b.loading)!
+	return models
 }
 
 // one returns the only model among at most `most` that match.
 fn (b Builder[T]) one(ctx context.Context, most int) !T {
-	found := b.q.limit(most).get[T](ctx)!
+	found := b.limit(most).get(ctx)!
 	if found.len == 0 {
 		return db.NotFoundError{
 			table: table_of[T]()
@@ -738,28 +756,48 @@ pub fn (b Builder[T]) count_distinct(ctx context.Context, column string) !i64 {
 
 // chunk reads the models a page at a time, in the order of their ids:
 // call next until it returns an empty list.
-pub fn (b Builder[T]) chunk(ctx context.Context, size int) db.Pages[T] {
-	return b.order_by(key_column).q.chunk[T](ctx, size)
+pub fn (b Builder[T]) chunk(ctx context.Context, size int) Pages[T] {
+	ordered := b.order_by(key_column)
+	return Pages[T]{
+		ctx:     ctx
+		rows:    ordered.q.row_pages(ctx, size)
+		source:  b.source()
+		loading: b.loading
+	}
 }
 
 // chunk_by_id reads the models a page at a time by their ids, which
 // stays correct while the loop changes the rows it reads.
-pub fn (b Builder[T]) chunk_by_id(ctx context.Context, size int) db.Pages[T] {
-	return b.q.chunk_by_id[T](ctx, size, key_column)
+pub fn (b Builder[T]) chunk_by_id(ctx context.Context, size int) Pages[T] {
+	return Pages[T]{
+		ctx:     ctx
+		rows:    b.q.row_pages_by_id(ctx, size, key_column, false)
+		source:  b.source()
+		loading: b.loading
+	}
 }
 
-pub fn (b Builder[T]) chunk_by_id_desc(ctx context.Context, size int) db.Pages[T] {
-	return b.q.chunk_by_id_desc[T](ctx, size, key_column)
+pub fn (b Builder[T]) chunk_by_id_desc(ctx context.Context, size int) Pages[T] {
+	return Pages[T]{
+		ctx:     ctx
+		rows:    b.q.row_pages_by_id(ctx, size, key_column, true)
+		source:  b.source()
+		loading: b.loading
+	}
 }
 
 // lazy_by_id reads the models one at a time, fetching them a page at a
 // time by their ids.
-pub fn (b Builder[T]) lazy_by_id(ctx context.Context, size int) db.Lazy[T] {
-	return b.q.lazy_by_id[T](ctx, size, key_column)
+pub fn (b Builder[T]) lazy_by_id(ctx context.Context, size int) Lazy[T] {
+	return Lazy[T]{
+		pages: b.chunk_by_id(ctx, size)
+	}
 }
 
-pub fn (b Builder[T]) lazy_by_id_desc(ctx context.Context, size int) db.Lazy[T] {
-	return b.q.lazy_by_id_desc[T](ctx, size, key_column)
+pub fn (b Builder[T]) lazy_by_id_desc(ctx context.Context, size int) Lazy[T] {
+	return Lazy[T]{
+		pages: b.chunk_by_id_desc(ctx, size)
+	}
 }
 
 // cursor reads the models one at a time from one query.

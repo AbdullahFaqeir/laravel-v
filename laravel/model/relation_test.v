@@ -1,0 +1,420 @@
+module model
+
+import context
+import os
+import laravel.db
+import laravel.db.mysql
+import laravel.db.postgres
+import laravel.db.sqlite
+
+// These are the Go port's relation_test.go tests. A relationship that
+// holds one model is an optional reference here, ?&User, and one that
+// holds many an optional list, ?[]Comment: none is a relationship that
+// isn't loaded.
+
+struct User {
+pub mut:
+	id    i64
+	name  string
+	email string
+
+	profile  ?&Profile  @[laravel.model.HasOne]
+	articles ?[]Article @[laravel.model.HasMany]
+	authored ?[]Article @[laravel.model.HasMany(foreign_key: 'author_email', local_key: 'email')]
+}
+
+fn (u User) table_name() string {
+	return 'modeltest_users'
+}
+
+struct Profile {
+pub mut:
+	id      i64
+	user_id i64
+	bio     string
+}
+
+fn (p Profile) table_name() string {
+	return 'modeltest_profiles'
+}
+
+struct Article {
+pub mut:
+	id           i64
+	user_id      i64
+	editor_id    ?i64
+	author_email string
+	title        string
+	votes        i64
+
+	user     ?&User     @[laravel.model.BelongsTo]
+	editor   ?&User     @[laravel.model.BelongsTo]
+	author   ?&User     @[laravel.model.BelongsTo(foreign_key: 'author_email', owner_key: 'email')]
+	comments ?[]Comment @[laravel.model.HasMany]
+	tags     ?[]Tag     @[laravel.model.BelongsToMany]
+	labels   ?[]Tag     @[laravel.model.BelongsToMany(table: 'modeltest_labels', parent_column: 'post_id', related_column: 'label_id')]
+}
+
+fn (a Article) table_name() string {
+	return 'modeltest_articles'
+}
+
+struct Comment {
+pub mut:
+	id         i64
+	article_id i64
+	user_id    i64
+	body       string
+	approved   bool
+
+	user ?&User @[laravel.model.BelongsTo]
+}
+
+fn (c Comment) table_name() string {
+	return 'modeltest_comments'
+}
+
+struct Tag {
+pub mut:
+	id   i64
+	name string
+
+	articles ?[]Article @[laravel.model.BelongsToMany]
+}
+
+fn (t Tag) table_name() string {
+	return 'modeltest_tags'
+}
+
+// Blog is the rows that related creates, by name.
+struct Blog {
+mut:
+	ctx     context.Context
+	taylor  User
+	abigail User
+	nuno    User
+	hello   Article
+	second  Article
+	guest   Article
+	golang  Tag
+	rust    Tag
+	php     Tag
+}
+
+// connections returns a context for SQLite in memory, and for each
+// server whose URL is set.
+fn connections() []context.Context {
+	mut urls := ['sqlite::memory:']
+	for variable in ['LARAVEL_TEST_POSTGRES_URL', 'LARAVEL_TEST_MYSQL_URL', 'LARAVEL_TEST_MARIADB_URL'] {
+		if os.getenv(variable) != '' {
+			urls << os.getenv(variable)
+		}
+	}
+	mut out := []context.Context{}
+	for url in urls {
+		database := db.open(
+			drivers:     [mysql.driver, postgres.driver, sqlite.driver]
+			connections: {
+				'default': db.Connection{
+					url: url
+				}
+			}
+		) or { panic(err) }
+		mut bg := context.background()
+		out << db.with_database(bg, database)
+	}
+	return out
+}
+
+// blogs creates the tables of the relationship tests on each database and
+// fills them:
+//
+//   - Taylor wrote Hello (10 votes, edited by Abigail) and Second (50
+//     votes), and has a profile. Abigail wrote Guest (5 votes). Nuno wrote
+//     nothing.
+//   - Hello's author email is Taylor's, Second's is Abigail's, and Guest's
+//     is no user's.
+//   - Hello has three comments: Abigail's and Taylor's are approved, and
+//     Nuno's isn't. Guest has one approved comment, Taylor's. Second has
+//     none.
+//   - Hello is tagged go and rust, and Guest go. Hello is labeled php.
+fn blogs() []Blog {
+	mut out := []Blog{}
+	for ctx in connections() {
+		out << related(ctx) or { panic(err) }
+	}
+	return out
+}
+
+fn related(ctx context.Context) !Blog {
+	mut id := 'integer primary key autoincrement'
+	mut timestamp := 'datetime'
+	dialect := db.dialect_of(ctx)!
+	if dialect == .postgres {
+		id = 'bigserial primary key'
+		timestamp = 'timestamp(6)'
+	} else if dialect in [.mysql, .mariadb] {
+		id = 'bigint unsigned auto_increment primary key'
+		timestamp = 'datetime(6)'
+	}
+	tables := {
+		'article_tag':        'article_id bigint not null, tag_id bigint not null, pinned boolean not null default false, note varchar(255) null, created_at ${timestamp} null, updated_at ${timestamp} null, unique (article_id, tag_id)'
+		'modeltest_articles': 'id ${id}, user_id bigint not null, editor_id bigint null, author_email varchar(255) not null, title varchar(255) not null, votes integer not null'
+		'modeltest_comments': 'id ${id}, article_id bigint not null, user_id bigint not null, body varchar(255) not null, approved boolean not null'
+		'modeltest_labels':   'post_id bigint not null, label_id bigint not null'
+		'modeltest_profiles': 'id ${id}, user_id bigint not null, bio varchar(255) not null'
+		'modeltest_tags':     'id ${id}, name varchar(255) not null'
+		'modeltest_users':    'id ${id}, name varchar(255) not null, email varchar(255) not null'
+	}
+	for table, columns in tables {
+		db.exec(ctx, 'drop table if exists ${table}')!
+		db.exec(ctx, 'create table ${table} (${columns})')!
+	}
+
+	mut b := Blog{
+		ctx:     ctx
+		taylor:  User{
+			name:  'Taylor'
+			email: 'taylor@laravel.com'
+		}
+		abigail: User{
+			name:  'Abigail'
+			email: 'abigail@laravel.com'
+		}
+		nuno:    User{
+			name:  'Nuno'
+			email: 'nuno@laravel.com'
+		}
+	}
+	create(ctx, mut b.taylor)!
+	create(ctx, mut b.abigail)!
+	create(ctx, mut b.nuno)!
+	mut profile := Profile{
+		user_id: b.taylor.id
+		bio:     'Creator of Laravel'
+	}
+	create(ctx, mut profile)!
+
+	b.hello = Article{
+		user_id:      b.taylor.id
+		editor_id:    b.abigail.id
+		author_email: b.taylor.email
+		title:        'Hello'
+		votes:        10
+	}
+	b.second = Article{
+		user_id:      b.taylor.id
+		author_email: b.abigail.email
+		title:        'Second'
+		votes:        50
+	}
+	b.guest = Article{
+		user_id:      b.abigail.id
+		author_email: 'nobody@laravel.com'
+		title:        'Guest'
+		votes:        5
+	}
+	create(ctx, mut b.hello)!
+	create(ctx, mut b.second)!
+	create(ctx, mut b.guest)!
+
+	mut comments := [
+		Comment{
+			article_id: b.hello.id
+			user_id:    b.abigail.id
+			body:       'Nice'
+			approved:   true
+		},
+		Comment{
+			article_id: b.hello.id
+			user_id:    b.nuno.id
+			body:       'Spam'
+		},
+		Comment{
+			article_id: b.hello.id
+			user_id:    b.taylor.id
+			body:       'Thanks'
+			approved:   true
+		},
+		Comment{
+			article_id: b.guest.id
+			user_id:    b.taylor.id
+			body:       'Welcome'
+			approved:   true
+		},
+	]
+	create_many(ctx, mut comments)!
+
+	b.golang = Tag{
+		name: 'go'
+	}
+	b.rust = Tag{
+		name: 'rust'
+	}
+	b.php = Tag{
+		name: 'php'
+	}
+	create(ctx, mut b.golang)!
+	create(ctx, mut b.rust)!
+	create(ctx, mut b.php)!
+	db.table('article_tag').insert_many(ctx, [
+		db.row({
+			'article_id': b.hello.id
+			'tag_id':     b.golang.id
+		}),
+		db.row({
+			'article_id': b.hello.id
+			'tag_id':     b.rust.id
+		}),
+		db.row({
+			'article_id': b.guest.id
+			'tag_id':     b.golang.id
+		}),
+	])!
+	db.table('modeltest_labels').insert(ctx, {
+		'post_id':  db.Value(b.hello.id)
+		'label_id': b.php.id
+	})!
+	return b
+}
+
+fn in_order(items []string) []string {
+	mut out := items.clone()
+	out.sort()
+	return out
+}
+
+// name_of_user returns the name of a user that a relationship holds, or
+// '' when it holds none.
+fn name_of_user(user ?&User) string {
+	if held := user {
+		return held.name
+	}
+	return ''
+}
+
+fn bodies(comments ?[]Comment) []string {
+	return in_order((comments or { []Comment{} }).map(it.body))
+}
+
+fn tag_names(tags ?[]Tag) []string {
+	return in_order((tags or { []Tag{} }).map(it.name))
+}
+
+fn titles(articles ?[]Article) []string {
+	return in_order((articles or { []Article{} }).map(it.title))
+}
+
+fn test_with_loads_each_kind_of_relationship() {
+	for b in blogs() {
+		ctx := b.ctx
+		articles := query[Article]().with(['user', 'editor', 'author', 'comments.user', 'tags',
+			'labels']).order_by('id').get(ctx)!
+		hello := articles[0]
+		second := articles[1]
+		guest := articles[2]
+
+		assert name_of_user(hello.user) == 'Taylor'
+		assert name_of_user(second.user) == 'Taylor'
+		assert name_of_user(guest.user) == 'Abigail'
+		// A null editor_id has no editor.
+		assert name_of_user(hello.editor) == 'Abigail'
+		assert second.editor == none
+		// author matches author_email with a user's email, not an id.
+		assert name_of_user(hello.author) == 'Taylor'
+		assert name_of_user(second.author) == 'Abigail'
+		assert guest.author == none
+
+		assert bodies(hello.comments) == ['Nice', 'Spam', 'Thanks']
+		mut both := hello.comments or { []Comment{} }
+		both << guest.comments or { []Comment{} }
+		assert both.len == 4
+		for comment in both {
+			user := comment.user or {
+				assert false, 'the comment ${comment.body} has no user'
+				continue
+			}
+			assert user.id == comment.user_id
+		}
+		// Loaded and empty isn't the same as not loaded.
+		assert second.comments != none
+		assert (second.comments or { [Comment{}] }).len == 0
+
+		assert tag_names(hello.tags) == ['go', 'rust']
+		assert tag_names(guest.tags) == ['go']
+		// labels come from the join table its attribute names.
+		assert tag_names(hello.labels) == ['php']
+		assert second.tags != none && second.labels != none
+		assert tag_names(second.tags) == [] && tag_names(second.labels) == []
+
+		users := query[User]().with(['profile', 'articles.tags', 'authored']).order_by('id').get(ctx)!
+		if profile := users[0].profile {
+			assert profile.bio == 'Creator of Laravel'
+		} else {
+			assert false, 'Taylor has no profile'
+		}
+		assert users[1].profile == none
+		assert titles(users[0].articles) == ['Hello', 'Second']
+		assert users[2].articles != none
+		assert titles(users[2].articles) == []
+		assert titles(users[0].authored) == ['Hello']
+		for article in users[0].articles or { []Article{} } {
+			if article.title == 'Hello' {
+				assert tag_names(article.tags) == ['go', 'rust']
+			}
+		}
+		// What wasn't asked for isn't loaded.
+		assert users[0].authored != none && hello.tags != none
+		assert (users[0].articles or { []Article{} })[0].user == none
+
+		// Tag's articles are the other side of Article's tags.
+		tags := query[Tag]().with(['articles']).where('name', '=', 'go').get(ctx)!
+		assert titles(tags[0].articles) == ['Guest', 'Hello']
+
+		// first, find, sole and lazy_by_id load too.
+		found := query[Article]().with(['tags']).find(ctx, b.hello.id.str())!
+		assert tag_names(found.tags) == ['go', 'rust']
+		sole := query[Article]().with(['user']).where('title', '=', 'Guest').sole(ctx)!
+		assert name_of_user(sole.user) == 'Abigail'
+		mut lazy := []string{}
+		mut one := query[Article]().with(['user']).lazy_by_id(ctx, 2)
+		for one.next()! {
+			lazy << one.row.title + ' by ' + name_of_user(one.row.user)
+		}
+		assert lazy == ['Hello by Taylor', 'Second by Taylor', 'Guest by Abigail']
+
+		// load and load_many fill models you already have.
+		mut again := find[Article](ctx, b.hello.id)!
+		assert again.comments == none
+		load(ctx, mut again, ['comments.user', 'user'])!
+		assert bodies(again.comments) == ['Nice', 'Spam', 'Thanks']
+		assert name_of_user(again.user) == 'Taylor'
+		mut everyone := query[User]().order_by('id').get(ctx)!
+		load_many(ctx, mut everyone, ['articles'])!
+		assert everyone.map(titles(it.articles).len) == [2, 1, 0]
+	}
+}
+
+// failure returns the error of work that fails, and '' when it doesn't.
+fn failure(work fn () !) string {
+	work() or { return err.msg() }
+	return ''
+}
+
+fn test_a_relationship_that_isnt_one_is_an_error() {
+	for ctx in connections() {
+		assert failure(fn [ctx] () ! {
+			query[Article]().with(['coments']).get(ctx)!
+		}) == 'model: Article has no relationship "coments": its relationships are user, editor, author, comments, tags, labels'
+		assert failure(fn [ctx] () ! {
+			query[Article]().with(['comments.users']).get(ctx)!
+		}) == 'model: Comment has no relationship "users": its relationships are user'
+		assert failure(fn [ctx] () ! {
+			query[Profile]().with(['user']).get(ctx)!
+		}) == 'model: Profile has no relationship "user": it has none, so mark a field such as `comments ?[]Comment @[laravel.model.HasMany]`'
+		assert failure(fn [ctx] () ! {
+			mut none_yet := []Article{}
+			load_many(ctx, mut none_yet, ['coments'])!
+		}).starts_with('model: Article has no relationship "coments"')
+	}
+}
