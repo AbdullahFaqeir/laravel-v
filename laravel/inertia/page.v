@@ -271,6 +271,32 @@ fn (p PageObject) encode(big_ints bool) !string {
 		out.write_string(',"scrollProps":')
 		out.write_string(jinja.marshal(jinja.from_map(scrolls), opts)!)
 	}
+	if m.live_props.len > 0 {
+		mut keys := m.live_props.keys()
+		jsontext.sort_keys(mut keys)
+		mut lives := jinja.new_value_map()
+		for key in keys {
+			l := m.live_props[key] or { continue }
+			mut listeners := []jinja.Value{}
+			for listener in l.listeners {
+				mut channel := jinja.new_value_map()
+				channel.insert(jinja.from_str('name'), jinja.from_str(listener.channel.name))
+				channel.insert(jinja.from_str('type'), jinja.from_str(listener.channel.kind))
+				mut entry := jinja.new_value_map()
+				entry.insert(jinja.from_str('channel'), jinja.from_map(channel))
+				entry.insert(jinja.from_str('events'), strings_value(listener.events))
+				listeners << jinja.from_map(entry)
+			}
+			mut entry := jinja.new_value_map()
+			entry.insert(jinja.from_str('listeners'), jinja.from_seq(listeners))
+			if ms := l.throttle {
+				entry.insert(jinja.from_str('throttle'), jinja.from_i64(ms))
+			}
+			lives.insert(jinja.from_str(key), jinja.from_map(entry))
+		}
+		out.write_string(',"liveProps":')
+		out.write_string(jinja.marshal(jinja.from_map(lives), opts)!)
+	}
 	if p.preserve_big_ints {
 		out.write_string(',"preserveBigIntegers":true')
 	}

@@ -405,6 +405,14 @@ fn (r &Request) scalar_text(key string, value validation.Value) ?string {
 	}
 }
 
+// fields returns the body's top-level fields as they were sent: a form's
+// as strings, and JSON's as their JSON types, so a handler can tell a
+// field that's missing from one of another type. A body that can't be
+// parsed has none.
+pub fn (mut r Request) fields() map[string]validation.Value {
+	return r.data()
+}
+
 // input reads a top-level field from the body, then from the query string.
 pub fn (mut r Request) input(name string) string {
 	form := r.form()

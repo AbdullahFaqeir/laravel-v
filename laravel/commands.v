@@ -86,7 +86,7 @@ fn (mut a Application) run_named(name string, ctx context.Context, mut c console
 
 // long_running_builtins are the built-in commands that run until they're
 // stopped, as the Go port's commands with LongRunning.
-const long_running_builtins = ['serve', 'queue:work', 'schedule:work']
+const long_running_builtins = ['serve', 'queue:work', 'schedule:work', 'reverb:start']
 
 fn (a &Application) long_running(name string) bool {
 	if name in long_running_builtins {
@@ -151,6 +151,7 @@ fn builtin_commands() []console.Command {
 		Builtin{'cache:clear', 'Clear the application cache (STORE: the store to clear, or CACHE_STORE\'s)'},
 		Builtin{'cache:prune', 'Prune expired cache entries (STORE: the store to prune, or CACHE_STORE\'s)'},
 		Builtin{'feature:purge', 'Delete stored feature values (FEATURES: the features to purge, or every one; --except=a,b, --except-defined)'},
+		Builtin{'reverb:start', 'Start the Reverb server (--host, --port, --path, --debug)'},
 	]
 	for b in queue_builtins() {
 		all << console.Command(b)
@@ -218,6 +219,12 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 		}
 		'feature:purge' {
 			a.purge_features(ctx, mut c) or {
+				c.error(err.msg())
+				return 1
+			}
+		}
+		'reverb:start' {
+			a.reverb_start(ctx, mut c) or {
 				c.error(err.msg())
 				return 1
 			}

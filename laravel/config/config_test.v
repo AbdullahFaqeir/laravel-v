@@ -307,3 +307,111 @@ fn test_laravel_clouds_queue_description_holds_its_keys_and_agent() {
 	assert 'cloud' !in queues
 	assert env.problems() == ["config: LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG isn't Laravel Cloud's JSON description of managed queues"]
 }
+
+fn test_broadcasting_from_the_environment() {
+	mut env := new_env({})
+	defaults := from_env(mut env).broadcasting
+	assert defaults.connection == 'discard'
+	assert defaults.connections['reverb'] or { BroadcastConnection{} } == BroadcastConnection{
+		driver: 'reverb'
+		url:    'http://localhost:8080'
+	}
+	assert from_env(mut env).reverb == Reverb{}
+
+	env = new_env({
+		'BROADCAST_CONNECTION':       'Reverb'
+		'BROADCAST_QUEUE_CONNECTION': 'database'
+		'BROADCAST_QUEUE':            'broadcasts'
+		'REVERB_APP_ID':              'orders'
+		'REVERB_APP_KEY':             'orders-key'
+		'REVERB_APP_SECRET':          'orders-secret'
+		'REVERB_HOST':                '::1'
+		'REVERB_PORT':                '6001'
+		'REVERB_SCHEME':              'HTTPS'
+	})
+	cfg := from_env(mut env)
+	assert env.problems() == []
+	assert cfg.broadcasting == Broadcasting{
+		connection:       'reverb'
+		connections:      {
+			'reverb':  BroadcastConnection{
+				driver: 'reverb'
+				app_id: 'orders'
+				key:    'orders-key'
+				secret: 'orders-secret'
+				url:    'https://[::1]:6001'
+			}
+			'log':     BroadcastConnection{
+				driver: 'log'
+			}
+			'discard': BroadcastConnection{
+				driver: 'discard'
+			}
+		}
+		queue_connection: 'database'
+		queue:            'broadcasts'
+	}
+	assert cfg.reverb == Reverb{
+		apps: [new_reverb_app('orders', 'orders-key', 'orders-secret')]
+	}
+
+	env = new_env({
+		'REVERB_SCHEME': 'ws'
+	})
+	assert from_env(mut env).broadcasting.connections['reverb'] or { BroadcastConnection{} }.url == 'http://localhost:8080'
+	assert env.problems() == ['config: REVERB_SCHEME is set to "ws", which isn\'t http or https']
+}
+
+fn test_reverb_reads_the_server_and_one_application() {
+	mut env := new_env({
+		'APP_BASE_PATH':                        '/srv/chat'
+		'REVERB_SERVER_HOST':                   '127.0.0.1'
+		'REVERB_SERVER_PORT':                   '9090'
+		'REVERB_SERVER_PATH':                   '/ws'
+		'REVERB_SERVER_TLS_CERT':               'certs/localhost.pem'
+		'REVERB_APP_ID':                        'app-1'
+		'REVERB_APP_KEY':                       'key'
+		'REVERB_APP_SECRET':                    'secret'
+		'REVERB_APP_ALLOWED_ORIGINS':           'localhost, *.test'
+		'REVERB_APP_PING_INTERVAL':             '15'
+		'REVERB_APP_MAX_CONNECTIONS':           '100'
+		'REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM': 'all'
+		'REVERB_APP_RATE_LIMITING_ENABLED':     'true'
+		'REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS':   '5'
+	})
+	mut app := new_reverb_app('app-1', 'key', 'secret')
+	app.allowed_origins = ['localhost', '*.test']
+	app.ping_interval = 15 * time.second
+	app.max_connections = 100
+	app.client_events = .from_all
+	app.rate_limit = ReverbRateLimit{
+		max_attempts: 5
+		decay:        time.minute
+	}
+	assert from_env(mut env).reverb == Reverb{
+		host:            '127.0.0.1'
+		port:            9090
+		path:            '/ws'
+		tls_certificate: 'certs/localhost.pem'
+		apps:            [app]
+	}
+	assert env.problems() == []
+
+	// Without an ID there's no application, and an invalid setting keeps
+	// its default...
+	env = new_env({
+		'REVERB_APP_KEY': 'key'
+	})
+	assert from_env(mut env).reverb.apps == []
+	env = new_env({
+		'REVERB_APP_ID':                        'app'
+		'REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM': 'everyone'
+		'REVERB_APP_PING_INTERVAL':             '0'
+	})
+	invalid := from_env(mut env).reverb.apps[0]
+	assert invalid.client_events == .from_members
+	assert invalid.ping_interval == time.minute
+	problems := env.problems().join('\n')
+	assert problems.contains('REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM is set to "everyone", which isn\'t all, members, or none')
+	assert problems.contains('REVERB_APP_PING_INTERVAL is set to "0", which isn\'t a whole number of seconds from 1 up')
+}

@@ -32,6 +32,13 @@ mut:
 	rescued_props    []string
 	once_props       map[string]OnceProp
 	scroll_props     map[string]ScrollProp
+	live_props       map[string]LiveProp
+}
+
+// LiveProp is the broadcast events that make the client reload a prop.
+struct LiveProp {
+	listeners []LiveListener
+	throttle  ?i64
 }
 
 // ScrollProp is where an infinite scroll prop's page sits among its pages.
@@ -121,6 +128,7 @@ fn (mut rs Resolver) props(ctx context.Context, props Props, prefix string, pare
 		path := if prefix != '' { prefix + '.' + key } else { key }
 		raw := props[key] or { continue }
 		prop := as_prop(raw)
+		prop.check_live(path)!
 		if reload := rs.reload {
 			if prop.load != .always && !parent_resolved && !reload.wants(path) {
 				continue
@@ -163,6 +171,7 @@ fn (mut rs Resolver) prop(ctx context.Context, prop Prop, path string, parent_re
 	}
 	// A Func may return a Prop, which then takes part as one.
 	if v is Prop {
+		v.check_live(path)!
 		return rs.prop(ctx, v, path, parent_resolved)
 	}
 	if prop.scroll {
@@ -183,6 +192,7 @@ fn (mut rs Resolver) prop(ctx context.Context, prop Prop, path string, parent_re
 		}
 	}
 	rs.collect(prop, path)
+	rs.collect_live(prop, path, parent_resolved)
 	return v, true
 }
 
@@ -229,10 +239,12 @@ fn (mut rs Resolver) skips_full_visit(prop Prop, path string) bool {
 			rs.meta.deferred_props[prop.group] = group
 		}
 		rs.collect(prop, path)
+		rs.collect_live(prop, path, false)
 		return true
 	}
 	if rs.inertia && rs.already_loaded(prop, path) {
 		rs.collect_once(prop, path)
+		rs.collect_live(prop, path, false)
 		return true
 	}
 	return false
@@ -276,6 +288,25 @@ fn (mut rs Resolver) collect(prop Prop, path string) {
 		}
 	}
 	rs.collect_once(prop, path)
+}
+
+// collect_live records a live prop's listeners. A partial reload
+// describes the props it asks for, and also those it sends without
+// asking, as always props and the props inside a resolved one are, whose
+// listeners may have changed with their values.
+fn (mut rs Resolver) collect_live(prop Prop, path string, parent_resolved bool) {
+	if !prop.is_live {
+		return
+	}
+	if reload := rs.reload {
+		if prop.load != .always && !parent_resolved && !reload.asks_for(path) {
+			return
+		}
+	}
+	rs.meta.live_props[path] = LiveProp{
+		listeners: prop.live
+		throttle:  prop.throttle
+	}
 }
 
 fn (mut rs Resolver) collect_once(prop Prop, path string) {

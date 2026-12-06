@@ -2,6 +2,7 @@ module inertia
 
 import context
 import time
+import laravel.broadcast
 import laravel.jinja
 import laravel.jsontext
 import laravel.pagination
@@ -129,6 +130,24 @@ mut:
 	ttl      time.Duration
 	has_ttl  bool
 	fresh    bool
+
+	live        []LiveListener
+	is_live     bool
+	live_errors []string
+	throttle    ?i64
+}
+
+// LiveListener is the events on one channel that a live prop listens for.
+struct LiveListener {
+mut:
+	channel LiveChannel
+	events  []string
+}
+
+// LiveChannel is a channel's name, without its prefix, and its type.
+struct LiveChannel {
+	name string
+	kind string
 }
 
 // Loading is when a page receives a prop.
@@ -382,5 +401,122 @@ pub fn (p Prop) rescue() Prop {
 	return Prop{
 		...p
 		rescue: true
+	}
+}
+
+// live returns a prop that the client reloads whenever it gets one of the
+// broadcast events, as Prop.live does for a new prop.
+pub fn live(v Value, events ...broadcast.Event) Prop {
+	return new_prop(v).live(...events)
+}
+
+// live makes the client reload the prop whenever one of the broadcast
+// events arrives on the channels its broadcast_on returns:
+//
+//	'order': inertia.optional(load_order).live(events.OrderUpdated{order_id: id})
+//
+// It reads only each event's channels and name: it doesn't broadcast the
+// event or call broadcast_when. Props that listen for the same event
+// reload together, in one request. No events, an event with no channels,
+// an invalid channel, or a live prop that merges fail the page.
+pub fn (p Prop) live(events ...broadcast.Event) Prop {
+	mut c := Prop{
+		...p
+		live:        p.live.clone()
+		live_errors: p.live_errors.clone()
+		is_live:     true
+	}
+	if events.len == 0 {
+		c.live_errors << 'live needs at least one event'
+	}
+	for e in events {
+		channels := e.broadcast_on()
+		if channels.len == 0 {
+			c.live_errors << "${e.type_name()} broadcasts on no channels, so the prop can't listen for it: return its channels from broadcast_on, or name one with live_on"
+		}
+		for channel in channels {
+			c.listen(channel, broadcast.name_of(e))
+		}
+	}
+	return c
+}
+
+// live_on makes the client reload the prop whenever one of the events
+// arrives on channel, in place of every channel its broadcast_on returns.
+// A zero event of the type is enough to name the event:
+//
+//	'orders': inertia.deferred(load_orders).live_on(broadcast.private('orders'), events.OrderUpdated{})
+//
+// No events, or an invalid channel, fail the page.
+pub fn (p Prop) live_on(channel broadcast.Channel, events ...broadcast.Event) Prop {
+	mut c := Prop{
+		...p
+		live:        p.live.clone()
+		live_errors: p.live_errors.clone()
+		is_live:     true
+	}
+	if events.len == 0 {
+		c.live_errors << 'live_on needs at least one event'
+	}
+	for e in events {
+		c.listen(channel, broadcast.name_of(e))
+	}
+	return c
+}
+
+// throttle makes the client reload a live prop at most once per d, in
+// place of once a second, taking together the events of each window. A
+// prop that isn't live fails the page.
+pub fn (p Prop) throttle(d time.Duration) Prop {
+	return Prop{
+		...p
+		throttle: d.milliseconds()
+	}
+}
+
+// listen adds an event to the prop's listener on channel, with at most
+// one listener for each channel.
+fn (mut p Prop) listen(channel broadcast.Channel, event string) {
+	channel.validate() or {
+		p.live_errors << err.msg()
+		return
+	}
+	wire := LiveChannel{
+		name: channel.name()
+		kind: match channel.kind() {
+			.public { 'public' }
+			.private { 'private' }
+			.presence { 'presence' }
+		}
+	}
+	mut i := -1
+	for j, l in p.live {
+		if l.channel == wire {
+			i = j
+			break
+		}
+	}
+	if i < 0 {
+		p.live << LiveListener{
+			channel: wire
+		}
+		i = p.live.len - 1
+	}
+	if event !in p.live[i].events {
+		p.live[i].events << event
+	}
+}
+
+// check_live fails for a live prop the client couldn't follow.
+fn (p Prop) check_live(path string) ! {
+	if p.live_errors.len > 0 {
+		return error('inertia: the live prop ${path}: ${p.live_errors.join('\n')}')
+	}
+	if !p.is_live && p.throttle != none {
+		return error("inertia: the prop ${path} has a throttle but isn't live: give it live or live_on")
+	}
+	if p.is_live && (p.merging != .no_merge || p.scroll) {
+		// A reload would merge into the old value in place of replacing it.
+		return error("inertia: the prop ${path} is live, and live props can't merge")
 	}
 }

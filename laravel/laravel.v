@@ -3,6 +3,7 @@ module laravel
 
 import context
 import os
+import laravel.broadcast
 import laravel.auth
 import laravel.cache
 import laravel.config
@@ -44,6 +45,10 @@ pub:
 	api        RouteFile = unsafe { nil }
 	api_prefix string    = '/api'
 	health     string // a GET path answered with 200 before any middleware, such as /up
+	// channels registers the callbacks that authorize subscriptions to
+	// private and presence broadcast channels. Browsers authorize at POST
+	// /broadcasting/auth, which runs the web middleware.
+	channels fn (mut channel routing.Channels) = unsafe { nil }
 }
 
 // Middleware lists the middleware the kernel runs: global on every request
@@ -393,6 +398,7 @@ pub fn new(opts Options) !&Application {
 	jobs << notification.delivery_job()
 	jobs << sms.delivery_job()
 	jobs << slack.action_job()
+	jobs << queue.job[DeliverBroadcast]()
 	mut slack_actions := registrar.slack_actions.clone()
 	slack_actions << opts.slack_actions
 	bot, slack_problems := slack.new(
@@ -400,6 +406,7 @@ pub fn new(opts Options) !&Application {
 		queue:   slack.queue_action
 		logger:  logger
 	)
+	broadcaster, broadcast_problems := new_broadcaster(&app.config, logger)
 	texter, sms_problems := sms.new(
 		config: app.config.sms
 		queue:  sms.queue_delivery
@@ -460,6 +467,18 @@ pub fn new(opts Options) !&Application {
 		mut group := router.prefix(prefix).middleware(...m.api).json().labelled('api')
 		routes(mut group, &app.config)
 	}
+	mut channel_routes := registrar.channels.clone()
+	if opts.routes.channels != unsafe { nil } {
+		channel_routes << opts.routes.channels
+	}
+	if channel_routes.len > 0 {
+		mut broadcast_channels := routing.new_channels()
+		for routes in channel_routes {
+			routes(mut broadcast_channels)
+		}
+		mut group := router.middleware(...m.web).labelled('web')
+		group.post('/broadcasting/auth', broadcast_channels.authorize)
+	}
 	mount_disks(mut router, app.config.filesystems)
 	mut table := router.table()
 	public := os.join_path(root, 'public')
@@ -487,6 +506,7 @@ pub fn new(opts Options) !&Application {
 	problems << mail_problems
 	problems << notification_problems
 	problems << sms_problems
+	problems << broadcast_problems
 	problems << slack_problems
 	problems << storage_problems
 	problems << queue_problems
@@ -523,12 +543,15 @@ pub fn new(opts Options) !&Application {
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
-	app.events = event.new(bind_listeners(all_listeners))
+	mut events := event.new(bind_listeners(all_listeners))
+	events.broadcasting()
+	app.events = events
 	mut bg := log.with_logger(context.background(), logger)
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
 	bg = notification.with_notifier(bg, notifier)
 	bg = sms.with_texter(bg, texter)
+	bg = broadcast.with_broadcaster(bg, broadcaster)
 	bg = slack.with_bot(bg, bot)
 	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(

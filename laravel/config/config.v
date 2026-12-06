@@ -128,6 +128,12 @@ pub mut:
 	slack Slack
 	// features says where feature flags' values are kept.
 	features Features
+	// broadcasting holds the broadcast connections, which publish events
+	// to browsers over WebSockets.
+	broadcasting Broadcasting
+	// reverb holds the settings of the Reverb server that reverb:start
+	// runs.
+	reverb Reverb
 }
 
 // Queue holds the queue's settings: its connections, and where failed
@@ -418,6 +424,8 @@ pub fn from_env(mut env Env) Config {
 		redis:       redis_from_env(mut env)
 		slack:       slack_from_env(env)
 		features:    features_from_env(mut env)
+		broadcasting: broadcasting_from_env(mut env)
+		reverb:      reverb_from_env(mut env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
 			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')

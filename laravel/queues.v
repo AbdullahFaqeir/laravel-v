@@ -178,6 +178,11 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 			problems << 'laravel: SMS_QUEUE_CONNECTION is set to "${cfg.sms.queue_connection}", so text messages can\'t be queued: ${err.msg()}'
 		}
 	}
+	if cfg.broadcasting.queue_connection != '' {
+		q.check_connection(cfg.broadcasting.queue_connection) or {
+			problems << 'laravel: BROADCAST_QUEUE_CONNECTION is set to "${cfg.broadcasting.queue_connection}", so broadcasts can\'t be queued: ${err.msg()}'
+		}
+	}
 	return q, problems
 }
 

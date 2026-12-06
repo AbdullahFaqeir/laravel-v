@@ -27,7 +27,7 @@ builds them; see "The service container" below.
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
 | 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs, feature flags and the views' reload stream are done. Gate met: queued jobs survive a restart, and every subsystem has its test fake |
-| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS and processes are done; next is broadcasting with the Reverb WebSocket server |
+| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting and the Reverb WebSocket server are done; next is search |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1662,6 +1662,70 @@ left in the background. Errors are `ExitError`, `TimeoutError`,
 port's process and processtest tests are ported
 (`process/process_test.v`, 19 tests, and `laraveltest/process_test.v`).
 
+## Phase 6: broadcasting and the Reverb server
+
+`laravel.broadcast` ports the Go port's broadcast package. An event
+broadcasts when its type has a `broadcast_on() []broadcast.Channel`
+method; dispatching it with `event.dispatch` publishes its JSON to its
+channels before its listeners run (inside a transaction, at the commit),
+and a failed broadcast doesn't stop them.
+
+```v
+fn (e OrderShipped) broadcast_on() []broadcast.Channel {
+	return [broadcast.private('orders.${e.order_id}')]
+}
+
+event.dispatch(broadcast.to_others(r.ctx), OrderShipped{order_id: 42})!
+broadcast.send(ctx, broadcast.private('exports.42'), 'export.progress', {'percent': 75})!
+```
+
+Optional methods name it (`broadcast_as`), shape its payload
+(`broadcast_with`), skip it (`broadcast_when`), route it (`broadcast_via`,
+`broadcast_queue`), publish it at once (`broadcast_now`), or carry new
+values of Inertia's live props (`broadcast_props`). Broadcasts go through
+the queue as `laravel.broadcast.deliver` jobs, tried three times, failing
+for good when the server refuses them for good. Connections are
+`reverb` (any server that speaks the Pusher HTTP API, signed with the
+application's secret), `log` and `discard`, from `BROADCAST_CONNECTION`
+and the `REVERB_*` variables. `to_others` leaves out the tab that sent the
+request's `X-Socket-ID`.
+
+`Routes.channels` (and a package's `app.channels`) registers the
+callbacks that authorize private and presence channels at POST
+`/broadcasting/auth`, behind the web middleware:
+
+```v
+channel.private[User]('orders.{order}', fn (mut r web.Request, user &User) !bool {
+	return order_of(r)!.user_id == user.id
+})
+channel.presence[User]('teams.{team}', fn (mut r web.Request, user &User) !broadcast.Member {
+	return broadcast.Member{id: user.id.str(), info: jsontext.value({'name': user.name})}
+})
+```
+
+`inertia.live(value, events...)`, `.live`, `.live_on` and `.throttle` tell
+Inertia's client which broadcasts reload a prop. `laravel.broadcasttest`
+records broadcasts in tests (`assert_broadcasted`,
+`assert_broadcasted_matching`, `named`, and the rest).
+
+`laravel.reverb` is the Reverb server itself, which `reverb:start` runs
+(`--host`, `--port`, `--path`, `--debug`): browsers connect with Laravel
+Echo or pusher-js over WebSockets (RFC 6455, with its frames read and
+written by the module), to public, private, presence and cache channels,
+with whispers, pings, rate limits, origin checks and connection limits;
+applications publish through the signed HTTP API (`events`,
+`batch_events`, `channels`, `users`, `terminate_connections`), and `/up`
+answers health checks. `REVERB_SERVER_TLS_CERT` serves `wss://` through
+mbedtls. The Go port's tests are ported: `broadcast/broadcast_test.v` (18),
+`laraveltest/broadcasting_test.v` (22), `routing/channels_test.v`, `reverb/server_test.v` (27) and
+`reverb_test.v`, with the live props' in `laraveltest/inertia_test.v`.
+
+While porting it, two V 0.5 problems showed up and are worked around:
+`db.Value` reads and fields are found by type index, since V's comptime
+checks take it for `jinja.Value` once both are compiled in (it broke
+`pluck[db.Value]`, which scoped relationship writes use), and the Reverb
+module's types have names of their own.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -1699,6 +1763,16 @@ A few things differ, because of what V allows:
 - The built-in emails go through the user's `mail_address()` method,
   where Go's generic functions constrain the user type to a
   `mail.Recipient`.
+
+- V's event listeners take one type each, so `event.dispatch` checks at
+  compile time whether an event is a `broadcast.Event`, where the Go port
+  listens with the broadcaster for the interface. `broadcast_with` and
+  `broadcast_props` return a `jinja.Value` (from `jsontext.value`), where
+  Go returns `any`.
+- A presence channel's callback returns a `broadcast.Member` without an
+  id to refuse the subscription, where Go's returns nil.
+- The `laravel.broadcast.deliver` job holds its message as a string of
+  JSON, since V's decoder can't keep a payload's bytes in an object.
 
 - An ability is a struct made by `auth.ability` or `auth.guest_ability`,
   where Go has two function types; a guest is `none`.

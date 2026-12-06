@@ -6,6 +6,7 @@ import laravel.mail
 import laravel.notification
 import laravel.slack
 import laravel.queue
+import laravel.routing
 import laravel.schedule
 import laravel.config
 import laravel.console
@@ -61,6 +62,7 @@ mut:
 	services   container.Registrar
 	web        []RouteFile
 	api        []RouteFile
+	channels   []fn (mut channel routing.Channels)
 	middleware []fn (mut m Middleware, cfg &config.Config)
 	commands   []console.Command
 	migrations []db.Migration
@@ -158,6 +160,17 @@ pub fn (mut r Registrar) web_routes(routes RouteFile) {
 // api_routes adds routes to the API group, under its prefix.
 pub fn (mut r Registrar) api_routes(routes RouteFile) {
 	r.api << routes
+}
+
+// channels registers the callbacks that authorize subscriptions to the
+// package's private and presence broadcast channels, beside
+// Routes.channels. A package's patterns should start with its name, as
+// billing.invoices.{invoice}, and leave Channels.via to the application,
+// which chooses the broadcast connection of every channel.
+pub fn (mut r Registrar) channels(channels fn (mut channel routing.Channels)) {
+	if channels != unsafe { nil } {
+		r.channels << channels
+	}
 }
 
 // middleware changes the middleware lists. The application's own

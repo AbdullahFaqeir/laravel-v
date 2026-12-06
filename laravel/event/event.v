@@ -19,11 +19,14 @@
 //
 // The Go port also lets a listener take an interface type and receive
 // every event that implements it. V decides that at compile time, so here
-// a listener receives events of exactly its type.
+// a listener receives events of exactly its type. The one listener of an
+// interface type is the application's broadcaster: in a dispatcher made
+// broadcasting, each broadcast.Event broadcasts before its listeners run.
 module event
 
 import context
 import sync
+import laravel.broadcast
 import laravel.db
 
 // Listener handles dispatched events of one type. Make one with listen or
@@ -98,7 +101,9 @@ mut:
 pub struct Dispatcher {
 	all []Listener
 mut:
-	mu      &sync.RwMutex = sync.new_rwmutex()
+	// broadcasts is true when each broadcast.Event broadcasts first.
+	broadcasts bool
+	mu         &sync.RwMutex = sync.new_rwmutex()
 	by_type map[string][]Listener
 	fake    ?Fake
 }
@@ -108,6 +113,17 @@ pub fn new(all []Listener) &Dispatcher {
 	return &Dispatcher{
 		all: all.clone()
 	}
+}
+
+// broadcasting makes each dispatched broadcast.Event broadcast through
+// the broadcaster of the application ctx carries, before the event's
+// listeners run, as the Go port's application listens with its
+// broadcaster first. The broadcast waits for a transaction as other
+// listeners do, and its error doesn't stop the listeners: a WebSocket
+// push is secondary to an email or a database write. laravel.new makes
+// the application's dispatcher broadcasting.
+pub fn (mut d Dispatcher) broadcasting() {
+	d.broadcasts = true
 }
 
 // fake makes f record the events it takes in place of their listeners.
@@ -225,7 +241,7 @@ pub fn (mut d Dispatcher) dispatch[E](ctx context.Context, e E) ! {
 			return
 		}
 	}
-	listeners := d.of(name)
+	listeners := d.listeners_of[E](name)
 	if now {
 		run(ctx, listeners, event)!
 		return
@@ -255,7 +271,22 @@ pub fn (mut d Dispatcher) has_listeners[E](ctx context.Context) bool {
 			return true
 		}
 	}
-	return d.of(name).len > 0
+	return d.listeners_of[E](name).len > 0
+}
+
+// listeners_of returns the listeners of an event type E called name: the
+// broadcaster first when E is a broadcast.Event and the dispatcher is
+// broadcasting.
+fn (mut d Dispatcher) listeners_of[E](name string) []Listener {
+	listeners := d.of(name)
+	$if E is broadcast.Event {
+		if d.broadcasts {
+			mut all := [listen[E](broadcast.event[E]).continue_on_error()]
+			all << listeners
+			return all
+		}
+	}
+	return listeners
 }
 
 // has_listeners reports whether the dispatcher that ctx carries would run

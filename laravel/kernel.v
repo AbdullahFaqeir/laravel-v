@@ -3,6 +3,7 @@ module laravel
 import crypto.rand
 import os
 import time
+import laravel.broadcast
 import laravel.cache
 import laravel.config
 import laravel.db
@@ -30,6 +31,10 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	cloud_id := r.header_value('Cloud-Request-ID')
 	if is_reasonable_id(cloud_id) {
 		r.ctx = log.with_cloud_request_id(r.ctx, cloud_id)
+	}
+	socket := r.header_value(broadcast.socket_header)
+	if socket != '' {
+		r.ctx = broadcast.with_request_socket(r.ctx, socket)
 	}
 	for change in r.context_changes {
 		r.ctx = change(r.ctx)

@@ -1,6 +1,5 @@
-// Inertia, as the Go port's inertia_test.go checks it. Live props wait
-// for broadcasting, and the test of the errors' respond hook for that
-// hook.
+// Inertia, as the Go port's inertia_test.go checks it. The test of the
+// errors' respond hook waits for that hook.
 module laraveltest
 
 import context
@@ -9,6 +8,7 @@ import sync
 import time
 import net.http
 import laravel
+import laravel.broadcast
 import laravel.config
 import laravel.inertia
 import laravel.log
@@ -1329,4 +1329,84 @@ fn test_share_adds_per_request_shared_props() {
 		.assert_see('inertia.share: the shared prop "head.title" would replace the page\'s head')
 
 	c.get('/api/no-inertia').assert_ok().assert_see('inertia.share: GET /api/no-inertia has no Inertia')
+}
+
+struct OrderUpdated {
+	id i64
+}
+
+fn (e OrderUpdated) broadcast_on() []broadcast.Channel {
+	return [broadcast.private('orders.${e.id}'), broadcast.public('orders')]
+}
+
+fn (e OrderUpdated) broadcast_as() string {
+	return 'order.updated'
+}
+
+struct ParcelShipped {
+	id i64
+}
+
+fn (e ParcelShipped) broadcast_on() []broadcast.Channel {
+	return [broadcast.private('orders.${e.id}')]
+}
+
+struct Nowhere {}
+
+fn (e Nowhere) broadcast_on() []broadcast.Channel {
+	return []
+}
+
+fn test_a_live_prop_tells_the_client_which_broadcasts_reload_it() {
+	c := inertia_app('live', InertiaOptions{
+		routes: fn (mut route routing.Router, _ &config.Config) {
+			route.get('/orders/42', fn (mut r web.Request) web.Response {
+				return inertia.render('Orders/Show', inertia.props({
+					'order':    inertia.optional(fn (_ context.Context) !string {
+						return 'shipped'
+					}).live(OrderUpdated{ id: 42 }).live(ParcelShipped{ id: 42 }, OrderUpdated{
+						id: 42
+					})
+					'orders':   inertia.deferred(fn (_ context.Context) !int {
+						return 3
+					}).live_on(broadcast.presence('warehouse'), ParcelShipped{}).throttle(5 * time.second)
+					'count':    inertia.live(1, ParcelShipped{ id: 42 })
+					'customer': 'Taylor'
+				}))
+			})
+		}
+	})
+
+	page := c.get('/orders/42').assert_ok().assert_prop_missing('order').assert_prop('count', 1).assert_see('"liveProps":{' +
+		'"count":{"listeners":[{"channel":{"name":"orders.42","type":"private"},"events":["ParcelShipped"]}]},' +
+		'"order":{"listeners":[{"channel":{"name":"orders.42","type":"private"},"events":["order.updated","ParcelShipped"]},{"channel":{"name":"orders","type":"public"},"events":["order.updated"]}]},' +
+		'"orders":{"listeners":[{"channel":{"name":"warehouse","type":"presence"},"events":["ParcelShipped"]}],"throttle":5000}}')
+
+	// The reload a broadcast makes describes only the props it reloads.
+	page.reload_only('order').assert_prop('order', 'shipped').assert_prop_missing('count').assert_see('"liveProps":{"order":{"listeners":[{"channel":{"name":"orders.42","type":"private"},"events":["order.updated","ParcelShipped"]},{"channel":{"name":"orders","type":"public"},"events":["order.updated"]}]}}')
+	page.reload_only('customer').assert_dont_see('"liveProps"')
+}
+
+fn test_a_live_prop_the_client_cant_follow_fails_the_page() {
+	for name, prop in {
+		'an event without channels': inertia.live(1, Nowhere{})
+		'merging':                   inertia.merge([1]).live(ParcelShipped{ id: 1 })
+		'no events':                 inertia.live(1)
+		'a throttle alone':          inertia.always(1).throttle(time.second)
+		'an invalid channel':        inertia.always(1).live_on(broadcast.private('orders 42'),
+			ParcelShipped{})
+	} {
+		c := inertia_app('unfollowable', InertiaOptions{
+			routes: fn [prop] (mut route routing.Router, _ &config.Config) {
+				route.get('/orders', fn [prop] (mut r web.Request) web.Response {
+					return inertia.render('Orders/Index', inertia.props({
+						'orders': prop
+					}))
+				})
+			}
+		})
+
+		res := c.get('/orders').assert_status(500)
+		assert res.body().contains('orders') && res.body().contains('live'), 'a live prop with ${name} fails with ${res.body()}'
+	}
 }
