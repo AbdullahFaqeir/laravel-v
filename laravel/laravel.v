@@ -21,6 +21,7 @@ import laravel.foundation
 import laravel.middleware
 import laravel.queue
 import laravel.schedule
+import laravel.sms
 import laravel.storage
 import laravel.routing
 import laravel.session
@@ -372,7 +373,16 @@ pub fn new(opts Options) !&Application {
 	jobs << queued_jobs(all_listeners)
 	jobs << mail.delivery_job()
 	jobs << notification.delivery_job()
-	mut channels := registrar.notification_channels.clone()
+	jobs << sms.delivery_job()
+	texter, sms_problems := sms.new(
+		config: app.config.sms
+		queue:  sms.queue_delivery
+		logger: logger
+	)
+	mut channels := [
+		sms.channel().on_connection(app.config.sms.queue_connection).on_queue(app.config.sms.queue),
+	]
+	channels << registrar.notification_channels
 	channels << opts.notification_channels
 	notifier, notification_problems := notification.new(
 		mailer:   mailers.mailer()
@@ -444,6 +454,7 @@ pub fn new(opts Options) !&Application {
 	problems << cache_problems
 	problems << mail_problems
 	problems << notification_problems
+	problems << sms_problems
 	problems << storage_problems
 	problems << queue_problems
 	problems << check_listeners(all_listeners, queued)
@@ -484,6 +495,7 @@ pub fn new(opts Options) !&Application {
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
 	bg = notification.with_notifier(bg, notifier)
+	bg = sms.with_texter(bg, texter)
 	mut http_client := httpclient.new(
 		base_path:  root
 		logger:     logger

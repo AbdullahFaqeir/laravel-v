@@ -109,5 +109,10 @@ fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &ca
 			problems << 'laravel: MAIL_QUEUE_CONNECTION is set to "${cfg.mail.queue_connection}", so email can\'t be queued: ${err.msg()}'
 		}
 	}
+	if cfg.sms.queue_connection != '' {
+		q.check_connection(cfg.sms.queue_connection) or {
+			problems << 'laravel: SMS_QUEUE_CONNECTION is set to "${cfg.sms.queue_connection}", so text messages can\'t be queued: ${err.msg()}'
+		}
+	}
 	return q, problems
 }

@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage and the SES mailer are done; next are SMS, Slack, Redis and SQS |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer and text messages are done; next are Slack, Redis and SQS |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1391,6 +1391,34 @@ port's storage and storage app tests are ported, with a few more of this
 port's own (36 tests). Disks' URLs use
 APP_URL, as every URL in this port does, where Go's use the request's
 host.
+
+## Phase 5: text messages
+
+`laravel.sms` ports the Go port's sms package:
+
+```v
+sms.to('+15555550123').send(r, 'Your code is 913642')!
+sms.use('alerts').to(user.phone).delay(5 * time.minute).queue(ctx, 'Your order shipped.')!
+```
+
+`SMS_SENDER` picks `log` (the default: who a message is to at info, its
+text only at debug), `telnyx` (`TELNYX_KEY` or `TELNYX_API_KEY`,
+`TELNYX_MESSAGING_PROFILE_ID`), or a sender `config.sms.senders` adds.
+Numbers are normalized to E.164 and checked, and a message's number wins
+over its sender's, which wins over `SMS_FROM`. Every message has a UUIDv7
+that Telnyx gets as its idempotency key, so the attempts of a queued
+message send it once. Queued messages are encrypted with `APP_KEY` and
+sent by the `laravel.sms.deliver` job (`SMS_QUEUE_CONNECTION`,
+`SMS_QUEUE`), which fails for good only when Telnyx refuses for good. A
+send is an `sms.send` span with the sender, its driver, the message's ID
+and Telnyx's message ID, never the number or text.
+
+Notifications send texts through the `sms` channel: a notifiable with
+`sms_number()` gets each `sms.Text` its notification's messages hold.
+`smstest.new(client.context())` records what is sent and queued
+(`assert_sent`, `assert_sent_times`, `assert_queued`,
+`assert_queued_times`, `assert_nothing_sent`). The Go port's sms and
+queued sms tests are ported (`laraveltest/sms_test.v`, 17 tests).
 
 ## Differences from the Go port
 
