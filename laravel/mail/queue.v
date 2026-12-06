@@ -211,7 +211,7 @@ fn encode_email(e &Email) !string {
 	if e.attachments.len > 0 {
 		mut files := []jinja.Value{}
 		for a in e.attachments {
-			files << attachment_value(a)
+			files << attachment_value(a)!
 		}
 		m.insert(jinja.from_str('attachments'), jinja.from_seq(files))
 	}
@@ -248,13 +248,17 @@ fn address_value(a Address) jinja.Value {
 	return jinja.from_map(m)
 }
 
-fn attachment_value(a Attachment) jinja.Value {
+fn attachment_value(a Attachment) !jinja.Value {
+	if a.files != none && a.disk == '' {
+		return error("mail: the attachment ${a.name()} reads from a mail.Files, which can't be encoded: attach it with attach_disk, attach_file or attach_data")
+	}
 	mut m := jinja.new_value_map()
 	if a.data.len > 0 {
 		m.insert(jinja.from_str('data'), jinja.from_str(base64.encode(a.data)))
 	}
 	for key, text in {
 		'file':         a.file
+		'disk':         a.disk
 		'url':          a.url
 		'name':         a.name
 		'content_type': a.content_type
@@ -285,6 +289,7 @@ fn decode_email(data string) !&Email {
 		attachments << Attachment{
 			data:         base64.decode(text_of(get(a, 'data')))
 			file:         text_of(get(a, 'file'))
+			disk:         text_of(get(a, 'disk'))
 			url:          text_of(get(a, 'url'))
 			name:         text_of(get(a, 'name'))
 			content_type: text_of(get(a, 'content_type'))

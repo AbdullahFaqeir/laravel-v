@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing and storage are done; next are SES, SMS, Slack, Redis and SQS |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage and the SES mailer are done; next are SMS, Slack, Redis and SQS |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -994,14 +994,25 @@ mail.to(customer).cc(mail.addr('sales@acme.test')).send(r, OrderShipped{order})!
   application (`url`, `route`), and a helper that needs the session, such
   as `csrf_field()`, fails with a message saying to leave it out.
 - `MAIL_MAILER` picks `log` (the default), `resend` (`RESEND_API_KEY`;
-  `resend.Template` and `resend.Topic` options), `failover` (resend, then
-  ses, or `config.mail.failover`), or one a package or the application
-  adds (`Registrar.mailer`, `Options.mailers`); `mail.use(name)` sends
-  through another. Addresses are checked as Go's `net/mail` reads them,
-  international domains are sent in ASCII, and headers, tags and
-  attachments (`attach_data`, `attach_file`, `attach_upload`,
-  `attach_url`, up to 25 MiB together, and inline images) are checked
-  before any transport runs. Renders and sends are traced.
+  `resend.Template` and `resend.Topic` options), `ses` (Amazon SES's v2
+  API, signed with the AWS keys or the SDKs' credential chain;
+  `SES_CONFIGURATION_SET`, `AWS_ENDPOINT_URL_SESV2`), `failover` (resend,
+  then ses, or `config.mail.failover`), or one a package or the
+  application adds (`Registrar.mailer`, `Options.mailers`);
+  `mail.use(name)` sends through another. Resend and SES send with the
+  application's HTTP client, so `httpclienttest` fakes answer them, and
+  put the provider's message ID on the send's span. Addresses are checked
+  as Go's `net/mail` reads them, international domains are sent in ASCII,
+  and headers, tags and attachments (`attach_data`, `attach_file`,
+  `attach_upload`, `attach_disk` for a file on one of the application's
+  disks, `attach_files`, `attach_url`, up to 25 MiB together, and inline
+  images) are checked before any transport runs. Renders and sends are
+  traced.
+- `email.mime(ctx)` writes the email as an RFC 5322 message, as SES
+  sends it: quoted-printable bodies, base64 attachments, inline images in
+  a multipart/related part, and no Bcc header. Its quoted-printable text,
+  media types and types by extension match Go's `mime` packages on
+  thousands of generated cases.
 - `mailtest.new(client.context())` records what is sent:
   `assert_sent[OrderShipped]()`, `assert_sent_matching`,
   `assert_sent_times`, `assert_not_sent`, `assert_nothing_sent`, and
@@ -1016,9 +1027,9 @@ normalize the root, as the Go port's do.
 
 The Go port's mail, mailtest, Resend, signed URL and signature middleware
 tests are ported (`laravel/mail`, `laravel/urls`, `laraveltest/mail_test.v`
-and `signed_test.v`). Not yet: queued mail (`mail.queue`), which waits for
-the queue; the SES mailer and MIME messages, which need AWS signing;
-attachments from a storage disk; and showing an email in a browser.
+and `signed_test.v`), and so are its MIME and SES tests (`mail/mime_test.v`,
+`laraveltest/ses_test.v`). Queued mail came with the queue. Not yet:
+showing an email in a browser.
 
 ## Phase 5 (begun early): the queue
 

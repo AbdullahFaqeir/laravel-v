@@ -2,22 +2,28 @@ module mail
 
 import context
 import net.http
-import net.http.mime as types
 import net.urllib
 import os
+import laravel.mime
 import time
 
 // attachment_limit is the most an email's attachments may hold together:
 // 25 MiB.
 pub const attachment_limit = 25 << 20
 
-// Attachment is a file an email carries: bytes, a file, an upload or a
-// file at an HTTPS URL.
+// Attachment is a file an email carries: bytes, a file, an upload, a file
+// on one of the application's disks, a file from a Files, or a file at an
+// HTTPS URL.
 pub struct Attachment {
 	data   []u8
 	file   string
 	upload bool
-	url    string
+	// disk names the application disk file is on.
+	disk string
+	// files is what file is read from: a disk once the mailer opens it,
+	// or the Files given to attach_files.
+	files ?Files
+	url   string
 	// base is the application's root, which relative files are read from.
 	base         string
 	name         string
@@ -59,6 +65,36 @@ pub fn attach_file(path string) Attachment {
 	}
 }
 
+// Files is somewhere files are read from by a slash-separated path, as a
+// storage disk is, like Go's fs.FS.
+pub interface Files {
+	// read_file returns the file at path, or its first limit+1 bytes when
+	// it's larger.
+	read_file(ctx context.Context, path string, limit i64) ![]u8
+}
+
+// attach_disk attaches the file at path on the application's disk named
+// disk, read when the email is sent, so a queued email carries the path
+// rather than the file:
+//
+//	mail.attach_disk('s3', 'contracts/8f3a.pdf').as('Contract.pdf')
+pub fn attach_disk(disk string, path string) Attachment {
+	return Attachment{
+		disk: disk
+		file: path
+	}
+}
+
+// attach_files attaches the file at path in files, read when the email is
+// sent. An email with one can't be queued: attach a disk's file with
+// attach_disk.
+pub fn attach_files(files Files, path string) Attachment {
+	return Attachment{
+		files: files
+		file:  path
+	}
+}
+
 // attach_url attaches the file at an HTTPS URL. A provider that fetches
 // URLs itself, such as Resend, is given the URL; other transports
 // download the file when they send the email.
@@ -95,6 +131,8 @@ pub fn (a Attachment) name() string {
 	if a.url != '' {
 		link := a.url.all_before('?').all_before('#')
 		name = path_base(link)
+	} else if a.files != none || a.disk != '' {
+		name = path_base(a.file)
 	} else if a.file != '' {
 		name = os.base(a.file)
 	}
@@ -123,15 +161,8 @@ pub fn (a Attachment) content_type() string {
 	if a.content_type != '' {
 		return a.content_type
 	}
-	name := a.name()
-	dot := name.last_index('.') or { -1 }
-	if dot >= 0 {
-		found := types.get_mime_type(name[dot + 1..])
-		if found != '' {
-			return found
-		}
-	}
-	return 'application/octet-stream'
+	found := mime.type_by_extension(mime.extension(a.name()))
+	return if found != '' { found } else { 'application/octet-stream' }
 }
 
 // content_id is the ID an inline image is shown by, or empty.
@@ -149,15 +180,21 @@ pub fn (a Attachment) read(ctx context.Context) ![]u8 {
 	return a.read_within(ctx, attachment_limit)
 }
 
-fn (a Attachment) read_within(_ context.Context, limit i64) ![]u8 {
+fn (a Attachment) read_within(ctx context.Context, limit i64) ![]u8 {
 	mut contents := []u8{}
 	if a.url != '' {
-		contents = download(a.url) or {
+		contents = download(a.url, limit) or {
 			return error("mail: couldn't read the attachment ${a.name()}: ${err.msg()}")
 		}
+	} else if files := a.files {
+		contents = files.read_file(ctx, a.file, limit) or {
+			return error("mail: couldn't read the attachment ${a.name()}: ${err.msg()}")
+		}
+	} else if a.disk != '' {
+		return error("mail: couldn't read the attachment ${a.name()}: the disk ${a.disk} isn't open: send the email with a mailer that has disks")
 	} else if a.file != '' {
 		path := if os.is_abs_path(a.file) { a.file } else { os.join_path(a.base, a.file) }
-		contents = os.read_bytes(path) or {
+		contents = read_limited(path, limit) or {
 			return error("mail: couldn't read the attachment ${a.name()}: ${err.msg()}")
 		}
 	} else {
@@ -169,7 +206,28 @@ fn (a Attachment) read_within(_ context.Context, limit i64) ![]u8 {
 	return contents
 }
 
-fn download(link string) ![]u8 {
+// read_limited reads a file's first limit+1 bytes.
+fn read_limited(path string, limit i64) ![]u8 {
+	mut f := os.open(path)!
+	defer {
+		f.close()
+	}
+	mut out := []u8{}
+	mut buf := []u8{len: 32 * 1024}
+	for i64(out.len) <= limit {
+		n := f.read(mut buf) or { break }
+		if n <= 0 {
+			break
+		}
+		out << buf[..n]
+	}
+	if i64(out.len) > limit + 1 {
+		return out[..limit + 1]
+	}
+	return out
+}
+
+fn download(link string, limit i64) ![]u8 {
 	res := http.fetch(
 		url:           link
 		method:        .get
@@ -180,12 +238,15 @@ fn download(link string) ![]u8 {
 	if res.status_code < 200 || res.status_code > 299 {
 		return error('${link} answered ${res.status_code} ${res.status_msg}')
 	}
+	if i64(res.body.len) > limit + 1 {
+		return res.body[..limit + 1].bytes()
+	}
 	return res.body.bytes()
 }
 
-// bind gives the attachment the application's root, and reads an upload
-// into memory.
-fn (a Attachment) bind(base string) !Attachment {
+// bind gives the attachment the application's root, reads an upload into
+// memory, and opens a disk's file with disks.
+fn (a Attachment) bind(base string, disks ?DiskOpener) !Attachment {
 	mut bound := Attachment{
 		...a
 		base: base
@@ -199,8 +260,23 @@ fn (a Attachment) bind(base string) !Attachment {
 			upload: false
 		}
 	}
-	return bound
+	if a.disk == '' || a.files != none {
+		return bound
+	}
+	open := disks or {
+		return error('mail: the attachment ${a.name()} is on the disk ${a.disk}, but the mailer has no disks')
+	}
+	files := open(a.disk) or {
+		return error('mail: the attachment ${a.name()} is on the disk ${a.disk}: ${err.msg()}')
+	}
+	return Attachment{
+		...bound
+		files: files
+	}
 }
+
+// DiskOpener opens an application's disk by name for attachments.
+pub type DiskOpener = fn (name string) !Files
 
 fn (a Attachment) check() ! {
 	check_line(a.name(), "an attachment's file name")!

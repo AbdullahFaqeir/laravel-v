@@ -4,10 +4,11 @@ module resend
 
 import context
 import encoding.base64
-import net.http
 import time
+import laravel.httpclient
 import laravel.jinja
 import laravel.mail
+import laravel.tracing
 
 // Template sends the email with one of Resend's templates, which supplies
 // its body, so the message sets neither view nor text:
@@ -79,6 +80,12 @@ pub fn (t Transport) provider() string {
 	return 'resend'
 }
 
+// send sends the email through Resend, with its id as the Idempotency-Key.
+// It sends with the application's HTTP client from ctx, so the request is
+// traced and httpclienttest fakes answer it, and panics when ctx carries
+// no application. It fails without a key, when the attachments pass
+// mail.attachment_limit or the request fails, and a status other than 2xx
+// is a mail.RejectedError.
 pub fn (mut t Transport) send(ctx context.Context, email &mail.Email) ! {
 	if t.key == '' {
 		return error('resend: the mailer has no API key: set RESEND_API_KEY')
@@ -86,37 +93,36 @@ pub fn (mut t Transport) send(ctx context.Context, email &mail.Email) ! {
 	payload := body(ctx, email)!
 	data := jinja.marshal(payload, jinja.MarshalOptions{})!
 	endpoint := (if t.endpoint == '' { 'https://api.resend.com' } else { t.endpoint }).trim_right('/')
-	mut header := http.new_header(key: .authorization, value: 'Bearer ${t.key}')
-	header.add(.content_type, 'application/json')
-	header.add_custom('Idempotency-Key', email.id)!
-	res := http.fetch(
-		url:           endpoint + '/emails'
-		method:        .post
-		header:        header
-		data:          data
-		read_timeout:  30 * time.second
-		write_timeout: 30 * time.second
-		max_retries:   1
-	) or { return error("resend: couldn't send the email: ${err.msg()}") }
-	if res.status_code < 200 || res.status_code > 299 {
-		mut message := res.body.trim_space()
-		if answer := jinja.from_json(res.body) {
-			if answer.kind() == .map {
-				if found := answer.get_item(jinja.from_str('message')) {
-					if text := found.as_str() {
-						if text != '' {
-							message = text
-						}
-					}
-				}
+	res := httpclient.token(t.key).header('Idempotency-Key', email.id).timeout(30 * time.second).body(data.bytes(),
+		'application/json').post(ctx, endpoint + '/emails') or {
+		return error("resend: couldn't send the email: ${err.msg()}")
+	}
+	if !res.successful() {
+		mut message := res.text().trim_space()
+		if found := field_of(res.body, 'message') {
+			if found != '' {
+				message = found
 			}
 		}
 		return mail.RejectedError{
 			provider: 'Resend'
-			status:   res.status_code
-			message:  'resend: Resend rejected the email with HTTP ${res.status_code}: ${message}'
+			status:   res.status
+			message:  'resend: Resend rejected the email with HTTP ${res.status}: ${message}'
 		}
 	}
+	if id := field_of(res.body, 'id') {
+		tracing.set_provider_message_id(ctx, 'mail.provider.message_id', id)
+	}
+}
+
+// field_of reads a string field of a JSON object.
+fn field_of(body []u8, name string) ?string {
+	answer := jinja.from_json(body.bytestr()) or { return none }
+	if answer.kind() != .map {
+		return none
+	}
+	found := answer.get_item(jinja.from_str(name)) or { return none }
+	return found.as_str() or { return none }
 }
 
 // body is the JSON Resend's API takes for an email.

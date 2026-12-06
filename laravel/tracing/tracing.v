@@ -104,3 +104,42 @@ pub fn continue_trace(ctx context.Context, carrier map[string]string) context.Co
 	}
 	return ctx
 }
+
+const span_key = 'laravel.tracing.span'
+
+@[heap]
+struct BoxedSpan {
+mut:
+	span Span
+}
+
+// with_span returns a copy of ctx that holds the span its work is in, so
+// what the work learns later, such as the ID a provider gave a message,
+// can be added to it.
+pub fn with_span(ctx context.Context, span Span) context.Context {
+	return context.with_value(ctx, span_key, context.Any(&BoxedSpan{
+		span: span
+	}))
+}
+
+// set_on_span adds an attribute to the span ctx holds, if any.
+pub fn set_on_span(ctx context.Context, attr Attr) {
+	if value := ctx.value(span_key) {
+		if value is &BoxedSpan {
+			mut boxed := value
+			boxed.span.set(attr)
+		}
+	}
+}
+
+// set_provider_message_id records the ID a provider gave a message, such
+// as mail.provider.message_id, on the span ctx holds. An empty ID isn't
+// recorded.
+pub fn set_provider_message_id(ctx context.Context, key string, id string) {
+	if id != '' {
+		set_on_span(ctx, Attr{
+			key:   key
+			value: id
+		})
+	}
+}

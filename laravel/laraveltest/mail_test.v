@@ -793,6 +793,14 @@ fn resend_port(n int) int {
 	return 40000 + (os.getpid() % 20000) + n
 }
 
+// resend_context is the context of a test application, whose HTTP client
+// the transport sends with.
+fn resend_context() context.Context {
+	return new(laravel.Options{
+		root: '/nonexistent-laravel-root'
+	}).context()
+}
+
 fn resend_render(message mail.Message) &mail.Email {
 	mailers, _ := mail.new(
 		config:     &config.Config{}
@@ -830,7 +838,7 @@ fn test_resend_receives_the_email() {
 		key:      're_123'
 		endpoint: url
 	}
-	transport.send(context.background(), email)!
+	transport.send(resend_context(), email)!
 
 	assert api.path == '/emails'
 	assert api.header.get(.authorization) or { '' } == 'Bearer re_123'
@@ -856,12 +864,12 @@ fn test_a_resend_template_supplies_the_body() {
 		key:      're_123'
 		endpoint: url
 	}
-	transport.send(context.background(), resend_render(mail.Message{
+	transport.send(resend_context(), resend_render(mail.Message{
 		options: [mail.TransportOption(template)]
 	}))!
 	assert api.received.contains('"template":{"id":"welcome","variables":{"CTA_LINK":"https://acme.test/start"}}'), api.received
 
-	transport.send(context.background(), resend_render(mail.Message{
+	transport.send(resend_context(), resend_render(mail.Message{
 		text:    'Hi'
 		options: [mail.TransportOption(template)]
 	})) or {
@@ -881,7 +889,7 @@ fn test_a_resend_rejection_shows_its_message() {
 		key:      're_123'
 		endpoint: url
 	}
-	transport.send(context.background(), resend_render(mail.Message{
+	transport.send(resend_context(), resend_render(mail.Message{
 		text: 'Hi'
 	})) or {
 		assert err.msg().contains('HTTP 422: Invalid to field.'), err.msg()
@@ -893,7 +901,7 @@ fn test_a_resend_rejection_shows_its_message() {
 	mut keyless := resend.Transport{
 		endpoint: url
 	}
-	keyless.send(context.background(), resend_render(mail.Message{
+	keyless.send(resend_context(), resend_render(mail.Message{
 		text: 'Hi'
 	})) or {
 		assert err.msg().contains('set RESEND_API_KEY'), err.msg()
@@ -921,5 +929,7 @@ fn test_the_resend_mailer_names_its_provider_in_the_span() {
 	})!
 	send := spans.named('mail.send') or { panic('no mail.send span') }
 	assert send.attrs['mail.transport'] == 'resend' && send.attrs['mail.mailer'] == 'resend'
+	// The ID Resend gave the email is on its span.
+	assert send.attrs['mail.provider.message_id'] == 're_1', '${send.attrs}'
 	assert api.received.contains('"text":"Hi"'), api.received
 }

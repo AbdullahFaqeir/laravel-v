@@ -16,6 +16,7 @@ pub struct Mailers {
 	from         Address
 	default_name string
 	base_path    string
+	disks        ?DiskOpener
 	// queue_connection and queue are where queued email goes:
 	// MAIL_QUEUE_CONNECTION and MAIL_QUEUE.
 	queue_connection string
@@ -37,6 +38,9 @@ pub:
 	// base_path is the application's root, which relative attachments
 	// are read from.
 	base_path string
+	// disks opens the application's disks for attachments made with
+	// attach_disk. Without it, they fail.
+	disks ?DiskOpener
 }
 
 const default_failover = ['resend', 'ses']
@@ -81,6 +85,7 @@ pub fn new(opts Options) (&Mailers, []string) {
 		}
 		default_name: cfg.mail.mailer
 		base_path:    opts.base_path
+		disks:        opts.disks
 		queue_connection: cfg.mail.queue_connection
 		queue:        cfg.mail.queue
 		logger:       logger
@@ -397,14 +402,14 @@ pub fn (m Mailer) send_email(ctx context.Context, email &Email) ! {
 // application's root, and uploads into memory.
 fn (m Mailer) open(mut email Email) ! {
 	for i, attachment in email.attachments {
-		email.attachments[i] = attachment.bind(m.app.base_path)!
+		email.attachments[i] = attachment.bind(m.app.base_path, m.app.disks)!
 	}
 }
 
 fn start_span(ctx context.Context, name string, kind tracing.Kind, attrs []tracing.Attr) (context.Context, ?tracing.Span) {
 	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
 	sctx, span := tracer.start(ctx, name, kind, time.now(), attrs)
-	return sctx, span
+	return tracing.with_span(sctx, span), span
 }
 
 fn end_span(mut span ?tracing.Span, failed ?IError) {

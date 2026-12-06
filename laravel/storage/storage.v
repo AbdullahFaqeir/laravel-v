@@ -368,6 +368,17 @@ pub fn (d Disk) read_stream(ctx context.Context, path string) !&File {
 	return disk.driver.open_file(ctx, clean_path)
 }
 
+// read_file returns the file at path, or its first limit+1 bytes when it's
+// larger, so a caller with a limit can tell a file that passes it, as an
+// email's attachments are read.
+pub fn (d Disk) read_file(ctx context.Context, path string, limit i64) ![]u8 {
+	mut file := d.read_stream(ctx, path)!
+	defer {
+		file.close()
+	}
+	return read_all_limited(mut file, limit + 1)
+}
+
 // write_stream writes everything r reads to path, making its directories
 // and replacing what's there. A local disk writes to a temporary file and
 // renames it into place once r ends, so readers never see half a file, and

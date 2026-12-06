@@ -362,8 +362,9 @@ pub fn new(opts Options) !&Application {
 		cache_stores[name] = own
 	}
 	caches, cache_problems := app_caches(&app.config, settings, cache_stores, opts.cache)
-	mailers, mail_problems := app_mailers(&app.config, logger, root, registrar.mailers,
-		opts.mailers)
+	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger)
+	mailers, mail_problems := app_mailers(&app.config, logger, root, disks.with_urls(),
+		registrar.mailers, opts.mailers)
 	mut all_listeners := registrar.listeners.clone()
 	all_listeners << opts.listeners
 	mut jobs := registrar.jobs.clone()
@@ -419,7 +420,6 @@ pub fn new(opts Options) !&Application {
 		routes(mut group, &app.config)
 	}
 	mount_disks(mut router, app.config.filesystems)
-	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger)
 	mut table := router.table()
 	public := os.join_path(root, 'public')
 	if os.is_dir(public) {

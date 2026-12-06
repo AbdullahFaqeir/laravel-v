@@ -129,16 +129,16 @@ pub fn (d &Disk) assert_missing(path string) &Disk {
 // holds want.
 pub fn (d &Disk) assert_contents(path string, want string) &Disk {
 	got := d.get(context.background(), path) or {
-		panic('expected the file ${path} to hold ${quote(want)}, but it can\'t be read: ${err.msg()}')
+		panic('expected the file ${path} to hold ${disk_quote(want)}, but it can\'t be read: ${err.msg()}')
 		return d
 	}
 	if got.bytestr() != want {
-		panic('expected the file ${path} to hold ${quote(want)}, but it holds ${quote(got.bytestr())}')
+		panic('expected the file ${path} to hold ${disk_quote(want)}, but it holds ${disk_quote(got.bytestr())}')
 	}
 	return d
 }
 
-fn quote(s string) string {
+fn disk_quote(s string) string {
 	mut out := []u8{cap: s.len + 2}
 	out << `"`
 	for c in s.bytes() {

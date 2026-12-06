@@ -3,7 +3,7 @@ module storage
 import context
 import crypto.rand
 import io
-import net.http.mime as types
+import laravel.mime
 import os
 import time
 
@@ -73,16 +73,7 @@ fn local_metadata(name string, full string) Metadata {
 // content_type returns the type a name's extension gives, or empty, as
 // Go's mime.TypeByExtension does: text types say they're UTF-8.
 fn content_type(name string) string {
-	base := name.all_after_last('/')
-	dot := base.last_index('.') or { return '' }
-	found := types.get_mime_type(base[dot + 1..].to_lower())
-	if found == '' {
-		return ''
-	}
-	if found.starts_with('text/') && !found.contains('charset') {
-		return found + '; charset=utf-8'
-	}
-	return found
+	return mime.type_by_extension(mime.extension(name))
 }
 
 // random_text returns 26 random base32 characters, as Go's rand.Text does.

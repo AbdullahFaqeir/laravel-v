@@ -216,6 +216,8 @@ pub mut:
 	failover []string
 	// resend holds the resend mailer's settings.
 	resend Resend
+	// ses holds the ses mailer's settings.
+	ses SES
 	// queue_connection names the queue connection of queued email, from
 	// MAIL_QUEUE_CONNECTION; the default one when it's empty.
 	queue_connection string
@@ -229,6 +231,25 @@ pub struct Resend {
 pub mut:
 	// key is the Resend API key, from RESEND_API_KEY.
 	key string
+}
+
+// SES holds the settings for sending email through Amazon SES.
+pub struct SES {
+pub mut:
+	// region is the AWS region, from AWS_DEFAULT_REGION. When it's empty,
+	// the mailer finds the region as the AWS SDKs do (AWS_REGION, the AWS
+	// profile, or the EC2 instance metadata), falling back to us-east-1.
+	region string
+	// credentials holds the keys requests are signed with. When they're
+	// empty, the mailer finds credentials as the AWS SDKs do, such as an
+	// IAM role's.
+	credentials AWSCredentials
+	// configuration_set names the SES configuration set every email is
+	// sent with, from SES_CONFIGURATION_SET.
+	configuration_set string
+	// endpoint replaces the region's SES endpoint, from
+	// AWS_ENDPOINT_URL_SESV2, such as for a local SES emulator.
+	endpoint string
 }
 
 // Cache holds the cache's settings.
@@ -370,6 +391,12 @@ pub fn from_env(mut env Env) Config {
 			queue:        env.string('MAIL_QUEUE', '')
 			resend:       Resend{
 				key: env.string('RESEND_API_KEY', '')
+			}
+			ses:          SES{
+				region:            env.string('AWS_DEFAULT_REGION', '')
+				credentials:       aws_credentials_from_env(env)
+				configuration_set: env.string('SES_CONFIGURATION_SET', '')
+				endpoint:          env.string('AWS_ENDPOINT_URL_SESV2', '')
 			}
 		}
 		inertia:  Inertia{

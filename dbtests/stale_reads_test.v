@@ -5,6 +5,7 @@ import os
 import time
 import laravel
 import laravel.config
+import laravel.lottery
 import laravel.db
 import laravel.db.postgres
 import laravel.laraveltest
@@ -67,6 +68,11 @@ fn test_prevent_stale_database_reads_across_requests() {
 			'SESSION_DRIVER': 'database'
 		}
 		configure:  fn (mut cfg config.Config, mut _ config.Env) {
+			// A request that wins the session lottery deletes expired
+			// sessions, a write that sends the request's reads to the
+			// writer, which would fail one test in seven or so. (The Go
+			// port's test draws it too.)
+			cfg.session.lottery = lottery.odds(0, 100)
 			cfg.database.connections['reporting'] = config.Connection{
 				url:        cfg.database.url
 				read_hosts: cfg.database.read_hosts
