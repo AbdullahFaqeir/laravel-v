@@ -122,6 +122,8 @@ pub mut:
 	filesystems Filesystems
 	// sms holds the text message senders' settings.
 	sms SMS
+	// slack holds the Slack app's credentials.
+	slack Slack
 }
 
 // Queue holds the queue's settings: its connections, and where failed
@@ -385,6 +387,7 @@ pub fn from_env(mut env Env) Config {
 		queue:    queue_from_env(mut env)
 		filesystems: filesystems_from_env(mut env)
 		sms:         sms_from_env(env)
+		slack:       slack_from_env(env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
 			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')

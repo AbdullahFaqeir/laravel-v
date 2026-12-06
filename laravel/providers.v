@@ -3,6 +3,7 @@ module laravel
 import laravel.cache
 import laravel.mail
 import laravel.notification
+import laravel.slack
 import laravel.queue
 import laravel.schedule
 import laravel.config
@@ -68,6 +69,7 @@ mut:
 	caches     map[string]cache.Store
 	mailers    map[string]mail.Transport
 	notification_channels []notification.Channel
+	slack_actions         []slack.ActionType
 	jobs       []queue.Definition
 	queue_connections map[string]queue.Connection
 }
@@ -217,6 +219,12 @@ pub fn (mut r Registrar) mailer(name string, transport mail.Transport) {
 // such as Discord, built with notification.channel.
 pub fn (mut r Registrar) notification_channels(channels ...notification.Channel) {
 	r.notification_channels << channels
+}
+
+// slack_actions adds the Slack action types a package's messages carry:
+// [slack.register[Refund]()].
+pub fn (mut r Registrar) slack_actions(actions ...slack.ActionType) {
+	r.slack_actions << actions
 }
 
 // jobs adds job types a package dispatches: [queue.job[SyncInvoices]()].

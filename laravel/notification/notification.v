@@ -246,7 +246,7 @@ fn send_list[T, N](n Notifier, ctx context.Context, notice T, notifiables []N) !
 	for sent in outgoing {
 		for d in sent.deliveries {
 			n.app.deliver_now(ctx, d) or {
-				return error('notification: ${typeof[T]().name} on ${d.channel.name}: ${err.msg()}')
+				return failed_on[T](d.channel.name, err)
 			}
 		}
 	}
@@ -258,7 +258,7 @@ fn queue_list[T, N](n Notifier, ctx context.Context, notice T, notifiables []N) 
 	// message that can't be queued fails with a fake as it does without.
 	for mut sent in outgoing {
 		for mut d in sent.deliveries {
-			d.encode() or { return error('notification: ${typeof[T]().name} on ${d.channel.name}: ${err.msg()}') }
+			d.encode() or { return failed_on[T](d.channel.name, err) }
 		}
 	}
 	if mut recorder := n.recorder() {
@@ -275,7 +275,7 @@ fn queue_list[T, N](n Notifier, ctx context.Context, notice T, notifiables []N) 
 	for sent in outgoing {
 		for d in sent.deliveries {
 			n.queue_delivery(ctx, d) or {
-				return error('notification: ${typeof[T]().name} on ${d.channel.name}: ${err.msg()}')
+				return failed_on[T](d.channel.name, err)
 			}
 		}
 	}
@@ -419,4 +419,30 @@ fn go_quote(s string) string {
 	}
 	out << `"`
 	return out.bytestr()
+}
+
+// ChannelError is a channel's failure to send or queue a notification:
+// cause is the channel's own error, such as a provider's refusal.
+pub struct ChannelError {
+	Error
+pub:
+	notification string
+	channel      string
+	cause        IError
+}
+
+pub fn (e ChannelError) msg() string {
+	return 'notification: ${e.notification} on ${e.channel}: ${e.cause.msg()}'
+}
+
+pub fn (e ChannelError) code() int {
+	return e.cause.code()
+}
+
+fn failed_on[T](channel string, err IError) IError {
+	return ChannelError{
+		notification: typeof[T]().name
+		channel:      channel
+		cause:        err
+	}
 }

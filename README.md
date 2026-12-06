@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer and text messages are done; next are Slack, Redis and SQS |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages and Slack are done; next are Redis and SQS |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1419,6 +1419,59 @@ Notifications send texts through the `sms` channel: a notifiable with
 (`assert_sent`, `assert_sent_times`, `assert_queued`,
 `assert_queued_times`, `assert_nothing_sent`). The Go port's sms and
 queued sms tests are ported (`laraveltest/sms_test.v`, 17 tests).
+
+## Phase 5: Slack
+
+`laravel.slack` ports the Go port's slack package. Notifications post
+Slack messages through the `slack` channel to a notifiable's
+`slack_route()`: a channel, posted with the route's bot token (from an
+install) or `SLACK_BOT_TOKEN`, or an incoming webhook.
+
+```v
+fn (n InvoicePaid) messages(_ Team) !notification.Messages {
+	return notification.Messages{
+		channels: [notification.Message(slack.Message{
+			text:   'Invoice #${n.id} was paid by ${slack.escape(n.customer)}'
+			blocks: [slack.Block(slack.Section{
+				text:   'Paid *#${n.id}*.'
+				fields: [slack.Field{'Amount', n.amount}]
+			}), slack.Actions{
+				elements: [slack.Element(slack.Button{
+					label:  'Refund'
+					action: slack.action(Refund{n.id})
+					style:  .danger
+				})]
+			}]
+		})]
+	}
+}
+```
+
+Messages have Block Kit blocks (header, section with fields and an
+accessory, divider, image, context, actions, and any other block as
+JSON), buttons, menus, overflow menus and user and conversation pickers,
+and are checked against Slack's limits before anything is sent, with
+every problem named. Text from people goes through `slack.escape`;
+`mention`, `link` and `date` write Slack's markup (the Go port's
+`Markdownf` is string interpolation here). A refusal is a
+`slack.RejectedError` that says whether it's `permanent`, and webhooks'
+URLs and tokens never show in errors or logs.
+
+An element carries an action: a struct whose fields travel in the
+element as JSON and whose `handle(ctx, interaction)` runs when someone
+clicks, on a queue worker, with the action's own job options.
+`slack.interactions` is the handler Slack calls
+(`route.post('/slack/interactions', slack.interactions).raw_body()`): it
+checks the request's signature with `SLACK_SIGNING_SECRET` within five
+minutes, and queues the action encrypted, response URL and all
+(`laravel.slack.action`). The action answers with `interaction.reply`,
+`update` or `delete`. List action types in `Options.slack_actions` with
+`slack.register[Refund]()`. `slack.authorize_url` and `slack.install` run
+Slack's OAuth install. `slacktest.new(client.context())` records posts
+and an action's responses. The Go port's slack tests are ported
+(`laraveltest/slack_test.v`, 26 tests). A notification's channel failure
+is a `notification.ChannelError`, whose `cause` is the channel's own
+error.
 
 ## Differences from the Go port
 

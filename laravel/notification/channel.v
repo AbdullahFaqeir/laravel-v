@@ -2,6 +2,7 @@ module notification
 
 import context
 import json2
+import laravel.jinja
 import laravel.jsontext
 
 // Channel is a delivery channel that a package adds, such as SMS or
@@ -133,7 +134,7 @@ pub fn channel[N, R, M](name string, route fn (N) R, send fn (context.Context, R
 			})
 		}
 		deliver:         fn [name, send] [R, M](ctx context.Context, data string) ! {
-			stored := json2.decode[Stored[R, M]](data) or {
+			stored := decode_stored[R, M](data) or {
 				return error("notification: the queued ${name} message doesn't decode: ${err.msg()}")
 			}
 			send(ctx, stored.route, stored.message)!
@@ -144,6 +145,27 @@ pub fn channel[N, R, M](name string, route fn (N) R, send fn (context.Context, R
 			return '${name} to ${r}: ${one_line(m.str())}'
 		}
 	}
+}
+
+// JsonDecoder is a message that reads itself back from the JSON its
+// json_value wrote, for a message json2 can't decode, such as one that
+// holds a sum type: a zero value's from_json_text returns the message.
+pub interface JsonDecoder[T] {
+	from_json_text(text string) !T
+}
+
+// decode_stored reads a queued route and message back.
+fn decode_stored[R, M](data string) !Stored[R, M] {
+	$if M is JsonDecoder[M] {
+		v := jinja.from_json(data)!
+		route := v.get_item(jinja.from_str('route')) or { jinja.none_value }
+		message := v.get_item(jinja.from_str('message')) or { jinja.none_value }
+		return Stored[R, M]{
+			route:   json2.decode[R](jinja.marshal(route, jinja.MarshalOptions{})!)!
+			message: zero[M]().from_json_text(jinja.marshal(message, jinja.MarshalOptions{})!)!
+		}
+	}
+	return json2.decode[Stored[R, M]](data)!
 }
 
 fn zero[T]() T {

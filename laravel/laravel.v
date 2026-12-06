@@ -21,6 +21,7 @@ import laravel.foundation
 import laravel.middleware
 import laravel.queue
 import laravel.schedule
+import laravel.slack
 import laravel.sms
 import laravel.storage
 import laravel.routing
@@ -165,6 +166,9 @@ pub:
 	// notification_channels adds notification channels, such as Discord,
 	// built with notification.channel.
 	notification_channels []notification.Channel
+	// slack_actions lists the Slack action types the application's
+	// messages carry, so a click runs one: [slack.register[Refund]()].
+	slack_actions []slack.ActionType
 	// jobs lists the job types the application dispatches and its workers
 	// run: [queue.job[jobs.ProcessPodcast]()].
 	jobs []queue.Definition
@@ -374,6 +378,14 @@ pub fn new(opts Options) !&Application {
 	jobs << mail.delivery_job()
 	jobs << notification.delivery_job()
 	jobs << sms.delivery_job()
+	jobs << slack.action_job()
+	mut slack_actions := registrar.slack_actions.clone()
+	slack_actions << opts.slack_actions
+	bot, slack_problems := slack.new(
+		actions: slack_actions
+		queue:   slack.queue_action
+		logger:  logger
+	)
 	texter, sms_problems := sms.new(
 		config: app.config.sms
 		queue:  sms.queue_delivery
@@ -381,6 +393,7 @@ pub fn new(opts Options) !&Application {
 	)
 	mut channels := [
 		sms.channel().on_connection(app.config.sms.queue_connection).on_queue(app.config.sms.queue),
+		slack.channel(),
 	]
 	channels << registrar.notification_channels
 	channels << opts.notification_channels
@@ -455,6 +468,7 @@ pub fn new(opts Options) !&Application {
 	problems << mail_problems
 	problems << notification_problems
 	problems << sms_problems
+	problems << slack_problems
 	problems << storage_problems
 	problems << queue_problems
 	problems << check_listeners(all_listeners, queued)
@@ -496,6 +510,7 @@ pub fn new(opts Options) !&Application {
 	bg = mail.with_mailers(bg, mailers)
 	bg = notification.with_notifier(bg, notifier)
 	bg = sms.with_texter(bg, texter)
+	bg = slack.with_bot(bg, bot)
 	mut http_client := httpclient.new(
 		base_path:  root
 		logger:     logger
