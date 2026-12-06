@@ -67,6 +67,15 @@ fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &ca
 	if cfg.queue.failed.connection != '' && cfg.queue.failed.connection !in settings.connections {
 		problems << 'laravel: DB_QUEUE_FAILED_CONNECTION is set to "${cfg.queue.failed.connection}", which isn\'t a connection in config.database.connections'
 	}
+	if cfg.queue.batches.connection != '' && cfg.queue.batches.connection !in settings.connections {
+		problems << 'laravel: config.queue.batches.connection is "${cfg.queue.batches.connection}", which isn\'t a connection in config.database.connections'
+	}
+	batches := if has_db {
+		?&queue.BatchStore(queue.new_batch_store(cfg.queue.batches.connection, cfg.queue.batches.table,
+			cfg.queue.batches.jobs_table))
+	} else {
+		none
+	}
 	failed := if has_db && !cfg.queue.failed.discard {
 		?&queue.FailedJobs(queue.new_failed_jobs(cfg.queue.failed.connection, cfg.queue.failed.table))
 	} else {
@@ -79,6 +88,7 @@ fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &ca
 		jobs:        jobs
 		cache:       c
 		failed:      failed
+		batches:     batches
 		logger:      logger
 		processed:   fn [logger] (ctx context.Context, e queue.JobProcessed) {
 			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.JobProcessed')) }

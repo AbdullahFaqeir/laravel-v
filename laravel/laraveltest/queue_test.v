@@ -6,6 +6,7 @@ module laraveltest
 
 import context
 import math
+import x.json2
 import os
 import sync
 import time
@@ -275,7 +276,8 @@ const test_jobs = [queue.job[NoteJob](), queue.job[RetriedJob](), queue.job[Trie
 	queue.job[WaitingJob](), queue.job[OptionsJob](), queue.job[UploadJob](),
 	queue.job[SlowJob](), queue.job[NumberJob](), queue.job[GuardedJob](),
 	queue.job[PollJob](), queue.job[LimitedJob](), queue.job[PanickingJob](),
-	queue.job[TenantJob]()]
+	queue.job[TenantJob](), queue.job[ChainingJob](), queue.job[BatchNotes](),
+	queue.job[ChainNotes]()]
 
 // queued_listener_options is queue_options with a listener that queues
 // a ReceiptJob for each QueuedOrder.
@@ -1481,4 +1483,321 @@ fn test_dispatch_sync_in_a_transaction_runs_the_job_at_once() {
 		}
 		assert noted(key) == ['now', 'failed: now failed']
 	})!
+}
+
+// ChainingJob notes its attempt and, with chain, adds to its chain, as the
+// Go port's numberJob.
+struct ChainingJob {
+	key   string
+	chain bool
+}
+
+fn (j ChainingJob) handle(ctx context.Context) ! {
+	mut a := queue.attempt_of(ctx)
+	note(j.key, 'run ${a.number}')
+	if j.chain {
+		a.append_to_chain(queue.step(NoteJob{ key: j.key, note: 'appended' }))
+		a.prepend_to_chain(queue.step(NoteJob{ key: j.key, note: 'prepended' }))
+	}
+}
+
+// BatchNotes notes a batch's callbacks.
+struct BatchNotes {
+	key string
+}
+
+fn (c BatchNotes) then(ctx context.Context, batch &queue.Batch) ! {
+	note(c.key, 'then ${batch.processed_jobs()}/${batch.total_jobs}')
+}
+
+fn (c BatchNotes) catch(ctx context.Context, batch ?&queue.Batch, err IError) ! {
+	b := batch or { return error('a batch catch without its batch') }
+	note(c.key, 'catch ${b.failed_jobs} failed: ${err.msg()}')
+}
+
+fn (c BatchNotes) finally(ctx context.Context, batch &queue.Batch) ! {
+	note(c.key, 'finally cancelled=${batch.cancelled()}')
+}
+
+// ChainNotes notes a chain's catch.
+struct ChainNotes {
+	key string
+}
+
+fn (c ChainNotes) catch(ctx context.Context, batch ?&queue.Batch, err IError) ! {
+	note(c.key, 'chain catch: ${err.msg()}')
+}
+
+fn note_step(key string, what string) queue.Step {
+	return queue.step(NoteJob{
+		key:  key
+		note: what
+	})
+}
+
+fn failing_step(key string, what string) queue.Step {
+	return queue.step(NoteJob{
+		key:  key
+		note: what
+		fail: 1
+	})
+}
+
+// The Go port's queue_test.go TestAChainRunsInOrderAndStopsAtAFailure.
+fn test_a_chain_runs_in_order_and_stops_at_a_failure() {
+	c := sync_client()
+	q := queue.from(c.context())
+	key := queue_key('chain')
+	q.chain(note_step(key, 'one'), queue.step(ChainingJob{ key: key, chain: true }), note_step(key,
+		'three')).dispatch(c.context())!
+	assert noted(key) == ['one', 'run 1', 'prepended', 'three', 'appended']
+
+	failing := key + '/failing'
+	if _ := q.chain(failing_step(failing, 'one'), note_step(failing, 'two')).catch(queue.callback(ChainNotes{
+		key: failing
+	})).dispatch(c.context())
+	{
+		assert false, "dispatch returned no error, want the first job's"
+	}
+	assert noted(failing) == ['one', 'chain catch: one failed', 'failed: one failed']
+}
+
+struct GroupedPayload {
+	group            string
+	deduplication_id string
+}
+
+// queued_groups returns each queued job's group and deduplication ID, as
+// group/id, in the order they were pushed.
+fn queued_groups(c &Client) []string {
+	payloads := db.table('jobs').order_by('id').pluck[string](c.context(), 'payload') or {
+		panic(err)
+	}
+	return payloads.map(fn (payload string) string {
+		p := json2.decode[GroupedPayload](payload) or { panic(err) }
+		return '${p.group}/${p.deduplication_id}'
+	})
+}
+
+fn test_every_job_of_a_chain_joins_its_message_group() {
+	c := queue_client()
+	key := queue_key('grouped')
+	queue.on_group('customer-7').deduplication_id('order-1').chain(note_step(key, 'one'),
+		queue.batch(note_step(key, 'batched')).step(), note_step(key, 'last')).dispatch(c.context())!
+	mut got := []string{}
+	for _ in 0 .. 3 {
+		got << queued_groups(c)
+		c.command('queue:work --stop-when-empty --max-jobs=1').assert_successful()
+	}
+	assert got == ['customer-7/order-1', 'customer-7/', 'customer-7/'], 'each of the chain\'s jobs goes in its group, and the deduplication ID on the first only'
+	assert noted(key) == ['one', 'batched', 'last']
+}
+
+fn test_a_deduplication_id_names_one_job() {
+	c := queue_client()
+	ctx := c.context()
+	key := queue_key('dedup')
+	dedup := queue.deduplication_id('import-7')
+	want := 'dispatch each job with an ID of its own'
+	dedup.bulk(ctx, [NoteJob{
+		key:  key
+		note: 'a'
+	}, NoteJob{
+		key:  key
+		note: 'b'
+	}]) or { assert err.msg().contains(want) }
+	dedup.batch(note_step(key, 'a'), note_step(key, 'b')).dispatch(ctx) or {
+		assert err.msg().contains(want)
+	}
+	dedup.chain(queue.batch(note_step(key, 'a'), note_step(key, 'b')).step(), note_step(key,
+		'c')).dispatch(ctx) or { assert err.msg().contains(want) }
+	assert queued_groups(c).len == 0
+	dedup.bulk(ctx, [NoteJob{
+		key:  key
+		note: 'alone'
+	}])!
+	assert queued_groups(c) == ['/import-7']
+}
+
+fn test_a_chain_continues_on_the_worker() {
+	c := queue_client()
+	key := queue_key('continues')
+	queue.chain(note_step(key, 'one'), queue.batch(note_step(key, 'batched')).step(), note_step(key,
+		'last')).dispatch(c.context())!
+	c.assert_database_count('jobs', 1)
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['one', 'batched', 'last']
+}
+
+fn test_a_batch_calls_its_callbacks_as_its_jobs_end() {
+	c := queue_client()
+	ctx := c.context()
+	q := queue.from(ctx)
+	key := queue_key('succeeds')
+	all := queue.callback(BatchNotes{ key: key })
+	id := queue.batch(note_step(key, 'a'), queue.chain(note_step(key, 'b'), note_step(key,
+		'c')).step()).name('Import').then(all).catch(all).finally(all).dispatch(ctx)!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['a', 'b', 'c', 'then 3/3', 'finally cancelled=false']
+	batch, found := q.find_batch(ctx, id)!
+	assert found && batch.name == 'Import' && batch.progress() == 100 && batch.finished()
+
+	fails := queue_key('fails')
+	callbacks := queue.callback(BatchNotes{ key: fails })
+	failed_id := q.batch(failing_step(fails, 'a'), note_step(fails, 'b')).then(callbacks).catch(callbacks).finally(callbacks).dispatch(ctx)!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(fails) == ['a', 'catch 1 failed: a failed', 'failed: a failed', 'finally cancelled=true'], 'the cancelled batch skips b and never calls then'
+	cancelled, _ := q.find_batch(ctx, failed_id)!
+	assert cancelled.cancelled() && cancelled.failed_jobs == 1
+	c.command('queue:retry-batch ${failed_id}').assert_failed()
+}
+
+fn test_a_batch_that_allows_failures_succeeds_once_its_failed_jobs_are_retried() {
+	c := queue_client()
+	q := queue.from(c.context())
+	key := queue_key('allowed')
+	cbs := queue.callback(BatchNotes{ key: key })
+	id := q.batch(failing_step(key, 'a'), note_step(key, 'b')).allow_failures().then(cbs).finally(cbs).dispatch(c.context())!
+	other := key + '/other'
+	other_id := q.batch(failing_step(other, 'c')).allow_failures().then(queue.callback(BatchNotes{
+		key: other
+	})).dispatch(c.context())!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['a', 'failed: a failed', 'b', 'finally cancelled=false'], 'b runs despite a\'s failure'
+
+	c.command('queue:retry-batch ${id} ${other_id}').assert_successful().assert_error_output_contains('1 failed job of batch `${id}` retried.').assert_error_output_contains('1 failed job of batch `${other_id}` retried.')
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key)[4..] == ['a', 'then 2/2'], 'then runs once the retry succeeds: ${noted(key)}'
+	assert 'then 1/1' in noted(other)
+}
+
+fn test_the_fake_records_chains_and_batches_without_running_them() {
+	c := queue_client()
+	fake := queuetest.new(c.context())
+	ctx := c.context()
+	key := queue_key('faked-chain')
+	queue.chain(queue.step(ChainingJob{ key: key }), note_step(key, 'next')).dispatch(ctx)!
+	queue.on_queue('imports').batch(note_step(key, 'batched')).name('Import').dispatch(ctx)!
+
+	fake.assert_chained[ChainingJob](queuetest.name_of[NoteJob]())
+	fake.assert_batched(fn (b queue.Batched) bool {
+		return b.name == 'Import' && b.queue == 'imports' && b.jobs.len == 1
+			&& b.jobs[0][0].job == 'laraveltest.NoteJob'
+	})
+	fake.assert_batch_count(1)
+	assert noted(key).len == 0, 'faked jobs ran: ${noted(key)}'
+}
+
+fn test_retrying_a_failed_chain_in_a_batch_revives_its_remaining_jobs() {
+	c := queue_client()
+	ctx := c.context()
+	key := queue_key('revived')
+	cbs := queue.callback(BatchNotes{ key: key })
+	id := queue.batch(queue.chain(failing_step(key, 'a'), note_step(key, 'b')).step()).allow_failures().then(cbs).finally(cbs).dispatch(ctx)!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['a', 'finally cancelled=false', 'failed: a failed']
+
+	c.command('queue:retry-batch ${id}').assert_successful()
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['a', 'finally cancelled=false', 'failed: a failed', 'a', 'b', 'then 2/2',
+		'finally cancelled=false'], 'b runs before then: ${noted(key)}'
+	batch, found := queue.find_batch(ctx, id)!
+	assert found && batch.pending_jobs == 0 && batch.failed_jobs == 0 && batch.finished()
+}
+
+fn test_a_batch_member_adding_to_its_chain_completes_on_sync() {
+	c := new(queue_options({
+		'QUEUE_CONNECTION': 'sync'
+	}), refresh_database: true)
+	ctx := c.context()
+	key := queue_key('sync-batch')
+	cbs := queue.callback(BatchNotes{ key: key })
+	id := queue.batch(queue.step(ChainingJob{ key: key, chain: true })).then(cbs).finally(cbs).dispatch(ctx)!
+	assert noted(key) == ['run 1', 'prepended', 'appended', 'then 3/3', 'finally cancelled=false']
+	batch, found := queue.find_batch(ctx, id)!
+	assert found && batch.total_jobs == 3 && batch.pending_jobs == 0 && batch.finished()
+}
+
+fn test_delayed_batches_wait_out_their_delay() {
+	c := queue_client()
+	ctx := c.context()
+	key := queue_key('delayed-batch')
+	queue.delay(time.hour).batch(note_step(key, 'a'), note_step(key, 'b')).dispatch(ctx)!
+	queue.delay(time.hour).chain(queue.batch(note_step(key, 'c')).step(), note_step(key, 'd')).dispatch(ctx)!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key).len == 0, 'delayed batch jobs ran early: ${noted(key)}'
+	c.travel(time.hour)
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['a', 'b', 'c', 'd']
+}
+
+fn test_an_attempt_reports_the_jobs_it_chained() {
+	ctx := sync_client().context()
+	key := queue_key('attempt-chain')
+	queuetest.attempt(ctx, ChainingJob{ key: key, chain: true }, 3).assert_succeeded().assert_chained('laraveltest.NoteJob',
+		'laraveltest.NoteJob')
+	assert noted(key) == ['run 3'], 'the attempt runs without its chain'
+}
+
+fn test_chains_and_batches_take_their_routing_and_delay() {
+	c := new(queue_options({
+		'APP_ENV':          'production'
+		'QUEUE_CONNECTION': 'sync'
+	}), Setup{})
+	fake := queuetest.new(c.context())
+	queue.chain(queue.step(NumberJob{ key: 'routed' }), queue.step(NumberJob{ key: 'routed' })).on_connection('discard').on_queue('podcasts').delay(5 * time.minute).dispatch(c.context())!
+	fake.assert_pushed_matching(fn (p queuetest.Job[NumberJob]) bool {
+		return p.connection == 'discard' && p.queue == 'podcasts' && p.delay == 5 * time.minute
+	})
+	until := c.now().add(2 * time.hour)
+	queue.batch(queue.step(NumberJob{ key: 'routed' })).name('Reports').on_connection('discard').on_queue('imports').delay_until(until).dispatch(c.context())!
+	fake.assert_batched(fn (b queue.Batched) bool {
+		return b.name == 'Reports' && b.connection == 'discard' && b.queue == 'imports'
+	})
+}
+
+fn test_a_callback_is_not_a_job_and_a_job_not_a_callback() {
+	c := sync_client()
+	queue.dispatch(c.context(), BatchNotes{ key: 'x' }) or {
+		assert err.msg().contains('is a callback, not a job')
+	}
+	queue.chain(note_step('x', 'a')).catch(queue.callback(NoteJob{})).dispatch(c.context()) or {
+		assert err.msg().contains('has no catch method')
+	}
+}
+
+// The Go port's TestAChainForARemovedConnectionFailsInsteadOfPanicking:
+// a worker whose application has no longer the connection a chain names
+// fails the job.
+fn test_a_chain_for_a_removed_connection_fails_instead_of_panicking() {
+	dir := os.join_path(os.temp_dir(), 'lv_removed_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	url := 'sqlite://${dir}/queue.sqlite'
+	app := fn [url] (with_reports bool) &Client {
+		return new(laravel.Options{
+			...queue_options({
+				'APP_ENV':          'production'
+				'DATABASE_URL':     url
+				'QUEUE_CONNECTION': 'database'
+			})
+			configure: fn [with_reports] (mut cfg config.Config, mut _ config.Env) {
+				if with_reports {
+					cfg.queue.connections['reports'] = cfg.queue.connections['database']
+				}
+			}
+		}, Setup{})
+	}
+	first := app(true)
+	first.command('migrate --force').assert_successful()
+	key := queue_key('removed')
+	queue.on_connection('reports').chain(note_step(key, 'first'), note_step(key, 'second')).dispatch(first.context())!
+
+	second := app(false)
+	second.command('queue:work --stop-when-empty').assert_successful()
+	failed := queue.from(second.context()).failed() or { panic('no failed jobs') }.all(second.context())!
+	assert failed.len == 1 && failed[0].error.contains('reports'), 'failed jobs: ${failed}'
+	assert noted(key) == ['first', "failed: queue: the chain's connection reports isn't a queue connection anymore"]
 }

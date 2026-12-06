@@ -276,6 +276,7 @@ fn (mut w Worker) unreadable(ctx context.Context, mut job Reserved, err IError, 
 }
 
 fn (q Queue) fail_for_good(ctx context.Context, p &Payload, pl Place, options Options, err IError) {
+	q.fail_chain_and_batch(ctx, p, err)
 	q.run_failed(ctx, p, pl, options, err)
 	q.emit_failed(ctx, JobFailed{
 		job: info(p, pl)
@@ -330,6 +331,8 @@ fn (q Queue) run_context(ctx context.Context, p &Payload, pl Place, options Opti
 		connection: pl.connection
 		queue:      pl.queue
 		number:     pl.number
+		batch:      p.batch
+		q:          q
 	}))
 	if !isnil(q.shared.cfg.unit) {
 		unit := q.shared.cfg.unit
@@ -338,20 +341,145 @@ fn (q Queue) run_context(ctx context.Context, p &Payload, pl Place, options Opti
 	return rctx, cancel
 }
 
-// attempt runs a job once and reads how it ended.
+// attempt runs one attempt of the job: its middleware and handle, then
+// the rest of its chain and its batch's bookkeeping. A job of a cancelled
+// batch is skipped.
 fn (q Queue) attempt(ctx context.Context, p &Payload, pl Place, options Options) RunResult {
-	return q.run(ctx, p, pl, options)
+	mut cancelled := false
+	if p.batch != '' {
+		if store := q.shared.cfg.batches {
+			cancelled = store.cancelled(ctx, p.batch) or { return failure(err, true) }
+		}
+	}
+	mut res := RunResult{
+		kind: .skipped
+	}
+	mut a := ?&Attempt(none)
+	if !cancelled {
+		res, a = q.run(ctx, p, pl, options)
+	}
+	match res.kind {
+		.skipped, .debounced, .missing_models {
+			if p.batch != '' {
+				q.record_member(ctx, p, member_skipped, p.chain.member_ids(), []string{},
+					none) or { return failure(err, true) }
+			}
+		}
+		.succeeded, .deleted {
+			if found := a {
+				q.continue_chain(ctx, p, found) or { return failure(err, true) }
+			}
+		}
+		else {}
+	}
+	return res
 }
 
-fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) RunResult {
-	d := q.shared.by_name[p.job] or { return failure(UnknownJobError{
-		job: p.job
-	}, false) }
+// continue_chain dispatches the rest of a job's chain, with what the job
+// added to it, and records the job's success in its batch.
+fn (q Queue) continue_chain(ctx context.Context, p &Payload, a &Attempt) ! {
+	mut held := unsafe { a }
+	held.mu.lock()
+	mut jobs := held.prepended.clone()
+	jobs << p.chain.jobs
+	jobs << held.appended
+	added := held.added.clone()
+	cancel := held.cancel
+	held.mu.unlock()
+	rest := ChainSpec{
+		...p.chain
+		group: p.group
+		jobs:  jobs
+	}
+	if p.batch == '' {
+		q.dispatch_chain(ctx, rest, '', 0)!
+		return
+	}
+	store := q.batches()!
+	if cancel {
+		store.cancel(ctx, p.batch)!
+	}
+	mut added_members := []ChainSpec{}
+	mut joined := []string{}
+	for l in added {
+		if _ := l.batch {
+			return error("queue: a batch can't hold another batch")
+		}
+		added_members << ChainSpec{
+			jobs:       [l]
+			connection: p.chain.connection
+			queue:      p.chain.queue
+			group:      p.group
+		}
+		joined << l.member_id()
+	}
+	original := p.chain.member_ids()
+	for l in rest.jobs {
+		if _ := l.batch {
+			return error("queue: a chain in a batch can't hold another batch")
+		}
+		if l.member_id() !in original {
+			joined << l.member_id()
+		}
+	}
+	q.record_member(ctx, p, member_succeeded, original, joined, none)!
+	added_members << rest
+	for m in added_members {
+		q.dispatch_chain(ctx, m, p.batch, 0)!
+	}
+}
+
+// record_member records a member's status in its batch, and runs the
+// callbacks that are due.
+fn (q Queue) record_member(ctx context.Context, p &Payload, to string, rest []string, joined []string, failure ?IError) ! {
+	store := q.batches()!
+	due, ok := store.record(ctx, p.batch, p.id, to, rest, joined)!
+	if !ok {
+		return
+	}
+	found, _ := store.find(ctx, p.batch)!
+	if due.catch {
+		q.call_batch(ctx, due.options.catch, 'catch', found, failure)
+	}
+	if due.then {
+		q.call_batch(ctx, due.options.then, 'then', found, none)
+	}
+	if due.finally {
+		q.call_batch(ctx, due.options.finally, 'finally', found, none)
+		if !due.cancelled {
+			q.continue_after(ctx, due.options)!
+		}
+	}
+}
+
+// fail_chain_and_batch calls the chain's catch callbacks, and records the
+// job as failed in its batch.
+fn (q Queue) fail_chain_and_batch(ctx context.Context, p &Payload, err IError) {
+	q.call_batch(ctx, p.chain.catch, 'catch', none, err)
+	if p.batch == '' {
+		return
+	}
+	q.record_member(ctx, p, member_failed, p.chain.member_ids(), []string{}, err) or {
+		q.shared.logger.error(ctx, "the job's failure couldn't be recorded in its batch: " +
+			err.msg(), log.attr('batch', p.batch))
+	}
+}
+
+fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) (RunResult, ?&Attempt) {
+	d := q.shared.by_name[p.job] or {
+		return failure(UnknownJobError{
+			job: p.job
+		}, false), none
+	}
 	rctx, cancel := q.run_context(ctx, p, pl, options)
 	defer {
 		cancel()
 	}
-	decoded := d.decode(rctx, p.data, true) or { return q.unrestorable(rctx, options, err) }
+	a := attempt_in(rctx)
+	decoded := d.decode(rctx, p.data, true) or { return q.unrestorable(rctx, options, err), none }
+	if isnil(decoded.handle) {
+		return failure(error('queue: ${p.job} is a callback, not a job'), false), none
+	}
 	mut next := decoded.handle
 	for i := decoded.middleware.len - 1; i >= 0; i-- {
 		m := decoded.middleware[i]
@@ -372,7 +500,16 @@ fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) Run
 			}
 		}
 	}
-	return ended(failed)
+	if found := a {
+		mut held := unsafe { found }
+		held.mu.lock()
+		errs := held.errs.clone()
+		held.mu.unlock()
+		if failed == none && errs.len > 0 {
+			failed = errs[0]
+		}
+	}
+	return ended(failed), a
 }
 
 // unrestorable is how a job ends when it couldn't be read back: deleted
@@ -438,6 +575,7 @@ fn (q Queue) run_once(ctx context.Context, job Routed) ! {
 	if res.kind != .failed {
 		return
 	}
+	q.fail_chain_and_batch(sctx, p, res.error())
 	q.run_failed(sctx, p, pl, job.options, res.error())
 	return res.error()
 }

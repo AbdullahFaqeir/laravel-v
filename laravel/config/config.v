@@ -148,6 +148,21 @@ pub mut:
 	}
 	// failed says where failed jobs are kept.
 	failed FailedJobs
+	// batches says where batches' progress is kept.
+	batches JobBatches = JobBatches{
+		table:      'job_batches'
+		jobs_table: 'job_batch_jobs'
+	}
+}
+
+// JobBatches says where batches' progress is kept: a table of batches and
+// a table of their members, on a database connection (the default one when
+// it's empty).
+pub struct JobBatches {
+pub mut:
+	connection string
+	table      string
+	jobs_table string
 }
 
 // QueueConnection is a queue connection's settings.
@@ -424,6 +439,10 @@ fn queue_from_env(mut env Env) Queue {
 		failed:      FailedJobs{
 			connection: env.string('DB_QUEUE_FAILED_CONNECTION', '')
 			table:      env.string('DB_QUEUE_FAILED_TABLE', 'failed_jobs')
+		}
+		batches:     JobBatches{
+			table:      'job_batches'
+			jobs_table: 'job_batch_jobs'
 		}
 	}
 }

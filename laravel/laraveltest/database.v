@@ -74,10 +74,12 @@ fn source_files(dir string, mut found []string) {
 
 // this_build identifies the tests that are running: the test program's
 // name, and a hash of the application's source and schema dumps, those on
-// disk and those in the options. V builds a different binary from the
-// same source each time, so the source says whether the migrations a copy
-// was built from may have changed.
-fn this_build(root string, dumps map[string]string) !Build {
+// disk and those in the options, and of its migrations' names. V builds a
+// different binary from the same source each time, so the source says
+// whether the migrations a copy was built from may have changed; their
+// names catch a change where the source is elsewhere, such as a package's
+// migration.
+fn this_build(root string, dumps map[string]string, migrations ...string) !Build {
 	mut files := []string{}
 	source_files(root, mut files)
 	mut digest := sha256.new()
@@ -93,6 +95,10 @@ fn this_build(root string, dumps map[string]string) !Build {
 		digest.write('schema:${name}'.bytes())!
 		digest.write([u8(0)])!
 		digest.write(dumps[name].bytes())!
+		digest.write([u8(0)])!
+	}
+	for name in migrations {
+		digest.write('migration:${name}'.bytes())!
 		digest.write([u8(0)])!
 	}
 	return Build{
@@ -287,7 +293,7 @@ fn claim_copy(configured string, opts laravel.Options, env map[string]string, se
 		return existing.url
 	}
 	root := if opts.root != '' { os.real_path(opts.root) } else { laravel.find_root() }
-	mut want := this_build(root, opts.schema)!
+	mut want := this_build(root, opts.schema, ...opts.migrations.map(it.name))!
 	want = Build{
 		...want
 		seeders: seeded

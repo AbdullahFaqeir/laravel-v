@@ -26,6 +26,9 @@ pub:
 	cache &cache.Cache = unsafe { nil }
 	// failed keeps the jobs that fail for good; none keeps them nowhere.
 	failed ?&FailedJobs
+	// batches keeps batches' progress; without it, a batch can't be
+	// dispatched.
+	batches ?&BatchStore
 	logger &log.Logger = unsafe { nil }
 	// processed and failed_job hear each job a worker settles, such as to
 	// dispatch them as events.
@@ -433,6 +436,9 @@ fn (q Queue) encode[T](job T) !(Encoded, Options) {
 	name := typeof[T]().name
 	d := q.shared.by_type[name] or {
 		return error("queue: ${name} isn't a job the application knows: add queue.job[${name}]() to laravel.Options.jobs")
+	}
+	if d.callback {
+		return error("queue: ${name} is a callback, not a job: give it to a batch's then, catch or finally, or a chain's catch, with queue.callback")
 	}
 	data := encode_job(job) or {
 		return error("queue: the job ${d.name} couldn't be encoded: ${err.msg()}")

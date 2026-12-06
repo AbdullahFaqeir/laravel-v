@@ -32,6 +32,8 @@ fn queue_builtins() []Builtin {
 		Builtin{'queue:retry', 'Retry failed queue jobs (IDs, or all)'},
 		Builtin{'queue:forget', 'Delete a failed queue job (ID)'},
 		Builtin{'queue:flush', 'Delete failed queue jobs (--hours)'},
+		Builtin{'queue:retry-batch', 'Retry the failed jobs of batches (IDs)'},
+		Builtin{'queue:prune-batches', 'Delete old batches (--hours=24, --unfinished, --cancelled)'},
 	]
 }
 
@@ -46,6 +48,8 @@ fn (mut a Application) queue_command(name string, ctx context.Context, mut c con
 		'queue:retry' { return retry_failed(ctx, mut c) or { fail_command(mut c, err) } }
 		'queue:forget' { forget_failed(ctx, mut c) or { return fail_command(mut c, err) } }
 		'queue:flush' { flush_failed(ctx, mut c) or { return fail_command(mut c, err) } }
+		'queue:retry-batch' { return retry_batches(ctx, mut c) or { fail_command(mut c, err) } }
+		'queue:prune-batches' { prune_batches(ctx, mut c) or { return fail_command(mut c, err) } }
 		else {}
 	}
 	return 0
@@ -482,4 +486,58 @@ fn flush_failed(ctx context.Context, mut c console.Console) ! {
 	} else {
 		c.success('${deleted} failed ${str.plural('job', int(deleted))} deleted.')
 	}
+}
+
+// retry_batches queues the failed jobs of batches again.
+fn retry_batches(ctx context.Context, mut c console.Console) !int {
+	if c.args.len == 0 {
+		return error('missing required argument `<ID>`')
+	}
+	queue.from(ctx).failed() or { return error(error_failed_not_kept) }
+	mut failing := false
+	for id in c.args {
+		retried := queue.from(ctx).retry_batch(ctx, id) or {
+			c.error(err.msg().trim_string_left('queue: '))
+			failing = true
+			continue
+		}
+		if retried == 0 {
+			c.info('Batch `${id}` has no failed jobs.')
+		} else {
+			c.success('${retried} failed ${str.plural('job', retried)} of batch `${id}` retried.')
+		}
+	}
+	return if failing { 1 } else { 0 }
+}
+
+// prune_batches deletes the batches that finished more than --hours ago
+// (24), and with --unfinished or --cancelled, the unfinished or cancelled
+// ones created more than that many hours ago.
+fn prune_batches(ctx context.Context, mut c console.Console) ! {
+	finished := int_option(c, 'hours', 24)!
+	unfinished := int_option(c, 'unfinished', 0)!
+	cancelled := int_option(c, 'cancelled', 0)!
+	for prune in [
+		PruneOption{finished, .finished, 'finished'},
+		PruneOption{unfinished, .unfinished, 'unfinished'},
+		PruneOption{cancelled, .cancelled, 'cancelled'},
+	] {
+		// Only finished batches are pruned unless an option asks for more.
+		if prune.hours == 0 && prune.kind != .finished {
+			continue
+		}
+		before := date.now(ctx).add(-time.Duration(prune.hours) * time.hour)
+		deleted := queue.from(ctx).prune_batches(ctx, before, prune.kind)!
+		if deleted == 0 {
+			c.info('No ${prune.name} batches found.')
+		} else {
+			c.success('${deleted} ${prune.name} ${str.plural('batch', int(deleted))} deleted.')
+		}
+	}
+}
+
+struct PruneOption {
+	hours int
+	kind  queue.Prune
+	name  string
 }

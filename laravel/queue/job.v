@@ -108,6 +108,30 @@ pub interface WithMiddleware {
 	middleware() []Middleware
 }
 
+// Handler is a job: its handle method runs it.
+pub interface Handler {
+	handle(ctx context.Context) !
+}
+
+// BatchThen is a callback a batch calls once all of its jobs succeeded,
+// as Laravel's then: give it to PendingBatch.then with queue.callback.
+pub interface BatchThen {
+	then(ctx context.Context, batch &Batch) !
+}
+
+// BatchCatch is a callback a batch calls when its first job fails, and a
+// chain calls when one of its jobs fails for good, with the error; a
+// chain's callback gets no batch.
+pub interface BatchCatch {
+	catch(ctx context.Context, batch ?&Batch, err IError) !
+}
+
+// BatchFinally is a callback a batch calls once all of its jobs ended,
+// whether they succeeded or failed.
+pub interface BatchFinally {
+	finally(ctx context.Context, batch &Batch) !
+}
+
 // Debounced is a debounced job that says which of its dispatches replace
 // each other, such as those of one user.
 pub interface Debounced {
@@ -132,12 +156,18 @@ mut:
 	// models are its fields marked @[laravel.queue.Model].
 	models         []ModelField
 	model_problems []string
+	// A callback has then, catch or finally methods in place of handle.
+	callback                 bool
+	fail_when_missing_models bool
 }
 
 // Decoded is a job read back from its payload, ready to run.
 struct Decoded {
 	handle     fn (ctx context.Context) ! = unsafe { nil }
 	failed     fn (ctx context.Context, err IError) ! = unsafe { nil }
+	then       fn (ctx context.Context, batch &Batch) ! = unsafe { nil }
+	catch      fn (ctx context.Context, batch ?&Batch, err IError) ! = unsafe { nil }
+	finally    fn (ctx context.Context, batch &Batch) ! = unsafe { nil }
 	options    Options
 	middleware []Middleware
 }
@@ -146,6 +176,10 @@ struct Decoded {
 // handle(ctx context.Context) !, whose fields json2 can read back from what
 // jsontext writes. A job may also have job_name, job_options, failed,
 // middleware and debounce_id methods.
+//
+// A batch's or a chain's callback is listed the same way: a struct with
+// then, catch or finally methods (BatchThen, BatchCatch, BatchFinally) in
+// place of handle.
 pub fn job[T]() Definition {
 	sample := zero[T]()
 	mut name := typeof[T]().name
@@ -164,15 +198,36 @@ pub fn job[T]() Definition {
 			problem = 'the job ${typeof[T]().name} waits at most ${options.max_wait}, less than it debounces for'
 		}
 	}
+	mut handles := false
+	$if T is Handler {
+		handles = true
+	}
+	mut calls_back := false
+	$if T is BatchThen {
+		calls_back = true
+	}
+	$if T is BatchCatch {
+		calls_back = true
+	}
+	$if T is BatchFinally {
+		calls_back = true
+	}
+	if problem == '' && !handles && !calls_back {
+		problem = "${typeof[T]().name} isn't a job or a callback: give it a method handle(ctx context.Context) !"
+	} else if problem == '' && handles && calls_back {
+		problem = '${typeof[T]().name} is a job and a callback: give its then, catch or finally to a type of its own'
+	}
 	models, model_problems := model_fields[T]()
 	return Definition{
-		name:           name
-		type_name:      typeof[T]().name
-		decode:         decode_job[T]
-		has_options:    has_options
-		problem:        problem
-		models:         models
-		model_problems: model_problems
+		name:                     name
+		type_name:                typeof[T]().name
+		decode:                   decode_job[T]
+		has_options:              has_options
+		problem:                  problem
+		models:                   models
+		model_problems:           model_problems
+		callback:                 calls_back && !handles
+		fail_when_missing_models: options_of(sample).fail_when_missing_models
 	}
 }
 
@@ -187,10 +242,39 @@ fn decode_job[T](ctx context.Context, data string, restore bool) !Decoded {
 
 fn decoded_of[T](job T) Decoded {
 	mut d := Decoded{
-		handle:  fn [job] [T](ctx context.Context) ! {
-			job.handle(ctx)!
-		}
 		options: options_of(job)
+	}
+	$if T is Handler {
+		d = Decoded{
+			...d
+			handle: fn [job] [T](ctx context.Context) ! {
+				job.handle(ctx)!
+			}
+		}
+	}
+	$if T is BatchThen {
+		d = Decoded{
+			...d
+			then: fn [job] [T](ctx context.Context, batch &Batch) ! {
+				job.then(ctx, batch)!
+			}
+		}
+	}
+	$if T is BatchCatch {
+		d = Decoded{
+			...d
+			catch: fn [job] [T](ctx context.Context, batch ?&Batch, err IError) ! {
+				job.catch(ctx, batch, err)!
+			}
+		}
+	}
+	$if T is BatchFinally {
+		d = Decoded{
+			...d
+			finally: fn [job] [T](ctx context.Context, batch &Batch) ! {
+				job.finally(ctx, batch)!
+			}
+		}
 	}
 	$if T is Failing {
 		d = Decoded{

@@ -28,8 +28,9 @@ pub struct Fake {
 	only   []string
 	except []string
 mut:
-	mu   &sync.Mutex = sync.new_mutex()
-	jobs []queue.Pushed
+	mu      &sync.Mutex = sync.new_mutex()
+	jobs    []queue.Pushed
+	batched []queue.Batched
 }
 
 // Options say which jobs a fake records, by their job names: see name_of.
@@ -70,6 +71,81 @@ pub fn (f &Fake) records(name string) bool {
 	return (f.only.len == 0 || name in f.only) && name !in f.except
 }
 
+pub fn (mut f Fake) record_batch(batch queue.Batched) {
+	mut m := f.mu
+	m.lock()
+	f.batched << batch
+	m.unlock()
+}
+
+// batches returns the recorded batches, in the order they were
+// dispatched.
+pub fn (f &Fake) batches() []queue.Batched {
+	mut m := f.mu
+	m.lock()
+	defer {
+		m.unlock()
+	}
+	return f.batched.clone()
+}
+
+// assert_batched fails unless a recorded batch matches.
+pub fn (f &Fake) assert_batched(matches fn (queue.Batched) bool) {
+	all := f.batches()
+	for b in all {
+		if matches(b) {
+			return
+		}
+	}
+	panic('queuetest: expected a batch that matches, but none of the ${all.len} dispatched matches')
+}
+
+// assert_batch_count fails unless n batches were dispatched.
+pub fn (f &Fake) assert_batch_count(n int) {
+	count := f.batches().len
+	if count != n {
+		panic('queuetest: expected ${n} batches to be dispatched, but ${count} were')
+	}
+}
+
+// assert_nothing_batched fails when a batch was dispatched.
+pub fn (f &Fake) assert_nothing_batched() {
+	count := f.batches().len
+	if count > 0 {
+		panic('queuetest: expected no batches to be dispatched, but ${count} were')
+	}
+}
+
+// assert_chained fails unless a T was dispatched with a chain of the jobs
+// named, in order: assert_chained[ProcessPodcast](queuetest.name_of[OptimizePodcast]()).
+pub fn (f &Fake) assert_chained[T](next ...string) {
+	pushed := f.pushed[T]()
+	for job in pushed {
+		if job.chain == next {
+			return
+		}
+	}
+	if pushed.len == 0 {
+		panic("queuetest: expected a ${name_of[T]()} to be dispatched, but it wasn't. Dispatched: ${f.names()}")
+	}
+	panic('queuetest: expected a ${name_of[T]()} with the chain ${next}, but it was dispatched with ${pushed[0].chain}')
+}
+
+// assert_pushed_without_chain fails unless a T was dispatched without a
+// chain.
+pub fn (f &Fake) assert_pushed_without_chain[T]() {
+	pushed := f.pushed[T]()
+	if pushed.len == 0 {
+		panic("queuetest: expected a ${name_of[T]()} to be dispatched, but it wasn't. Dispatched: ${f.names()}")
+	}
+	for job in pushed {
+		if job.chain.len == 0 {
+			return
+		}
+	}
+	panic('queuetest: expected a ${name_of[T]()} without a chain, but it was dispatched with ${pushed[0].chain}')
+}
+
 pub fn (mut f Fake) record(job queue.Pushed) {
 	f.mu.lock()
 	f.jobs << job
@@ -94,6 +170,10 @@ pub:
 	connection string
 	queue      string
 	delay      time.Duration
+	// chain names the jobs of the rest of its chain ('batch' for a batch
+	// in it), and batch is its batch's ID.
+	chain []string
+	batch string
 }
 
 // pushed returns the recorded jobs of type T, in the order they were
@@ -118,6 +198,8 @@ pub fn (f &Fake) pushed[T]() []Job[T] {
 			connection: p.connection
 			queue:      p.queue
 			delay:      p.delay
+			chain:      p.chain.map(if it.job == '' { 'batch' } else { it.job })
+			batch:      p.batch
 		}
 	}
 	return out
@@ -195,6 +277,32 @@ pub fn attempt[T](ctx context.Context, job T, number int) Result {
 		panic('queuetest: attempt needs the context of an application, such as client.context()')
 	}
 	return Result{q.try_job[T](ctx, job, number)}
+}
+
+// attempt_in_batch is attempt for a job of a batch, so it may add jobs to
+// its batch or cancel it, as the Go port's InBatch option.
+pub fn attempt_in_batch[T](ctx context.Context, job T, number int) Result {
+	q := queue.queue_from(ctx) or {
+		panic('queuetest: attempt needs the context of an application, such as client.context()')
+	}
+	return Result{q.try_job_in[T](ctx, job, number, 'queuetest-batch')}
+}
+
+// assert_chained fails unless the job added jobs of these names to its
+// chain, in order.
+pub fn (r Result) assert_chained(next ...string) Result {
+	if r.chained != next {
+		panic('queuetest: expected the job to chain ${next}, but it chained ${r.chained}')
+	}
+	return r
+}
+
+// assert_batch_cancelled fails unless the job cancelled its batch.
+pub fn (r Result) assert_batch_cancelled() Result {
+	if !r.cancelled_batch {
+		panic("queuetest: expected the job to cancel its batch, but it didn't")
+	}
+	return r
 }
 
 fn (r Result) expect(outcome queue.Outcome) {

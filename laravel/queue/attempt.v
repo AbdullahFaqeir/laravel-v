@@ -1,6 +1,7 @@
 module queue
 
 import context
+import sync
 import time
 
 // Attempt is a job's run: which job, from where, and its attempt number.
@@ -13,6 +14,70 @@ pub:
 	connection string
 	queue      string
 	number     int
+	// batch is the ID of the job's batch, or ''.
+	batch string
+mut:
+	q         Queue
+	mu        &sync.Mutex = sync.new_mutex()
+	prepended []Link
+	appended  []Link
+	added     []Link
+	cancel    bool
+	errs      []IError
+}
+
+// prepend_to_chain runs steps right after this job, before the rest of
+// its chain, once the job succeeds.
+pub fn (mut a Attempt) prepend_to_chain(steps ...Step) {
+	a.add(.prepended, steps)
+}
+
+// append_to_chain runs steps after the rest of this job's chain, once the
+// job succeeds.
+pub fn (mut a Attempt) append_to_chain(steps ...Step) {
+	a.add(.appended, steps)
+}
+
+// add_to_batch adds steps to this job's batch once the job succeeds, as
+// members of their own. It panics outside a batch's job.
+pub fn (mut a Attempt) add_to_batch(steps ...Step) {
+	if a.batch == '' {
+		panic('queue: add_to_batch needs a job of a batch')
+	}
+	a.add(.added, steps)
+}
+
+// cancel_batch cancels this job's batch once the job ends. It panics
+// outside a batch's job.
+pub fn (mut a Attempt) cancel_batch() {
+	if a.batch == '' {
+		panic('queue: cancel_batch needs a job of a batch')
+	}
+	a.mu.lock()
+	a.cancel = true
+	a.mu.unlock()
+}
+
+enum AddTo {
+	prepended
+	appended
+	added
+}
+
+fn (mut a Attempt) add(to AddTo, steps []Step) {
+	links := a.q.links(steps) or {
+		a.mu.lock()
+		a.errs << err
+		a.mu.unlock()
+		return
+	}
+	a.mu.lock()
+	match to {
+		.prepended { a.prepended << links }
+		.appended { a.appended << links }
+		.added { a.added << links }
+	}
+	a.mu.unlock()
 }
 
 const attempt_key = 'laravel.queue.attempt'
@@ -20,12 +85,18 @@ const attempt_key = 'laravel.queue.attempt'
 // attempt_of returns the attempt that ctx runs. It panics outside a job's
 // run.
 pub fn attempt_of(ctx context.Context) &Attempt {
+	return attempt_in(ctx) or {
+		panic("queue: attempt_of needs the context of a job's run, which handle, its middleware, and failed receive")
+	}
+}
+
+fn attempt_in(ctx context.Context) ?&Attempt {
 	if found := ctx.value(attempt_key) {
 		if found is &Attempt {
 			return found
 		}
 	}
-	panic("queue: attempt_of needs the context of a job's run, which handle, its middleware, and failed receive")
+	return none
 }
 
 // Outcome is how a job's attempt ended.

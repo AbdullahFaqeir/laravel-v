@@ -121,7 +121,8 @@ fn (j SummarizeJob) handle(ctx context.Context) ! {
 	model_note(j.key, 'summarized ${j.region.name}')
 }
 
-const model_jobs = [queue.job[GreetJob](), queue.job[ForgetJob]()]
+const model_jobs = [queue.job[GreetJob](), queue.job[ForgetJob](), queue.job[ModelNoteJob](),
+	queue.job[ModelBatchNotes](), queue.job[WelcomeCallback](), queue.job[StrictWelcomeCallback]()]
 
 fn create_job_model_tables(ctx context.Context) ! {
 	schema.create(ctx, 'apptest_job_users', fn (mut table schema.Blueprint) {
@@ -440,4 +441,113 @@ fn test_a_job_cant_hold_a_model_without_an_id() {
 fn queue_model_problem(opts laravel.Options) string {
 	try_new(opts, Setup{}) or { return err.msg() }
 	return ''
+}
+
+struct ModelNoteJob {
+	key  string
+	note string
+}
+
+fn (j ModelNoteJob) handle(ctx context.Context) ! {
+	model_note(j.key, j.note)
+}
+
+struct ModelBatchNotes {
+	key string
+}
+
+fn (c ModelBatchNotes) then(ctx context.Context, batch &queue.Batch) ! {
+	model_note(c.key, 'then ${batch.processed_jobs()}/${batch.total_jobs}')
+}
+
+fn (c ModelBatchNotes) catch(ctx context.Context, batch ?&queue.Batch, err IError) ! {
+	model_note(c.key, 'catch')
+}
+
+fn (c ModelBatchNotes) finally(ctx context.Context, batch &queue.Batch) ! {
+	model_note(c.key, 'finally cancelled=${batch.cancelled()}')
+}
+
+// WelcomeCallback notes the user's name when its batch finishes.
+struct WelcomeCallback {
+	key  string
+	user JobUser @[laravel.queue.Model]
+}
+
+fn (c WelcomeCallback) then(ctx context.Context, batch &queue.Batch) ! {
+	model_note(c.key, 'welcome ${c.user.name}')
+}
+
+// StrictWelcomeCallback is a WelcomeCallback that fails when its user is
+// gone.
+struct StrictWelcomeCallback {
+	key  string
+	user JobUser @[laravel.queue.Model]
+}
+
+fn (c StrictWelcomeCallback) job_options() queue.Options {
+	return queue.Options{
+		fail_when_missing_models: true
+	}
+}
+
+fn (c StrictWelcomeCallback) then(ctx context.Context, batch &queue.Batch) ! {
+	model_note(c.key, 'strict welcome ${c.user.name}')
+}
+
+// The Go port's TestAJobWhoseModelIsGoneIsDeletedAndEndsItsChain.
+fn test_a_job_whose_model_is_gone_ends_its_chain_and_is_skipped_in_its_batch() {
+	key := 'gone-chain-${os.getpid()}'
+	c := models_client(key, &ModelLogs{})
+	ctx := c.context()
+	ada := create_user(ctx, 'Ada')!
+	queue.chain(queue.step(ForgetJob{ key: key, user: ada }), queue.step(ModelNoteJob{
+		key:  key
+		note: 'next'
+	})).dispatch(ctx)!
+	model.delete(ctx, ada)!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert model_noted(key).len == 0, 'noted ${model_noted(key)}, want the job deleted and its chain ended'
+	c.assert_database_count('jobs', 0).assert_database_count('failed_jobs', 0)
+
+	batched := key + '/batch'
+	grace := create_user(ctx, 'Grace')!
+	cbs := queue.callback(ModelBatchNotes{ key: batched })
+	queue.batch(queue.step(ForgetJob{ key: batched, user: grace }), queue.step(ModelNoteJob{
+		key:  batched
+		note: 'b'
+	})).then(cbs).catch(cbs).finally(cbs).dispatch(ctx)!
+	model.delete(ctx, grace)!
+	c.command('queue:work --stop-when-empty').assert_successful()
+	got := model_noted(batched)
+	assert got.len == 3 && got[0] == 'b' && got[1].starts_with('then ') && got[2] == 'finally cancelled=false', 'noted ${got}, want the batch to skip the deleted job and finish'
+}
+
+// The Go port's TestACallbackWhoseModelIsGoneIsSkippedUnlessItAsksToFail.
+fn test_a_callback_whose_model_is_gone_is_skipped_unless_it_asks_to_fail() {
+	key := 'callbacks-${os.getpid()}'
+	mut logs := &ModelLogs{}
+	c := models_client(key, logs)
+	ctx := c.context()
+	ada := create_user(ctx, 'Ada')!
+	grace := create_user(ctx, 'Grace')!
+	queue.batch(queue.step(ModelNoteJob{ key: key, note: 'job' })).then(queue.callback(WelcomeCallback{
+		key:  key
+		user: grace
+	}), queue.callback(StrictWelcomeCallback{
+		key:  key
+		user: grace
+	}), queue.callback(WelcomeCallback{
+		key:  key
+		user: ada
+	})).dispatch(ctx)!
+	model.delete(ctx, grace)!
+
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert model_noted(key) == ['job', 'welcome Ada'], 'noted ${model_noted(key)}, want the callbacks whose user is gone skipped'
+	missing := "Callback can't run, because no laraveltest.JobUser has the ID ${grace.id} any more"
+	skipped := 'level=INFO msg="skipped a batch callback whose models are gone" callback=laraveltest.WelcomeCallback error="queue: the job laraveltest.Welcome' +
+		missing
+	failed := 'level=ERROR msg="queue: the job laraveltest.StrictWelcome' + missing
+	assert logs.all().contains(skipped) && logs.all().contains(failed), 'the worker logged\n${logs.all()}'
 }

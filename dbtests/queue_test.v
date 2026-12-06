@@ -40,6 +40,8 @@ fn open_queue_database(url string) !context.Context {
 	ctx := db.with_database(context.background(), database)
 	db.exec(ctx, 'drop table if exists jobs')!
 	db.exec(ctx, 'drop table if exists failed_jobs')!
+	db.exec(ctx, 'drop table if exists job_batch_jobs')!
+	db.exec(ctx, 'drop table if exists job_batches')!
 	queue.create_tables(ctx)!
 	return ctx
 }
@@ -109,10 +111,10 @@ fn queue_app(url string) &laraveltest.Client {
 	return laraveltest.new(laravel.Options{
 		root:       '/nonexistent-laravel-root'
 		drivers:    [sqlite.driver, postgres.driver, mysql.driver]
-		jobs:       [queue.job[LedgerJob]()]
+		jobs:       [queue.job[LedgerJob](), queue.job[LedgerNotes]()]
 		migrations: [
 			db.Migration{
-				name: '0001_01_01_000002_create_jobs_table'
+				name: '0001_01_01_000002_create_job_tables'
 				run:  queue.create_tables
 			},
 		]
@@ -193,5 +195,66 @@ fn test_each_job_runs_once_when_workers_race_on_every_database() {
 		}
 		want.sort()
 		assert got == want, '${d.name}: the workers ran ${got}, want each job once'
+	}
+}
+
+// LedgerNotes records a batch's callbacks.
+struct LedgerNotes {
+	key string
+}
+
+fn (c LedgerNotes) then(ctx context.Context, batch &queue.Batch) ! {
+	record(c.key, 'then ${batch.processed_jobs()}/${batch.total_jobs}')
+}
+
+fn (c LedgerNotes) catch(ctx context.Context, batch ?&queue.Batch, err IError) ! {
+	record(c.key, 'catch')
+}
+
+fn (c LedgerNotes) finally(ctx context.Context, batch &queue.Batch) ! {
+	record(c.key, 'finally cancelled=${batch.cancelled()}')
+}
+
+fn ledger_step(key string, note string, fail int) queue.Step {
+	return queue.step(LedgerJob{
+		key:  key
+		note: note
+		fail: fail
+	})
+}
+
+// The Go port's batch tests, which its eachQueueDatabase runs on every
+// database: a batch's callbacks, its chain members, a failure that a retry
+// mends, and pruning.
+fn test_batches_keep_their_progress_on_every_database() {
+	for d in queue_databases() {
+		if d.url == '' {
+			continue
+		}
+		c := queue_app(d.url)
+		ctx := c.context()
+		key := '${d.name}-batch-${time.now().unix_nano()}'
+		cbs := queue.callback(LedgerNotes{ key: key })
+		id := queue.batch(ledger_step(key, 'a', 0), queue.chain(ledger_step(key, 'b', 0), ledger_step(key, 'c', 3)).step(),
+			ledger_step(key, 'd', 0)).name('Import').allow_failures().then(cbs).catch(cbs).finally(cbs).dispatch(ctx)!
+		c.command('queue:work --stop-when-empty').assert_successful()
+		got := recorded(key)
+		assert got.filter(it.len == 1).sorted() == ['a', 'b', 'c', 'c', 'c', 'd'], '${d.name}: ran ${got}'
+		assert got.filter(it.len > 1) == ['catch', 'finally cancelled=false'], '${d.name}: called ${got}'
+		batch, found := queue.find_batch(ctx, id)!
+		assert found && batch.name == 'Import' && batch.total_jobs == 4 && batch.failed_jobs == 1
+			&& batch.pending_jobs == 1 && batch.finished(), '${d.name}: ${batch}'
+
+		c.command('queue:retry-batch ${id}').assert_successful().assert_error_output_contains('1 failed job of batch `${id}` retried.')
+		c.command('queue:work --stop-when-empty').assert_successful()
+		again, _ := queue.find_batch(ctx, id)!
+		assert again.failed_jobs == 0 && again.pending_jobs == 0 && again.progress() == 100, '${d.name}: ${again}'
+		assert recorded(key).last() == 'then 4/4', '${d.name}: ${recorded(key)}'
+
+		c.travel(48 * time.hour)
+		c.command('queue:prune-batches').assert_successful().assert_error_output_contains('1 finished batch deleted.')
+		_, kept := queue.find_batch(ctx, id)!
+		assert !kept, '${d.name}: the batch was kept'
+		c.travel_back()
 	}
 }

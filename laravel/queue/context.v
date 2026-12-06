@@ -155,3 +155,30 @@ pub fn clear(ctx context.Context, connection string, name string) !i64 {
 pub fn retry(ctx context.Context, job FailedJob) ! {
 	of(ctx, 'queue.retry').retry(ctx, job)!
 }
+
+// find_batch returns the progress of a batch of the application that ctx
+// carries, and false when there is none.
+pub fn find_batch(ctx context.Context, id string) !(Batch, bool) {
+	return of(ctx, 'queue.find_batch').find_batch(ctx, id)
+}
+
+// cancel_batch cancels a batch: its jobs that haven't run yet don't.
+pub fn cancel_batch(ctx context.Context, id string) ! {
+	of(ctx, 'queue.cancel_batch').cancel_batch(ctx, id)!
+}
+
+// chain makes a chain of steps with these settings.
+pub fn (p PendingDispatch) chain(steps ...Step) Chain {
+	return Chain{
+		settings: p.Settings
+		steps:    steps
+	}
+}
+
+// batch makes a batch of steps with these settings.
+pub fn (p PendingDispatch) batch(steps ...Step) PendingBatch {
+	return PendingBatch{
+		settings: p.Settings
+		steps:    steps
+	}
+}

@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work and ticks are done; next are chains and batches, scheduling, notifications, storage, the HTTP client and Redis |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains and batches are done; next are debounced jobs, scheduling, notifications, storage, the HTTP client and Redis |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1098,13 +1098,45 @@ that queues a job for each event (with `.connection(name)` and
 `.delay(d)`); its job is listed with the application's jobs, and a job
 whose `should_queue()` returns false isn't queued.
 
+Chains and batches follow Laravel's `Bus::chain` and `Bus::batch`. V's
+lists hold one type, so each job goes in through `queue.step`, and each
+callback through `queue.callback`:
+
+```v
+queue.chain(queue.step(ProcessPodcast{id: 7}), queue.step(OptimizePodcast{id: 7}))
+	.catch(queue.callback(NotifyFailure{id: 7})).dispatch(r)!
+
+id := queue.batch(queue.step(ImportCsv{part: 1}), queue.step(ImportCsv{part: 2}),
+	queue.chain(queue.step(Clean{}), queue.step(Index{})).step())
+	.name('Import').then(queue.callback(Done{})).catch(queue.callback(Alert{}))
+	.finally(queue.callback(Tidy{})).allow_failures().dispatch(r)!
+```
+
+A callback is a type listed with `queue.job` that has `then(ctx, batch)`,
+`catch(ctx, batch ?&Batch, err)` or `finally(ctx, batch)` in place of
+`handle`. A chain stops at a job that fails for good and calls its catch
+callbacks; a batch runs its members at once, calls catch at its first
+failure, then once all succeeded and finally once all ended, and a
+failure cancels it unless it allows failures. A batch can be a step of a
+chain, and a chain a member of a batch. Inside handle,
+`queue.attempt_of(ctx)` can `prepend_to_chain`, `append_to_chain`,
+`add_to_batch` and `cancel_batch`. Batches keep their progress in the
+`job_batches` and `job_batch_jobs` tables, which `queue.create_tables` now
+makes too (run `migrate:fresh` on a database made before); `queue.find_batch`,
+`cancel_batch`, `retry_batch` and `prune_batches`, and the commands
+`queue:retry-batch` and `queue:prune-batches`, manage them. The fake
+records chains (`assert_chained`, `assert_pushed_without_chain`) and
+batches (`batches`, `assert_batched`, `assert_batch_count`,
+`assert_nothing_batched`), and `queuetest.attempt` reports what a job
+chained (`assert_chained`, `assert_batch_cancelled`).
+
 The Go port's sync, worker, retry, retry_for, rate limit, backoff, flush,
 race, pause, restart, middleware, attempt, fake, queued mail, context,
-trace, queued listener and queued model tests are ported
+trace, queued listener, queued model, chain and batch tests are ported
 (`laraveltest/queue_test.v`, `laraveltest/queued_models_test.v`), and the
-driver contract and worker tests run on all four databases
-(`dbtests/queue_test.v`). Not yet: chains, batches, debounced jobs, and the
-Redis and SQS drivers.
+driver contract, worker and batch tests run on all four databases
+(`dbtests/queue_test.v`). Not yet: debounced jobs, and the Redis and SQS
+drivers.
 
 ## Phase 5 (begun early): background work and ticks
 

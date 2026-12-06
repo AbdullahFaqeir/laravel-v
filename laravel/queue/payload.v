@@ -17,6 +17,9 @@ mut:
 	data             string // the job's fields, as JSON
 	dispatched_at    i64
 	debounce_id      string
+	// chain is the rest of the job's chain, and batch the ID of its batch.
+	chain            ChainSpec
+	batch            string
 	group            string
 	deduplication_id string
 	// trace is the trace context of the span that dispatched the job,
@@ -88,6 +91,12 @@ fn (p &Payload) encode() !string {
 	if p.debounce_id != '' {
 		m.insert(jinja.from_str('debounce_id'), jinja.from_str(p.debounce_id))
 	}
+	if !p.chain.is_zero() {
+		m.insert(jinja.from_str('chain'), chain_value(p.chain))
+	}
+	if p.batch != '' {
+		m.insert(jinja.from_str('batch'), jinja.from_str(p.batch))
+	}
 	if p.group != '' {
 		m.insert(jinja.from_str('group'), jinja.from_str(p.group))
 	}
@@ -130,6 +139,8 @@ fn decode_payload(data string) !Payload {
 		data:             jinja.marshal(field(v, 'data'), jinja.MarshalOptions{}) or { 'null' }
 		dispatched_at:    field_i64(v, 'dispatched_at')
 		debounce_id:      field_str(v, 'debounce_id')
+		chain:            chain_from(field(v, 'chain'))
+		batch:            field_str(v, 'batch')
 		group:            field_str(v, 'group')
 		deduplication_id: field_str(v, 'deduplication_id')
 		trace:            string_map(v, 'trace')
