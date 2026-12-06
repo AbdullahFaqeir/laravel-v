@@ -84,7 +84,7 @@ fn (mut a Application) run_named(name string, ctx context.Context, mut c console
 
 // long_running_builtins are the built-in commands that run until they're
 // stopped, as the Go port's commands with LongRunning.
-const long_running_builtins = ['serve', 'queue:work']
+const long_running_builtins = ['serve', 'queue:work', 'schedule:work']
 
 fn (a &Application) long_running(name string) bool {
 	if name in long_running_builtins {
@@ -152,6 +152,9 @@ fn builtin_commands() []console.Command {
 	for b in queue_builtins() {
 		all << console.Command(b)
 	}
+	for b in schedule_builtins() {
+		all << console.Command(b)
+	}
 	return all
 }
 
@@ -161,6 +164,9 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 	}
 	if name.starts_with('queue:') {
 		return a.queue_command(name, ctx, mut c)
+	}
+	if name.starts_with('schedule:') {
+		return a.schedule_command(name, ctx, mut c)
 	}
 	match name {
 		'list' {

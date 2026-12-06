@@ -3,6 +3,7 @@ module laravel
 import laravel.cache
 import laravel.mail
 import laravel.queue
+import laravel.schedule
 import laravel.config
 import laravel.console
 import laravel.container
@@ -53,6 +54,7 @@ pub:
 @[heap]
 pub struct Registrar {
 mut:
+	schedules []ScheduleDefinition
 	services   container.Registrar
 	web        []RouteFile
 	api        []RouteFile
@@ -173,6 +175,18 @@ pub fn (mut r Registrar) migrations(migrations []db.Migration) {
 // name takes a package's place.
 pub fn (mut r Registrar) seeders(seeders []Seeder) {
 	r.seeders << seeders
+}
+
+// schedule adds a package's scheduled tasks, before the application's
+// own.
+pub fn (mut r Registrar) schedule(define fn (mut s schedule.Schedule)) {
+	r.schedules << ScheduleDefinition{define}
+}
+
+// ScheduleDefinition holds a package's schedule function: V 0.5 copies a
+// list of bare function values wrongly when it passes one along.
+struct ScheduleDefinition {
+	define fn (mut s schedule.Schedule) = unsafe { nil }
 }
 
 // views configures the application's views, such as to register a

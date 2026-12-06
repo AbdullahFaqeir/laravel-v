@@ -18,6 +18,7 @@ import laravel.mail
 import laravel.foundation
 import laravel.middleware
 import laravel.queue
+import laravel.schedule
 import laravel.routing
 import laravel.session
 import laravel.vite
@@ -105,6 +106,14 @@ pub:
 	// ticks run again and again in the server, each queue worker and each
 	// long-running command that asks for them: laravel.Tick.
 	ticks []Tick
+	// schedule registers the application's scheduled tasks, which
+	// schedule:run runs when they're due, after any that packages
+	// register:
+	//
+	//	schedule: fn (mut s schedule.Schedule) {
+	//		s.command('emails:send').daily_at('13:00')
+	//	}
+	schedule fn (mut s schedule.Schedule) = unsafe { nil }
 	// users registers the auth.Users of each user type that differs from
 	// auth.ModelUsers, such as one that leaves out suspended accounts:
 	//
@@ -181,6 +190,8 @@ pub mut:
 	// ticks run in the server, the queue workers and the long-running
 	// commands that ask for them.
 	ticks []Tick
+	// schedule holds the application's scheduled tasks.
+	schedule &schedule.Schedule = unsafe { nil }
 mut:
 	// serving is the server's host while it serves, which its requests
 	// carry.
@@ -427,6 +438,12 @@ pub fn new(opts Options) !&Application {
 		}
 		command_names[c.name()] = true
 	}
+	mut command_list := command_names.keys()
+	command_list.sort()
+	mut holder := &AppHolder{}
+	tasks := build_schedule(&app.config, caches.default_cache, logger, root, command_list, mut holder,
+		registrar.schedules, opts.schedule)
+	problems << tasks.check()
 	if problems.len > 0 {
 		log_outputs.close()
 		return StartupError{
@@ -475,7 +492,7 @@ pub fn new(opts Options) !&Application {
 		}
 	}
 
-	return &Application{
+	mut application := &Application{
 		base:       base
 		app:        app
 		table:      table
@@ -487,6 +504,7 @@ pub fn new(opts Options) !&Application {
 		schema:     opts.schema
 		head:       opts.head
 		ticks:      opts.ticks.clone()
+		schedule:   tasks
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
 		}, m.global)
@@ -494,6 +512,8 @@ pub fn new(opts Options) !&Application {
 		logger:     logger
 		logs:       log_outputs
 	}
+	holder.app = application
+	return application
 }
 
 // session_store returns the store SESSION_DRIVER names, or none for the

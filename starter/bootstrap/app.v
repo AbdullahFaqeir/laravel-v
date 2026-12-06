@@ -42,6 +42,7 @@ pub fn options() laravel.Options {
 		seeders:    seeders.all
 		listeners:  listeners.all()
 		commands:   [console.Command(commands.Inspire{})]
+		schedule:   commands.scheduled
 		services:   laravel.build_services(services.new)
 	}
 }

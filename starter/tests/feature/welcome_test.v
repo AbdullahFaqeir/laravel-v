@@ -28,3 +28,9 @@ fn test_the_inspire_command_prints_a_quote() {
 
 	client.command('inspire').assert_successful().assert_output_contains(' - ')
 }
+
+fn test_the_inspire_command_is_scheduled_hourly() {
+	client := tests.new(laraveltest.Setup{})
+
+	client.command('schedule:list').assert_successful().assert_output_contains('inspire  0 * * * *')
+}

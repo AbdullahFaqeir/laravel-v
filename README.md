@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches and debounced jobs are done; next are scheduling, notifications, storage, the HTTP client and Redis |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs and task scheduling are done; next are notifications, storage, the HTTP client and Redis |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1176,6 +1176,45 @@ application. The Go port's background and tick tests are ported
 with longer intervals, since V has no fake clock for threads, and the
 server's shutdown order is checked with a long-running command, which
 finishes its ticks the same way.
+
+## Phase 5: task scheduling
+
+`laravel.schedule` ports the Go port's schedule package. `Options.schedule`
+(and `Registrar.schedule` for a package) lists the tasks:
+
+```v
+schedule: fn (mut s schedule.Schedule) {
+	s.command('emails:send Taylor', 'Abigail Otwell').daily_at('13:00').send_output_to('storage/logs/emails.log')
+	s.call('prune-sessions', prune_sessions).hourly().without_overlapping()
+	s.exec('node', 'scripts/report.js').weekly_on(1, '08:00')
+	s.shell('rm -rf storage/tmp/*').daily()
+	schedule.job(mut s, PruneUploads{}).on_queue('maintenance').weekly()
+	s.call('sync-prices', sync_prices).every_ten_seconds().on_one_runner()
+}
+```
+
+A task runs on a cron expression (`cron`) or the frequency helpers
+(`every_minute` up to `yearly_on`, `days`, `weekdays`, `last_day_of_month`
+and the others), in UTC, and on sub-minute repeats (`every_second` to
+`every_thirty_seconds`). `environments`, `between`, `unless_between`,
+`when` and `skip` decide whether it runs; `without_overlapping`,
+`on_one_runner` (locks in the cache) and `blocking` how; `before`,
+`after`, `on_success` and `on_failure` run around it. Each run is its own
+unit of work, logs with `task=<name>`, and dispatches `TaskStarting`,
+`TaskFinished`, `TaskSkipped` and `TaskFailed`. A task that can't run (an
+unknown command, a bad time, a scheduler command) stops the application.
+`schedule:run` (from cron, every minute) runs the due tasks,
+`schedule:work` runs them every minute in the foreground, `schedule:list`
+(with `--json`) shows each task's next run, `schedule:clear-cache` releases
+overlap locks and `schedule:interrupt` stops the sub-minute repeats of the
+running minute. The starter schedules `inspire` hourly.
+
+The Go port's cron, run and application schedule tests are ported
+(`schedule/cron_test.v`, `schedule/run_test.v`,
+`laraveltest/schedule_test.v`), timed on the real clock with the
+application's clock picking each run's minute. A scheduled console command
+runs in the scheduler's process; the Go port starts the program again for
+it.
 
 ## Differences from the Go port
 
