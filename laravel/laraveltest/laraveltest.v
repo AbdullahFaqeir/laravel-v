@@ -9,6 +9,7 @@ import time
 import json2
 import laravel
 import laravel.auth
+import laravel.auth.social
 import laravel.cache
 import laravel.feature
 import laravel.console
@@ -98,6 +99,38 @@ mut:
 	contexts []fn (context.Context) context.Context
 	// disk_dirs are the directories of the disks fake_disks made.
 	disk_dirs []string
+}
+
+// with_context returns a copy of c whose requests' contexts change, as
+// change makes them.
+pub fn (c &Client) with_context(change fn (ctx context.Context) context.Context) &Client {
+	mut clone := &Client{
+		...*c
+		contexts: c.contexts.clone()
+	}
+	clone.contexts << change
+	return clone
+}
+
+// fake_social returns a copy of c whose social logins with provider are
+// faked with social.fake: redirects go to
+// https://social.fake/{provider}/authorize, and social.user in the
+// callback returns profile:
+//
+//	google := client.fake_social(social.google, social.Profile{id: 'google-123', email: 'taylor@laravel.com', email_verified: true})
+pub fn (c &Client) fake_social(provider string, profile social.Profile) &Client {
+	return c.with_context(fn [provider, profile] (ctx context.Context) context.Context {
+		return social.fake(ctx, provider, profile)
+	})
+}
+
+// fake_social_denied returns a copy of c whose social logins with
+// provider fail with social.denied, as if the user cancelled at the
+// provider.
+pub fn (c &Client) fake_social_denied(provider string) &Client {
+	return c.with_context(fn [provider] (ctx context.Context) context.Context {
+		return social.fake_denied(ctx, provider)
+	})
 }
 
 // acting_as returns a copy of c whose requests are made as the user, past

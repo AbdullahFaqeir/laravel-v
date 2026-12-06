@@ -576,3 +576,26 @@ fn test_workflow_from_the_environment() {
 		connection: 'workflows'
 	}
 }
+
+fn test_social_from_the_environment() {
+	mut env := new_env({})
+	assert from_env(mut env).social == Social{}
+
+	env = new_env({
+		'GITHUB_CLIENT_ID':     'Iv1.8a61f9b3a7aba766'
+		'GITHUB_CLIENT_SECRET': 'github-secret'
+		'GITHUB_REDIRECT_URI':  '/login/github/callback'
+		'GITHUB_URL':           'https://github.example.com/'
+		'GOOGLE_CLIENT_ID':     'google-only-id'
+		'MICROSOFT_TENANT':     'organizations'
+	})
+	assert from_env(mut env).social == Social{
+		github:           OAuthClient{
+			client_id:     'Iv1.8a61f9b3a7aba766'
+			client_secret: 'github-secret'
+			redirect_uri:  '/login/github/callback'
+		}
+		github_url:       'https://github.example.com'
+		microsoft_tenant: 'organizations'
+	}
+}

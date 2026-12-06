@@ -27,7 +27,7 @@ builds them; see "The service container" below.
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
 | 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs, feature flags and the views' reload stream are done. Gate met: queued jobs survive a restart, and every subsystem has its test fake |
-| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server, search (with Meilisearch, Typesense and Turbopuffer) and workflows are done; next is social login |
+| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server, search (with Meilisearch, Typesense and Turbopuffer), workflows and social login are done; next are the small pieces and the tracing check |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1849,6 +1849,40 @@ to `laraveltest/workflow_test.v` and, for the database store,
 MariaDB; its tests of the startup problems and of the framework tables'
 migrations (migrations_helpers_test.go) are ported with them.
 
+## Phase 6: social login
+
+`laravel.auth.social` ports the Go port's social login: Google and
+Microsoft through OpenID Connect, GitHub (and GitHub Enterprise Server
+through `GITHUB_URL`) through OAuth, and the `social.OAuth2` providers an
+application lists in `Options.social_providers` or a package adds with
+`app.social_provider`, which read the profile with `social.user_info` or a
+function of their own:
+
+```v
+route.get('/auth/{provider}/redirect', fn (mut r web.Request) web.Response {
+	return social.redirect(mut r, r.path_value('provider'))
+})
+route.get('/auth/{provider}/callback', fn (mut r web.Request) web.Response {
+	profile := social.user(mut r, r.path_value('provider')) or { return web.fail(err) }
+	// Find or create the user by profile.provider and profile.id, then
+	// log them in.
+})
+```
+
+A login keeps its state and PKCE verifier in the session, so its
+callback works once; a cancelled login is a 403 (`social.denied`), a
+callback that matches no login a 403 (`social.invalid_state`), an
+unconfigured provider a 404 with a warning naming the variables to set,
+and a provider that fails or can't be trusted (another audience or
+issuer, no subject) a reported 502 (`social.ProviderError`). Tokens
+expire by the application's clock, and their `str` redacts them.
+`redirect_with` adds scopes and parameters. The credentials come from
+`GOOGLE_*`, `GITHUB_*` and `MICROSOFT_*` (`config.social`).
+`client.fake_social` and `client.fake_social_denied` fake a login in
+tests. The Go port's social_test.go and drivers_test.go are ported to
+`laraveltest/social_test.v`, with the providers' endpoints faked through
+`httpclienttest`.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -1981,5 +2015,13 @@ A few things differ, because of what V allows:
   `--attribute=` is kept in order, and a usage error exits with 1. The
   database store runs outside the context's transaction, as Go's runs on
   its own connection.
+- Social login's providers are named by strings (`social.google`,
+  `'gitlab'`). It calls the providers through the application's HTTP
+  client, with a 15 second timeout, where the Go port uses a client of
+  its own, so `httpclienttest` fakes them. A provider's `user` function
+  returns a `Profile` rather than a pointer, so Go's test of a nil
+  profile has no counterpart. Registration problems name the service
+  provider that made them. A failed login's error is checked where the
+  test's route sees it, since the test client doesn't keep reports.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

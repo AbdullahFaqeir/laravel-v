@@ -8,6 +8,7 @@ import laravel.slack
 import laravel.queue
 import laravel.routing
 import laravel.schedule
+import laravel.auth.social
 import laravel.search
 import laravel.workflow
 import laravel.config
@@ -82,6 +83,13 @@ mut:
 	search_engines    map[string]search.Engine
 	workflows         []workflow.Definition
 	workflow_stores   map[string]workflow.Store
+	social_providers  map[string]social.OAuth2
+	// app is set while the application's own register runs, after the
+	// providers'.
+	app bool
+	// problems are the mistakes found while the current provider
+	// registered.
+	problems []string
 }
 
 // config is the application's final configuration, after every provider's
@@ -308,4 +316,22 @@ fn run_hook(hook fn (mut app container.Resolver) !, mut app container.Resolver, 
 		}
 	}
 	hook(mut app) or { out.failed = err }
+}
+
+// social_provider adds an OAuth2 login provider under name, such as
+// gitlab, that social.redirect and social.user take. A provider of that
+// name in Options.social_providers replaces it. A provider without a user
+// function, an empty name, the name of one of Laravel's providers
+// (google, github or microsoft), or a name another package took, is a
+// problem that stops the application.
+pub fn (mut r Registrar) social_provider(name string, provider social.OAuth2) {
+	if name == '' || (!r.app && name in [social.google, social.github, social.microsoft]) {
+		r.problems << 'the social provider name "${name}" is Laravel\'s: give the package\'s provider a name of its own'
+	} else if !provider.has_user() {
+		r.problems << "the social provider ${name} has no user function: set user, such as to social.user_info with the provider's user info URL"
+	} else if !r.app && name in r.social_providers {
+		r.problems << 'the social provider ${name} is already taken by another package'
+	} else {
+		r.social_providers[name] = provider
+	}
 }

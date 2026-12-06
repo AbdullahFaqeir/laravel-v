@@ -25,6 +25,7 @@ import laravel.process
 import laravel.queue
 import laravel.redis
 import laravel.schedule
+import laravel.auth.social
 import laravel.search
 import laravel.workflow
 import laravel.slack
@@ -213,6 +214,24 @@ pub:
 	// workflow_store keeps the application's workflow runs in a store of
 	// its own. None uses the store WORKFLOW_STORE names.
 	workflow_store ?workflow.Store
+	// social_providers adds social.OAuth2 login providers under the names
+	// that social.redirect and social.user take, such as gitlab:
+	//
+	//	social_providers: {
+	//		'gitlab': social.OAuth2{
+	//			authorize_url: 'https://gitlab.com/oauth/authorize'
+	//			token_url:     'https://gitlab.com/oauth/token'
+	//			scopes:        ['openid', 'profile', 'email']
+	//			client_id:     os.getenv('GITLAB_CLIENT_ID')
+	//			client_secret: os.getenv('GITLAB_CLIENT_SECRET')
+	//			user:          social.user_info('https://gitlab.com/oauth/userinfo')
+	//		}
+	//	}
+	//
+	// One named like a package's replaces the package's, and one named
+	// google, github or microsoft replaces Laravel's. A provider without a
+	// user function stops the application.
+	social_providers map[string]social.OAuth2
 	// head is the <head> metadata every page starts from: its defaults, and
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
@@ -374,14 +393,25 @@ pub fn new(opts Options) !&Application {
 		}
 		names[provider.name] = true
 		registrar.services.provider = provider.name
+		registrar.problems = []
 		if provider.register != unsafe { nil } {
 			provider.register(mut registrar)
 		}
+		for problem in registrar.problems {
+			provider_problems << 'laravel: the provider `${provider.name}`: ${problem}'
+		}
 	}
 	registrar.services.provider = ''
+	registrar.problems = []
+	registrar.app = true
 	if opts.register != unsafe { nil } {
 		opts.register(mut registrar)
 	}
+	for problem in registrar.problems {
+		provider_problems << 'laravel: Options.register: ${problem}'
+	}
+	social_providers, social_problems := social_drivers(registrar.social_providers, opts.social_providers)
+	provider_problems << social_problems
 
 	views_dir := os.join_path(root, 'resources', 'views')
 	mut views := view.Config{
@@ -610,6 +640,7 @@ pub fn new(opts Options) !&Application {
 		bg = search.with_searcher(bg, s)
 	}
 	bg = workflow.with_workflows(bg, workflows)
+	bg = social.with_drivers(bg, social_providers)
 	bg = slack.with_bot(bg, bot)
 	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(
@@ -804,4 +835,22 @@ pub fn run(opts Options) {
 	a.export_dotenv()
 	code := a.call(os.args[1..])
 	exit(code)
+}
+
+// social_drivers returns the social login providers that packages and
+// then the application add, so the application's replace the packages'.
+fn social_drivers(packages map[string]social.OAuth2, own map[string]social.OAuth2) (map[string]social.OAuth2, []string) {
+	mut drivers := packages.clone()
+	mut problems := []string{}
+	mut names := own.keys()
+	names.sort()
+	for name in names {
+		provider := own[name] or { continue }
+		if !provider.has_user() {
+			problems << 'laravel: Options.social_providers["${name}"] has no user function: set user, such as to social.user_info with the provider\'s user info URL'
+			continue
+		}
+		drivers[name] = provider
+	}
+	return drivers, problems
 }
