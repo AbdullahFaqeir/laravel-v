@@ -3,6 +3,7 @@ module db
 import context
 import sync
 import time
+import laravel.log
 
 // Work is a function waiting for a commit.
 struct Work {
@@ -425,7 +426,7 @@ pub fn (mut t Transaction) commit() ! {
 	if t.frame != unsafe { nil } {
 		t.frame.publish_writes()
 		if failed := t.frame.commit() {
-			report_after_commit(failed)
+			report_after_commit(t.base, failed)
 		}
 	}
 }
@@ -475,9 +476,11 @@ fn (mut t Transaction) discard_held() {
 	}
 }
 
-// report_after_commit reports work that failed after its commit.
-fn report_after_commit(err IError) {
-	eprintln('db: work held for after the commit failed, and the work after it did not run: ${err.msg()}')
+// report_after_commit reports work that failed after its commit to the
+// log of the application ctx carries, as web.report reports an error.
+fn report_after_commit(ctx context.Context, err IError) {
+	log.from(ctx).error(ctx, 'db: work held for after the commit failed, and the work after it did not run: ${err.msg()}',
+		log.attr('type', err.type_name()))
 }
 
 // transaction runs work inside a database transaction. It commits when

@@ -343,6 +343,12 @@ pub fn scan[F](mut dest F, v Value, column string) ! {
 // scan_in sets dest as scan does, with the context of the query that read
 // the value, whose encrypter decrypts a crypt.Encrypted.
 pub fn scan_in[F](mut dest F, v Value, column string, ctx ?context.Context) ! {
+	// A db.Value takes the value as it is. The check compares type
+	// indexes, before any `$if`: see is_value.
+	if is_value[F]() {
+		assign_value(mut dest, v)
+		return
+	}
 	$if F is i64 {
 		dest = to_i64(column, v, 'i64')!
 	} $else $if F is int {
@@ -552,6 +558,16 @@ fn fill_fields[T](row Row, prefix string, owner string, strict bool, only_check 
 			} else if strict {
 				missing << '${name} for ${owner}.${field.name}'
 			}
+		} else if !skip && is_value_of(m.$(field.name)) {
+			// A db.Value field, found by its type's index: see is_value.
+			name := prefix + column
+			if v := row.get(name) {
+				if !only_check {
+					assign_value(mut m.$(field.name), v)
+				}
+			} else if strict {
+				missing << '${name} for ${owner}.${field.name}'
+			}
 		} else if !skip {
 			$if field.is_embed {
 				m.$(field.name) = fill_as(m.$(field.name), row, prefix, owner, strict, only_check, mut
@@ -615,6 +631,17 @@ fn fill_as[T](_ T, row Row, prefix string, owner string, strict bool, only_check
 // read builds a T from a row: a struct by column names, or a plain value
 // (a string, a number, an optional...) from the row's first column.
 pub fn read[T](row Row, source Source) !T {
+	// V can't name an optional type in brackets, so a column that may be
+	// NULL is read as a db.Value: check is_null(), or use its or_ methods.
+	// The check compares type indexes, before any `$if`: once another
+	// module with a type called Value is compiled in, such as
+	// laravel.jinja, V 0.5's comptime checks take db.Value for that type.
+	if is_value[T]() {
+		if row.values.len == 0 {
+			return error('db: the result has no columns')
+		}
+		return unsafe { *(&T(voidptr(&row.values[0]))) }
+	}
 	$if T is TextScanner || T is crypt.Opener {
 	} $else $if T is $struct {
 		$if T !is time.Time && T !is numeric.Decimal && T !is civil.Date {
@@ -623,11 +650,6 @@ pub fn read[T](row Row, source Source) !T {
 	}
 	if row.values.len == 0 {
 		return error('db: the result has no columns')
-	}
-	// V can't name an optional type in brackets, so a column that may be
-	// NULL is read as a db.Value: check is_null(), or use its or_ methods.
-	$if T is Value {
-		return row.values[0]
 	}
 	// An array element gives a zero value of any type to scan into.
 	mut holder := []T{len: 1}
@@ -651,6 +673,11 @@ fn merge_fields[T](mut m T, row Row, prefix string, owner string) ! {
 			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
 			if v := row.get(name) {
 				decode_json(mut m.$(field.name), v, name, '${owner}.${field.name}')!
+			}
+		} else if is_value_of(m.$(field.name)) {
+			// A db.Value field, found by its type's index: see is_value.
+			if v := row.get(prefix + column) {
+				assign_value(mut m.$(field.name), v)
 			}
 		} else {
 			$if field.is_embed {
@@ -816,6 +843,9 @@ fn collect_values[T](m T, prefix string, mut out Values) {
 		} else if meta.has(field.attrs, 'JsonColumn') {
 			name := prefix + (meta.value(field.attrs, 'JsonColumn', 'name') or { field.name })
 			out[name] = json_field_value(m.$(field.name))
+		} else if is_value_of(m.$(field.name)) {
+			// A db.Value field, found by its type's index: see is_value.
+			out[prefix + column] = field_value(m.$(field.name))
 		} else {
 			$if field.is_embed {
 				collect_values(m.$(field.name), prefix, mut out)
@@ -840,6 +870,9 @@ fn collect_values[T](m T, prefix string, mut out Values) {
 
 // plain_value turns a field's value into the value a query binds.
 fn field_value[F](v F) Value {
+	if is_value[F]() {
+		return unsafe { *(&Value(voidptr(&v))) }
+	}
 	$if F is string {
 		return Value(v)
 	} $else $if F is bool {
@@ -991,4 +1024,28 @@ pub fn embed[T](prefix string, value T) Values {
 	mut out := Values{}
 	collect_values(value, prefix + '_', mut out)
 	return out
+}
+
+// is_value reports whether F is db.Value. It compares type indexes at run
+// time, since once another module with a type called Value is compiled
+// in, such as laravel.jinja, V 0.5's `$if F is Value` and `$if F is
+// $struct` take db.Value for that type. Check it before any `$if` on a
+// type that may be db.Value.
+@[inline]
+fn is_value[F]() bool {
+	return typeof[F]().idx == typeof[Value]().idx
+}
+
+// assign_value sets dest, a db.Value, to v.
+fn assign_value[F](mut dest F, v Value) {
+	unsafe {
+		*(&Value(voidptr(&dest))) = v
+	}
+}
+
+// is_value_of reports whether a field's type is db.Value, as is_value
+// does.
+@[inline]
+fn is_value_of[F](_ F) bool {
+	return is_value[F]()
 }
