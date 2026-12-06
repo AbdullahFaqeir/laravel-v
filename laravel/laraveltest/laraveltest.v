@@ -12,6 +12,7 @@ import laravel.auth
 import laravel.auth.social
 import laravel.cache
 import laravel.feature
+import laravel.foundation
 import laravel.console
 import laravel.cookie
 import laravel.crypt
@@ -361,7 +362,7 @@ pub fn (mut c Client) close() {
 // context returns the application's context, with the client's faker for
 // the factories it runs.
 pub fn (c &Client) context() context.Context {
-	return factory.with_faker(feature.fresh(cache.with_memos(c.app.context())), c.faker)
+	return factory.with_faker(foundation.with_unit(feature.fresh(cache.with_memos(c.app.context()))), c.faker)
 }
 
 // swap registers a service in place of the application's T, and returns

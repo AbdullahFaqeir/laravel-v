@@ -1883,6 +1883,30 @@ tests. The Go port's social_test.go and drivers_test.go are ported to
 `laraveltest/social_test.v`, with the providers' endpoints faked through
 `httpclienttest`.
 
+## Phase 6: tasks, once, numbers and quotes
+
+`laravel.task` ports the Go port's task package: `task.run` runs
+functions at the same time and cancels the others at the first error,
+`both` returns two values, `new_group` collects a changing set,
+`map_items` and `each` work through a list with a limit on how many run
+at once, `first` races functions, `timeout` bounds one (a
+`task.TimeoutError` answers 504), `sleep` pauses until the context ends,
+and `start` begins work that `wait` collects later. Each function keeps
+the caller's context, runs as work of its own in the caller's
+transaction, and returns a panic as a `web.PanicError`.
+
+`laravel.once[T](work)` and `laravel.once_for[K, T](work)` run work at
+most once in each unit of work (a request, a job's try, a command, a
+scheduled task, a test client's context), share the first call among
+calls at the same time, forget a call that panicked or whose context
+ended, and panic, in place of waiting forever, when a value needs
+itself. `laravel.number` formats numbers (`format`, `currency`,
+`cents`, `file_size`, `abbreviate`, `percentage`, `ordinal`), and
+`laravel.inspiring` holds the quotes the starter's `inspire` prints.
+The Go port's task_test.go, once_test.go, number_test.go and
+inspiring_test.go are ported; the task tests that ran on Go's fake clock
+run on the real one, with margins.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2023,5 +2047,9 @@ A few things differ, because of what V allows:
   profile has no counterpart. Registration problems name the service
   provider that made them. A failed login's error is checked where the
   test's route sees it, since the test client doesn't keep reports.
+- `go` and `map` are V keywords, so `task.Go`, `Group.Go` and `task.Map`
+  are `task.start`, `Group.start` and `task.map_items`. `once_for` tells
+  keys apart by their text, and a `web.PanicError` holds the panic's
+  message without its stack.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

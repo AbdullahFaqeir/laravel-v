@@ -8,6 +8,7 @@ import laravel.cache
 import laravel.config
 import laravel.db
 import laravel.feature
+import laravel.foundation
 import laravel.head
 import laravel.log
 import laravel.view
@@ -45,7 +46,7 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 		files:  a.app.config.server.max_file_uploads
 	})
 	a.trim_trailing_slashes(mut r)
-	r.ctx = feature.fresh(cache.with_memos(r.ctx))
+	r.ctx = foundation.with_unit(feature.fresh(cache.with_memos(r.ctx)))
 	r.ctx = head.new_context(r.ctx, a.head, head.Page{
 		name:  a.app.config.app.name
 		root:  r.root()

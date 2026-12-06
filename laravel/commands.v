@@ -9,6 +9,7 @@ import sync.stdatomic
 import net.http
 import laravel.cache
 import laravel.feature
+import laravel.foundation
 import laravel.console
 import laravel.crypt
 import laravel.db
@@ -26,7 +27,7 @@ pub fn (mut a Application) call(words []string) int {
 }
 
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
-	mut ctx := feature.fresh(cache.with_memos(db.track_writes(a.context())))
+	mut ctx := foundation.with_unit(feature.fresh(cache.with_memos(db.track_writes(a.context()))))
 	// Every line a command logs records its name, but for a long-running
 	// one, such as serve or queue:work, whose requests and jobs tag their
 	// own lines.

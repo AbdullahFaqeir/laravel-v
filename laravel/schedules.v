@@ -7,6 +7,7 @@ import sync.stdatomic
 import time
 import laravel.cache
 import laravel.feature
+import laravel.foundation
 import laravel.config
 import laravel.console
 import laravel.date
@@ -37,7 +38,7 @@ fn build_schedule(cfg &config.Config, c &cache.Cache, logger &log.Logger, root s
 			return holder.run_scheduled_command(ctx, args)
 		}
 		unit:        fn (ctx context.Context) context.Context {
-			return feature.fresh(cache.with_memos(db.track_writes(ctx)))
+			return foundation.with_unit(feature.fresh(cache.with_memos(db.track_writes(ctx))))
 		}
 	})
 	for p in packages {
