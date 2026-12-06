@@ -14,6 +14,7 @@ import laravel.db
 import laravel.event
 import laravel.head
 import laravel.log
+import laravel.httpclient
 import laravel.mail
 import laravel.notification
 import laravel.foundation
@@ -115,6 +116,10 @@ pub:
 	//		s.command('emails:send').daily_at('13:00')
 	//	}
 	schedule fn (mut s schedule.Schedule) = unsafe { nil }
+	// http changes the client that httpclient sends through: it gets
+	// Laravel's and returns the one to use, such as with a timeout or
+	// hooks. Build on the client given, so test fakes still answer.
+	http fn (client httpclient.Client) httpclient.Client = unsafe { nil }
 	// users registers the auth.Users of each user type that differs from
 	// auth.ModelUsers, such as one that leaves out suspended accounts:
 	//
@@ -475,6 +480,15 @@ pub fn new(opts Options) !&Application {
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
 	bg = notification.with_notifier(bg, notifier)
+	mut http_client := httpclient.new(
+		base_path:  root
+		logger:     logger
+		user_agent: 'Laravel-V/' + version
+	)
+	if opts.http != unsafe { nil } {
+		http_client = opts.http(http_client)
+	}
+	bg = httpclient.with_client(bg, http_client)
 	bg = queue.with_queue(bg, queued)
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)

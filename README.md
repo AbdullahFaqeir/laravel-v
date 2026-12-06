@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling and notifications are done; next are storage, the HTTP client and Redis |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications and the HTTP client are done; next are storage, Redis, SES, SMS, Slack and SQS |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1270,6 +1270,57 @@ that can't receive a channel, fails the send with the Go port's message in
 place of a panic; and a fake's assertions panic unless `report_to` gives
 them a function. SMS and Slack, the Go port's built-in channels, come with
 their packages.
+
+## Phase 5: the HTTP client
+
+`laravel.httpclient` ports the Go port's httpclient package, for calling
+other services:
+
+```v
+res := httpclient.get(r, 'https://api.github.com/users/taylorotwell')!
+user := httpclient.token(token).accept_json().get_json[GitHubUser](ctx, 'https://api.github.com/user')!
+
+github := httpclient.base_url('https://api.github.com').token(token).retry(3, 100 * time.millisecond)
+repos := github.url_parameters('owner', owner).get(ctx, '/users/{owner}/repos')!
+
+httpclient.attach('report', httpclient.attach_file('q3.pdf')).form(httpclient.values({
+	'quarter': 'Q3'
+})).post(ctx, 'https://example.com/reports')!
+
+mut stream := httpclient.token(key).json(payload).stream(ctx, 'POST', url)!
+mut events := httpclient.events(stream.body)
+```
+
+Every option returns a new client, so one can be kept as a template for an
+API. A client has headers, bearer and basic authentication, base URLs
+(keeping their query string), query parameters, `{name}` placeholders (one
+escaped path segment; `{+name}` as it is), JSON, form, raw, file and
+multipart bodies, timeouts for the whole response, for every retry
+together and for connecting, retries with backoff that honour
+`Retry-After` (seconds, or an HTTP date on the application's clock),
+`retry_when`, `ensure_successful`, hooks before each attempt and after
+each response, a redirect policy (redirects are followed as Go's client
+follows them), typed JSON verbs, streamed responses whose timeout limits
+each wait, and server-sent events. Errors are a `ConnectionError` (with
+`timed_out`), a `StatusError` (with `permanent`, which queued deliveries
+read) or a `DecodeError`; URLs in messages and logs lose their
+credentials and query strings. Each attempt logs a debug line and is a
+client span that sends its trace context.
+
+Requests go out over the module's own HTTP/1.1 transport, plain or over
+TLS, which keeps idle connections for the next request to a host and
+waits on reads in slices, so a canceled context or a passed timeout ends
+a request at once. `Options.http` changes the application's client.
+`laravel.httpclienttest` fakes the requests in tests (`respond` with
+`*` patterns, `status`, `text`, `json`, `sequence`, `failed_connection`,
+`answer_func`, stray requests prevented or allowed, and assertions), and
+`laravel.httptest` is a small test server.
+
+The Go port's httpclient and httpclienttest tests are ported (44 tests).
+The differences: no HTTP/2 and no proxy taken from the environment yet,
+a response isn't decompressed, a streamed attempt's span ends when its
+headers arrive, URL parameters are strings, and the fake's assertions
+panic unless `report_to` gives them a function.
 
 ## Differences from the Go port
 
