@@ -3,6 +3,7 @@ module laravel
 
 import context
 import os
+import laravel.assets
 import laravel.broadcast
 import laravel.auth
 import laravel.cache
@@ -48,6 +49,10 @@ pub:
 	api        RouteFile = unsafe { nil }
 	api_prefix string    = '/api'
 	health     string // a GET path answered with 200 before any middleware, such as /up
+	// bare registers routes with no prefix and without the web or api
+	// middleware, such as webhooks that use neither sessions nor CSRF
+	// tokens. The global middleware still runs.
+	bare RouteFile = unsafe { nil }
 	// channels registers the callbacks that authorize subscriptions to
 	// private and presence broadcast channels. Browsers authorize at POST
 	// /broadcasting/auth, which runs the web middleware.
@@ -385,9 +390,12 @@ pub fn new(opts Options) !&Application {
 	if logger == unsafe { nil } {
 		logger, log_outputs, log_problems = new_logger(&app.config, root)
 	}
-	if opts.log_handler != unsafe { nil } {
-		logger = log.new(opts.log_handler(logger.handler(), env))
-	}
+	// The logger writes through the log handlers that providers register
+	// later, and the application's, which wraps theirs, since the
+	// database's logger is made before them.
+	base_handler := logger.handler()
+	late_handler, log_slot := log.new_late_handler(base_handler)
+	logger = log.new(late_handler)
 	settings := database_settings(app.config.database, opts.drivers, root, logger, opts.query_listener)
 	mut database_problems := db.check(settings)
 	if app.config.database.default != '' && settings.default !in settings.connections {
@@ -426,6 +434,14 @@ pub fn new(opts Options) !&Application {
 	for problem in registrar.problems {
 		provider_problems << 'laravel: Options.register: ${problem}'
 	}
+	mut handler := base_handler
+	for wrap in registrar.log_handlers {
+		handler = wrap(handler)
+	}
+	if opts.log_handler != unsafe { nil } {
+		handler = opts.log_handler(handler, env)
+	}
+	log_slot.set(handler)
 	social_providers, social_problems := social_drivers(registrar.social_providers, opts.social_providers)
 	provider_problems << social_problems
 
@@ -561,6 +577,14 @@ pub fn new(opts Options) !&Application {
 		mut group := router.prefix(prefix).middleware(...m.api).json().labelled('api')
 		routes(mut group, &app.config)
 	}
+	mut bare_files := registrar.bare.clone()
+	if opts.routes.bare != unsafe { nil } {
+		bare_files << opts.routes.bare
+	}
+	for routes in bare_files {
+		mut group := router.middleware()
+		routes(mut group, &app.config)
+	}
 	mut channel_routes := registrar.channels.clone()
 	if opts.routes.channels != unsafe { nil } {
 		channel_routes << opts.routes.channels
@@ -583,6 +607,12 @@ pub fn new(opts Options) !&Application {
 	public := os.join_path(root, 'public')
 	if os.is_dir(public) {
 		table.serve_public(public)
+	}
+	vendor_assets := assets.new(registrar.assets, public)
+	if registrar.assets.len > 0 {
+		table.serve_vendor(fn [vendor_assets] (r &web.Request) ?web.Response {
+			return vendor_assets.serve(r)
+		})
 	}
 
 	mut commands := registrar.commands.clone()
@@ -612,7 +642,9 @@ pub fn new(opts Options) !&Application {
 	problems << queue_problems
 	problems << workflow_problems
 	problems << check_listeners(all_listeners, queued)
-	problems << check_ticks(opts.ticks)
+	mut ticks := registrar.ticks.clone()
+	ticks << opts.ticks
+	problems << check_ticks(ticks)
 	problems << db.check_migrations(migrations)
 	problems << check_seeders(seeders)
 	mut command_names := map[string]bool{}
@@ -659,6 +691,7 @@ pub fn new(opts Options) !&Application {
 		...combine_errors(registrar.error_handlers, opts.errors)
 	}
 	bg = web.with_errors(bg, error_hooks)
+	bg = assets.with_assets(bg, vendor_assets)
 	bg = log.with_reporter(bg, &log.Reporter{
 		fault:  web.is_fault
 		ignore: error_hooks.ignore
@@ -731,7 +764,7 @@ pub fn new(opts Options) !&Application {
 		drivers:    opts.drivers
 		schema:     opts.schema
 		head:       opts.head
-		ticks:      opts.ticks.clone()
+		ticks:      ticks
 		schedule:   tasks
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {
 			return table.dispatch(mut r)
@@ -782,7 +815,12 @@ fn session_store(cfg &config.Config, root string, settings db.Settings, connecti
 			return session.Store(redis.new_session_store(client, cfg.cache.prefix, s.lifetime)), ''
 		}
 		else {
-			return none, 'laravel: SESSION_DRIVER is set to "${s.driver}", which isn\'t a session driver: use cookie, file, database, redis, or memory, or replace the StartSession middleware with one that has your store'
+			mut names := ['cookie', 'file', 'database', 'redis', 'memory']
+			mut own := stores.keys()
+			own.sort()
+			names << own
+			listed := names[..names.len - 1].join(', ') + ', or ' + names.last()
+			return none, 'laravel: SESSION_DRIVER is set to "${s.driver}", which isn\'t a session driver: use ${listed}, or replace the StartSession middleware with one that has your store'
 		}
 	}
 }

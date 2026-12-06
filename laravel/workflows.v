@@ -20,6 +20,9 @@ pub fn (mut r Registrar) workflows(definitions ...workflow.Definition) {
 // workflow_store registers a workflow store by name, for WORKFLOW_STORE to
 // name.
 pub fn (mut r Registrar) workflow_store(name string, store workflow.Store) {
+	if r.store_name_problem('workflow', name, ['database', 'memory'], name in r.workflow_stores) {
+		return
+	}
 	r.workflow_stores[name] = store
 }
 

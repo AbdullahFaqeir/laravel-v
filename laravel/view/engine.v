@@ -1,5 +1,6 @@
 module view
 
+import laravel.assets
 import context
 import strings
 import laravel.config
@@ -108,6 +109,14 @@ fn (v &Views) build_environment(text bool) &jinja.Environment {
 		return jinja.from_str(urls.to(context_of(state)!, path))
 	})
 	env.add_function('route', route_helper)
+	env.add_function('vendor_asset', fn (mut state jinja.State, args []jinja.Value) !jinja.Value {
+		if args.len != 2 {
+			return error('vendor_asset takes a namespace and a file name: vendor_asset("inspire", "inspire.css")')
+		}
+		namespace := jinja.string_arg(state, args[0])!
+		name := jinja.string_arg(state, args[1])!
+		return jinja.from_str(assets.url(context_of(state)!, namespace, name))
+	})
 	env.add_function('attributes', attributes_helper)
 	env.add_function('csrf_token', fn (mut state jinja.State, args []jinja.Value) !jinja.Value {
 		mut s := needed_session(state, 'csrf_token')!

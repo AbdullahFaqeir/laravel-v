@@ -24,6 +24,9 @@ mut:
 	fallback_entries []Entry
 	names            map[string]string // route name to URI pattern
 	public           string            // the public directory, or '' for none
+	// vendor serves packages' files that the public directory doesn't
+	// have.
+	vendor fn (r &web.Request) ?web.Response = unsafe { nil }
 }
 
 // table returns the table this router registers into.
@@ -34,6 +37,13 @@ pub fn (rt &Router) table() &Table {
 // serve_public serves files from dir when no route matches a GET request.
 pub fn (mut t Table) serve_public(dir string) {
 	t.public = dir
+}
+
+// serve_vendor answers a GET request that matches no route and no file of
+// the public directory with serve, which serves packages' files, before
+// the fallback route.
+pub fn (mut t Table) serve_vendor(serve fn (r &web.Request) ?web.Response) {
+	t.vendor = serve
 }
 
 // lookup returns the URI pattern of a named route.
@@ -341,6 +351,11 @@ pub fn (t &Table) dispatch(mut r web.Request) web.Response {
 		.not_found {
 			if res := t.file(r) {
 				return res
+			}
+			if t.vendor != unsafe { nil } {
+				if res := t.vendor(r) {
+					return res
+				}
 			}
 			if route, rest := t.find_fallback(r.raw_path) {
 				r.set_path_value('fallback', rest)

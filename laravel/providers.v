@@ -18,6 +18,7 @@ import laravel.console
 import laravel.container
 import laravel.db
 import laravel.view
+import laravel.log
 import laravel.web
 
 // ServiceProvider is the entry point for everything a package adds to an
@@ -88,6 +89,10 @@ mut:
 	workflow_stores   map[string]workflow.Store
 	social_providers  map[string]social.OAuth2
 	error_handlers    []web.Errors
+	bare              []RouteFile
+	assets            map[string]map[string]string
+	ticks             []Tick
+	log_handlers      []fn (next log.Handler) log.Handler
 	session_stores    map[string]session.Store
 	// app is set while the application's own register runs, after the
 	// providers'.
@@ -172,12 +177,71 @@ pub fn (mut r Registrar) bind_struct[T]() {
 
 // web_routes adds routes to the web group, with its middleware.
 pub fn (mut r Registrar) web_routes(routes RouteFile) {
-	r.web << routes
+	if routes != unsafe { nil } {
+		r.web << routes
+	}
 }
 
 // api_routes adds routes to the API group, under its prefix.
 pub fn (mut r Registrar) api_routes(routes RouteFile) {
-	r.api << routes
+	if routes != unsafe { nil } {
+		r.api << routes
+	}
+}
+
+// bare_routes adds routes with no prefix and without the web or api
+// middleware, beside Routes.bare, such as webhooks that use neither
+// sessions nor CSRF tokens.
+pub fn (mut r Registrar) bare_routes(routes RouteFile) {
+	if routes != unsafe { nil } {
+		r.bare << routes
+	}
+}
+
+// assets publishes a package's files, such as its stylesheets and
+// scripts, at /vendor/<namespace>/, by their paths inside the namespace:
+//
+//	app.assets('inspire', {
+//		'inspire.css': $embed_file('assets/inspire.css').to_string()
+//	})
+//
+// Views link them with vendor_asset('inspire', 'inspire.css'), and code
+// with assets.url(ctx, 'inspire', 'inspire.css'). An application
+// replaces a file with its own copy in public/vendor/<namespace>/.
+pub fn (mut r Registrar) assets(namespace string, files map[string]string) {
+	if namespace == '' || namespace.contains_any('/:.') {
+		r.problems << 'the assets namespace "${namespace}" isn\'t a name: use letters, digits, dashes, and underscores'
+	} else if files.len == 0 {
+		r.problems << 'the assets namespace ${namespace} has no files: give it files, such as ones \$embed_file reads'
+	} else if namespace in r.assets {
+		r.problems << 'the assets namespace ${namespace} is already taken by another package'
+	} else {
+		r.assets[namespace] = files.clone()
+	}
+}
+
+// ticks adds work that runs again and again in the server, each queue
+// worker and each long-running command, beside Options.ticks. Start each
+// tick's name with the package's (flags:refresh): two ticks of one name
+// stop the application.
+pub fn (mut r Registrar) ticks(ticks ...Tick) {
+	r.ticks << ticks
+}
+
+// log_handler wraps the application's log handler, to see or send on what
+// it logs, such as errors for a tracker:
+//
+//	app.log_handler(fn (next log.Handler) log.Handler {
+//		return log.new_multi_handler(next, tracker.handler())
+//	})
+//
+// A handler receives the context of each record, so log.request_id reads
+// the request's ID. A provider listed later wraps the ones before it, and
+// Options.log_handler wraps them all, so it sees each record first.
+pub fn (mut r Registrar) log_handler(wrap fn (next log.Handler) log.Handler) {
+	if wrap != unsafe { nil } {
+		r.log_handlers << wrap
+	}
 }
 
 // channels registers the callbacks that authorize subscriptions to the
@@ -195,7 +259,9 @@ pub fn (mut r Registrar) channels(channels fn (mut channel routing.Channels)) {
 // middleware function runs after every provider's, so it can remove what
 // a package added.
 pub fn (mut r Registrar) middleware(change fn (mut m Middleware, cfg &config.Config)) {
-	r.middleware << change
+	if change != unsafe { nil } {
+		r.middleware << change
+	}
 }
 
 // commands adds console commands.
@@ -218,7 +284,9 @@ pub fn (mut r Registrar) seeders(seeders []Seeder) {
 // schedule adds a package's scheduled tasks, before the application's
 // own.
 pub fn (mut r Registrar) schedule(define fn (mut s schedule.Schedule)) {
-	r.schedules << ScheduleDefinition{define}
+	if define != unsafe { nil } {
+		r.schedules << ScheduleDefinition{define}
+	}
 }
 
 // ScheduleDefinition holds a package's schedule function: V 0.5 copies a
@@ -234,18 +302,51 @@ struct ScheduleDefinition {
 //		v.namespace('billing', view.Embedded{dir: 'resources/views', files: files})
 //	})
 pub fn (mut r Registrar) views(configure fn (mut v view.Config, cfg &config.Config)) {
-	r.views << configure
+	if configure != unsafe { nil } {
+		r.views << configure
+	}
 }
 
 // cache_store registers a cache store by name, such as a Memcached store,
-// for CACHE_STORE, CACHE_FAILOVER_STORES and cache.use to name.
+// for CACHE_STORE, CACHE_FAILOVER_STORES and cache.use to name. The
+// built-in stores' names (memory, database, redis, failover and discard)
+// are Laravel's, and a name another package took is that package's:
+// either stops the application.
 pub fn (mut r Registrar) cache_store(name string, store cache.Store) {
+	if r.store_name_problem('cache', name, ['memory', 'database', 'redis', 'failover', 'discard'],
+		name in r.caches)
+	{
+		return
+	}
 	r.caches[name] = store
+}
+
+// store_name_problem reports whether name can't name a package's store of
+// a kind, and why: it is empty, Laravel's, or another package's. The
+// application's own register may replace any.
+fn (mut r Registrar) store_name_problem(kind string, name string, laravel []string, taken bool) bool {
+	if name == '' || (!r.app && name in laravel) {
+		r.problems << 'the ${kind} store name "${name}" is Laravel\'s: give the package\'s store a name of its own'
+		return true
+	}
+	if !r.app && taken {
+		r.problems << 'the ${kind} store ${name} is already taken by another package'
+		return true
+	}
+	return false
 }
 
 // mailer registers a mailer by name, such as a Postmark transport, for
 // MAIL_MAILER, config.mail.failover and mail.use to name.
 pub fn (mut r Registrar) mailer(name string, transport mail.Transport) {
+	if name == '' {
+		r.problems << 'the mailer has no name: give it a name, such as postmark'
+		return
+	}
+	if !r.app && name in r.mailers {
+		r.problems << 'the mailer ${name} is already taken by another package'
+		return
+	}
 	r.mailers[name] = transport
 }
 
@@ -277,12 +378,9 @@ pub fn (mut r Registrar) features(flags ...feature.Definition) {
 // package took is that package's: either stops the application. A store
 // in Options.session_stores with the same name replaces the package's.
 pub fn (mut r Registrar) session_store(name string, store session.Store) {
-	if name == '' || (!r.app && name in ['cookie', 'database', 'file', 'memory', 'redis']) {
-		r.problems << 'the session store name "${name}" is Laravel\'s: give the package\'s store a name of its own'
-		return
-	}
-	if !r.app && name in r.session_stores {
-		r.problems << 'the session store ${name} is already taken by another package'
+	if r.store_name_problem('session', name, ['cookie', 'database', 'file', 'memory', 'redis'],
+		name in r.session_stores)
+	{
 		return
 	}
 	r.session_stores[name] = store
@@ -291,6 +389,9 @@ pub fn (mut r Registrar) session_store(name string, store session.Store) {
 // feature_store registers a feature store by name, for FEATURE_STORE to
 // name.
 pub fn (mut r Registrar) feature_store(name string, store feature.Store) {
+	if r.store_name_problem('feature', name, ['database', 'memory'], name in r.feature_stores) {
+		return
+	}
 	r.feature_stores[name] = store
 }
 
@@ -298,12 +399,28 @@ pub fn (mut r Registrar) feature_store(name string, store feature.Store) {
 // select. An engine with the same name in Options.search_engines replaces
 // it.
 pub fn (mut r Registrar) search_engine(name string, engine search.Engine) {
+	if name == '' {
+		r.problems << 'the search engine has no name: give it a name, such as algolia'
+		return
+	}
+	if !r.app && name in r.search_engines {
+		r.problems << 'the search engine ${name} is already taken by another package'
+		return
+	}
 	r.search_engines[name] = engine
 }
 
 // queue_connection registers a queue connection with a driver of its own,
 // for QUEUE_CONNECTION and queue.on_connection to name.
 pub fn (mut r Registrar) queue_connection(name string, connection queue.Connection) {
+	if name == '' {
+		r.problems << 'the queue connection has no name: give it a name, such as cloudflare'
+		return
+	}
+	if !r.app && name in r.queue_connections {
+		r.problems << 'the queue connection ${name} is already taken by another package'
+		return
+	}
 	r.queue_connections[name] = connection
 }
 

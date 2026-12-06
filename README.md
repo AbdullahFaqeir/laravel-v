@@ -1949,6 +1949,28 @@ Go port's tests of these are ported (`laraveltest/errors_test.v`,
 `laraveltest/stores_test.v`), with Inertia's test of a respond hook that
 sends an expired form back.
 
+## What a provider adds beside its services
+
+A provider's register now has the rest of the Go port's `Registrar`:
+`app.assets('inspire', files)` publishes a package's files at
+`/vendor/inspire/` (served after the public directory, with a hash in
+`?id=` that lets a browser keep a file for a year, an ETag and a 304 for
+one it has), which views link with `vendor_asset('inspire',
+'inspire.css')` and code with `assets.url(ctx, ...)`, and which the
+application replaces with its own copy in `public/vendor/inspire/`;
+`app.bare_routes` (and `Routes.bare`) adds routes without the web or api
+middleware, such as webhooks; `app.ticks` adds ticks beside
+`Options.ticks`; and `app.log_handler` wraps the log handler, inside
+`Options.log_handler`, which sees each record first. The database's
+logger, made before providers register, writes through their handlers
+too. A provider's mistakes stop the application as in the Go port: an
+asset namespace without files, or another package's; a mailer, queue
+connection or search engine without a name, or another package's; and a
+cache, session, feature or workflow store with a built-in store's name
+or another package's. A misspelled SESSION_DRIVER lists the packages'
+drivers, as the other stores' settings do. The Go port's package tests
+of these are ported (`laraveltest/packages_test.v`).
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2104,5 +2126,9 @@ A few things differ, because of what V allows:
   `nil`), and the report hook of an error reported with a context
   derived from a request receives that context, where the Go port gives
   it the request.
+- A package's assets and views are maps of file paths to contents (as
+  `$embed_file` reads them) where Go has an `fs.FS`, and its asset
+  responses don't answer range requests, which Go's `http.ServeContent`
+  does.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.
