@@ -9,6 +9,7 @@ import laravel.queue
 import laravel.routing
 import laravel.schedule
 import laravel.search
+import laravel.workflow
 import laravel.config
 import laravel.console
 import laravel.container
@@ -79,6 +80,8 @@ mut:
 	features          []feature.Definition
 	feature_stores    map[string]feature.Store
 	search_engines    map[string]search.Engine
+	workflows         []workflow.Definition
+	workflow_stores   map[string]workflow.Store
 }
 
 // config is the application's final configuration, after every provider's

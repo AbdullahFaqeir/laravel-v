@@ -27,7 +27,7 @@ builds them; see "The service container" below.
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
 | 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs, feature flags and the views' reload stream are done. Gate met: queued jobs survive a restart, and every subsystem has its test fake |
-| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server and search (with Meilisearch, Typesense and Turbopuffer) are done; next are workflows |
+| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server, search (with Meilisearch, Typesense and Turbopuffer) and workflows are done; next is social login |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1788,6 +1788,67 @@ themselves, aren't ported.
 Porting it showed that `model.Builder.scope` dropped the eager loads a
 scope added; it keeps them now, as Go's `Scope` does.
 
+## Phase 6: workflows
+
+`laravel.workflow` ports the Go port's durable workflows: processes that
+span hours or days and survive sleeps, webhooks, deploys and worker
+restarts. A workflow is a struct whose fields hold its input, with a
+`handle` method, listed in `Options.workflows`:
+
+```v
+struct Checkout {
+	order_id i64
+}
+
+fn (c Checkout) handle(mut run workflow.Run) !string {
+	receipt := workflow.step[Receipt](mut run, 'charge card', c.charge, tries: 5)!
+	run.sleep(24 * time.hour)!
+	decided := workflow.wait_within(mut run, decision(c.order_id), 3 * 24 * time.hour)!
+	if !decided.ok {
+		return 'expired'
+	}
+	run.do('ship', c.ship)!
+	return receipt.id
+}
+
+workflows: [workflow.define_with_output[Checkout, string]()]
+
+id := workflow.on_queue('workflows').attribute('order', '42').start(ctx, Checkout{order_id: 42})!
+```
+
+Each advance runs as a `laravel.workflow.advance` job that calls
+`handle` from the top: operations its journal holds return what they
+returned, and the first one it doesn't runs. A sleep, a wait, an inbox
+read and a step's retry suspend the run by returning a
+`workflow.Suspended`, which `handle` passes on with `!`. Steps retry with
+their backoff (`tries`, `backoff`, `timeout`, `workflow.fatal`,
+`retry_after`, `retry_at`), a step that runs out of tries returns a
+`StepFailedError` the workflow can compensate for, and `workflow.task`
+runs steps side by side. Tokens (`workflow.token[T]`, `new_token`) are
+resumed with `workflow.resume`, a signed `resume_url` or `webhook_url`
+(answered by `/_workflow/resume`, outside the web middleware, or through
+a route of your own with `workflow.accept`), and an inbox reads every
+value sent to its token. `start_once`, `claim_token`, `delay`,
+`delay_until` and `purge_when_finished` shape a start, which waits for
+the transaction it's made in. Runs dispatch `RunCompleted`, `RunFailed`
+and `RunCancelled`, call a `failed` method, keep the context's log values,
+tag their log lines with `workflow`, `workflow_run`, `step` and
+`attempt`, and are traced. `WORKFLOW_STORE` picks the store (`database`,
+`memory`, or a package's `app.workflow_store`; memory in tests),
+`DB_WORKFLOW_CONNECTION` its connection, and `workflow.create_tables`
+makes the database store's five tables. `workflow:list`,
+`workflow:show`, `workflow:retry`, `workflow:cancel`, `workflow:recover`
+and `workflow:prune` manage the runs.
+
+`laravel.workflowtest` fakes starts (`workflowtest.new`), drives a run
+step by step (`workflowtest.start`, `advance`, `resume`, with replaced
+steps and claimed tokens) with its assertions, and checks a store of
+your own with `store_contract`. The Go port's workflows_test.go is ported
+to `laraveltest/workflow_test.v` and, for the database store,
+`dbtests/workflow_test.v`, which runs on SQLite, PostgreSQL, MySQL and
+MariaDB; its tests of the startup problems and of the framework tables'
+migrations (migrations_helpers_test.go) are ported with them.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -1903,5 +1964,22 @@ A few things differ, because of what V allows:
   `search_test.post`, and name V's methods. A sync job holds each key as
   its JSON text, since V's decoder can't keep raw JSON, and the
   Meilisearch filter of a null value is `null`.
+- A workflow suspends by returning a `workflow.Suspended` error, which
+  `handle` must pass on, where the Go port ends the goroutine. Workflows
+  are listed with `workflow.define[W]()` or
+  `workflow.define_with_output[W, T]()`, and the operations that take a
+  type are functions of the run: `workflow.step[T](mut run, ..)`,
+  `workflow.task[T]` (Go's `Run.Go`), `wait_for`, `wait_within` (which
+  returns a `Waited[T]` with `ok`), `inbox`, `new_token`. `Token[T]` is
+  a struct holding the name, since V has no generic string type. Options
+  are `@[params]` fields (`tries: 3`, `name: 'grace period'`, `expires:
+  time.hour`, `through: 'route'`), `workflowtest` takes its options as
+  `steps` and `tokens`, and its fake matches workflows by their
+  registered names. A start that claims an owned token returns the
+  `TokenOwnedError` itself, with the workflow in its message, for Go's
+  wrapped one. Console filters are written `--status=failed`, a repeated
+  `--attribute=` is kept in order, and a usage error exits with 1. The
+  database store runs outside the context's transaction, as Go's runs on
+  its own connection.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

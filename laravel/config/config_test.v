@@ -562,3 +562,17 @@ fn test_meilisearch_embedders_come_from_one_kind_of_variable() {
 		assert env.problems() == want_problems, '${c.vars}'
 	}
 }
+
+fn test_workflow_from_the_environment() {
+	mut env := new_env({})
+	assert from_env(mut env).workflow == Workflow{}
+
+	env = new_env({
+		'WORKFLOW_STORE':         'Database'
+		'DB_WORKFLOW_CONNECTION': 'workflows'
+	})
+	assert from_env(mut env).workflow == Workflow{
+		store:      'database'
+		connection: 'workflows'
+	}
+}

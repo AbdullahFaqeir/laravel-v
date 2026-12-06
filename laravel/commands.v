@@ -163,6 +163,9 @@ fn builtin_commands() []console.Command {
 	for b in schedule_builtins() {
 		all << console.Command(b)
 	}
+	for b in workflow_builtins() {
+		all << console.Command(b)
+	}
 	return all
 }
 
@@ -175,6 +178,9 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 	}
 	if name.starts_with('schedule:') {
 		return a.schedule_command(name, ctx, mut c)
+	}
+	if name.starts_with('workflow:') {
+		return a.workflow_command(name, ctx, mut c)
 	}
 	match name {
 		'list' {

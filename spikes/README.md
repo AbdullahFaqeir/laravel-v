@@ -157,3 +157,14 @@ by providers or by the application, not discovered.
   a list (`value []Value`), which needs no pointer.
 - `http.fetch` with `max_retries: 0` makes no attempt at all; one attempt
   is `max_retries: 1`.
+- In a generic struct's method, a field named `run` read into a local
+  (`mut owner := t.run`) gets a function's type in C, which crashes or
+  doesn't compile, even after renaming the local: V seems to find a
+  function called `run` first. `laravel.workflow` names such fields
+  `owner`, and moves field updates through a pointer into non-generic
+  methods (`task_started`, `inbox_read`).
+- In a struct with a field and a generic method of the same name
+  (`started` and `started[W]()`), `f.started[W]()` indexes the field:
+  the C doesn't compile. Give the field another name.
+- A function that returns `(?&T, []string)` built in an or-block can
+  make C that doesn't compile; returning `!&T` works.

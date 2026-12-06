@@ -33,6 +33,9 @@ pub struct Console {
 pub:
 	args    []string          // positional arguments after the command name
 	options map[string]string // --name=value and --flag (value "true")
+	// repeated keeps every value of an option given more than once, such
+	// as --attribute=a=1 --attribute=b=2, in order.
+	repeated map[string][]string
 mut:
 	out strings.Builder = strings.new_builder(256)
 	err strings.Builder = strings.new_builder(64)
@@ -44,6 +47,7 @@ pub mut:
 pub fn parse(words []string) Console {
 	mut args := []string{}
 	mut options := map[string]string{}
+	mut repeated := map[string][]string{}
 	mut only_args := false
 	for w in words {
 		if only_args || !w.starts_with('--') {
@@ -51,19 +55,35 @@ pub fn parse(words []string) Console {
 		} else if w == '--' {
 			only_args = true
 		} else if w.contains('=') {
-			options[w[2..].all_before('=')] = w.all_after('=')
+			name := w[2..].all_before('=')
+			options[name] = w.all_after('=')
+			repeated[name] << w.all_after('=')
 		} else {
 			options[w[2..]] = 'true'
+			repeated[w[2..]] << 'true'
 		}
 	}
 	return Console{
-		args:    args
-		options: options
+		args:     args
+		options:  options
+		repeated: repeated
 	}
 }
 
 pub fn (c &Console) option(name string, fallback string) string {
 	return c.options[name] or { fallback }
+}
+
+// option_values returns every value given for the option name, in order,
+// for an option that may be repeated.
+pub fn (c &Console) option_values(name string) []string {
+	if values := c.repeated[name] {
+		return values.clone()
+	}
+	if value := c.options[name] {
+		return [value]
+	}
+	return []
 }
 
 pub fn (c &Console) has_option(name string) bool {

@@ -26,6 +26,7 @@ import laravel.queue
 import laravel.redis
 import laravel.schedule
 import laravel.search
+import laravel.workflow
 import laravel.slack
 import laravel.sms
 import laravel.storage
@@ -205,6 +206,13 @@ pub:
 	// searches. Set it to a search.Embedder that calls your embedding
 	// provider.
 	search_embedder ?search.Embedder
+	// workflows registers each workflow type the application starts, such
+	// as workflow.define[workflows.OnboardUser](), so workers can resolve
+	// a run by its workflow's name.
+	workflows []workflow.Definition
+	// workflow_store keeps the application's workflow runs in a store of
+	// its own. None uses the store WORKFLOW_STORE names.
+	workflow_store ?workflow.Store
 	// head is the <head> metadata every page starts from: its defaults, and
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
@@ -419,6 +427,7 @@ pub fn new(opts Options) !&Application {
 	jobs << slack.action_job()
 	jobs << queue.job[DeliverBroadcast]()
 	jobs << queue.job[search.SearchSync]()
+	jobs << queue.job[workflow.AdvanceRun]()
 	mut slack_actions := registrar.slack_actions.clone()
 	slack_actions << opts.slack_actions
 	bot, slack_problems := slack.new(
@@ -434,6 +443,10 @@ pub fn new(opts Options) !&Application {
 	} else {
 		search_problems = err.msg().split('\n')
 	}
+	mut workflow_definitions := registrar.workflows.clone()
+	workflow_definitions << opts.workflows
+	workflows, workflow_problems := app_workflows(&app.config, settings, workflow_definitions,
+		registrar.workflow_stores, opts.workflow_store, logger)
 	texter, sms_problems := sms.new(
 		config: app.config.sms
 		queue:  sms.queue_delivery
@@ -507,6 +520,11 @@ pub fn new(opts Options) !&Application {
 		group.post('/broadcasting/auth', broadcast_channels.authorize)
 	}
 	mount_disks(mut router, app.config.filesystems)
+	// The resume endpoint is outside the web middleware, so webhooks can
+	// post to it without a CSRF token.
+	if workflow_definitions.len > 0 {
+		workflow.routes(mut router)
+	}
 	mut table := router.table()
 	public := os.join_path(root, 'public')
 	if os.is_dir(public) {
@@ -538,6 +556,7 @@ pub fn new(opts Options) !&Application {
 	problems << slack_problems
 	problems << storage_problems
 	problems << queue_problems
+	problems << workflow_problems
 	problems << check_listeners(all_listeners, queued)
 	problems << check_ticks(opts.ticks)
 	problems << db.check_migrations(migrations)
@@ -590,6 +609,7 @@ pub fn new(opts Options) !&Application {
 	if s := searcher {
 		bg = search.with_searcher(bg, s)
 	}
+	bg = workflow.with_workflows(bg, workflows)
 	bg = slack.with_bot(bg, bot)
 	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(
