@@ -25,17 +25,22 @@ mut:
 	accepted int
 	closed   bool
 	conns    []&net.TcpConn
+	serving  &sync.WaitGroup = sync.new_waitgroup()
 }
 
 // new_server starts a server on a free port of 127.0.0.1.
 pub fn new_server(handler Handler) !&Server {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	// The accept loop wakes up often, so close can stop it before the
+	// listener's descriptor is closed and given to another socket.
+	listener.set_accept_timeout(20 * time.millisecond)
 	addr := listener.addr()!
 	mut s := &Server{
 		url:      'http://${addr}'
 		listener: listener
 		handler:  handler
 	}
+	s.serving.add(1)
 	spawn s.serve()
 	return s
 }
@@ -57,25 +62,46 @@ pub fn (mut s Server) close() {
 		return
 	}
 	s.closed = true
-	mut conns := s.conns.clone()
 	s.mu.unlock()
+	s.serving.wait()
 	s.listener.close() or {}
+	s.mu.lock()
+	mut conns := s.conns.clone()
+	s.conns = []
+	s.mu.unlock()
 	for mut c in conns {
 		c.close() or {}
 	}
 }
 
-fn (mut s Server) serve() {
-	for {
-		mut conn := s.listener.accept() or {
-			s.mu.lock()
-			closed := s.closed
-			s.mu.unlock()
-			if closed {
-				return
-			}
-			continue
+// untrack forgets a connection, and tells whether it was still tracked,
+// so the caller is the one to close it.
+fn (mut s Server) untrack(conn &net.TcpConn) bool {
+	s.mu.lock()
+	defer {
+		s.mu.unlock()
+	}
+	for i, c in s.conns {
+		if voidptr(c) == voidptr(conn) {
+			s.conns.delete(i)
+			return true
 		}
+	}
+	return false
+}
+
+fn (mut s Server) serve() {
+	defer {
+		s.serving.done()
+	}
+	for {
+		s.mu.lock()
+		stopping := s.closed
+		s.mu.unlock()
+		if stopping {
+			return
+		}
+		mut conn := s.accept_one() or { continue }
 		s.mu.lock()
 		if s.closed {
 			s.mu.unlock()
@@ -87,6 +113,10 @@ fn (mut s Server) serve() {
 		s.mu.unlock()
 		spawn s.handle(mut conn)
 	}
+}
+
+fn (mut s Server) accept_one() !&net.TcpConn {
+	return s.listener.accept()
 }
 
 // Request is a request the server read.
@@ -206,7 +236,12 @@ fn (mut s Server) handle(mut tcp net.TcpConn) {
 		tcp: tcp
 	}
 	defer {
-		tcp.close() or {}
+		// A descriptor closed twice may close another socket that took
+		// its number meanwhile, so only the one that untracks it closes
+		// it.
+		if s.untrack(tcp) {
+			tcp.close() or {}
+		}
 	}
 	for {
 		mut req := read_request(mut conn) or { return }

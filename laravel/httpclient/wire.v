@@ -5,6 +5,7 @@ import encoding.base64
 import io
 import net
 import net.ssl
+import os
 import strings
 import sync
 import time
@@ -482,7 +483,7 @@ fn abandon(mut dialed Dialed) {
 }
 
 fn open_wire(address string, target Target) !Wire {
-	mut tcp := net.dial_tcp(address)!
+	mut tcp := net.dial_tcp(address) or { return dial_error(address, err) }
 	if target.scheme != 'https' {
 		return Wire(tcp)
 	}
@@ -495,6 +496,22 @@ fn open_wire(address string, target Target) !Wire {
 		return err
 	}
 	return Wire(tls)
+}
+
+// dial_error describes a failed dial as Go does, such as dial tcp
+// 127.0.0.1:1: connect: connection refused, keeping the error's code.
+fn dial_error(address string, err IError) IError {
+	code := err.code()
+	if code > 0 {
+		reason := os.posix_get_error_msg(code)
+		lowered := if reason.len > 0 { reason[..1].to_lower() + reason[1..] } else { reason }
+		return error_with_code('dial tcp ${address}: connect: ${lowered}', code)
+	}
+	first := err.msg().all_before('\n').trim_space()
+	if first.contains('could not resolve') || err.msg().contains('could not resolve') {
+		return error_with_code('dial tcp: lookup ${address.all_before_last(':')}: no such host', code)
+	}
+	return error_with_code('dial tcp ${address}: ${first}', code)
 }
 
 // exchange writes the request and reads its response's head.

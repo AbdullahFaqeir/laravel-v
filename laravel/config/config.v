@@ -118,6 +118,8 @@ pub mut:
 	inertia  Inertia
 	mail     Mail
 	queue    Queue
+	// filesystems are the storage disks.
+	filesystems Filesystems
 }
 
 // Queue holds the queue's settings: its connections, and where failed
@@ -358,6 +360,7 @@ pub fn from_env(mut env Env) Config {
 			failover_stores: failover_stores(mut env)
 		}
 		queue:    queue_from_env(mut env)
+		filesystems: filesystems_from_env(mut env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
 			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')
