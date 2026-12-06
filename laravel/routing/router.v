@@ -251,7 +251,16 @@ mut:
 	own         []string // parameters this route's own where calls restrict
 	redirect_to string
 	is_fallback bool
+	raw         bool
 	pipeline    web.Handler = unsafe { nil }
+}
+
+// raw_body leaves the request body unparsed for the handler, so one that
+// stores what a client sent gets its bytes even when the content type is
+// one the router would read as a form or JSON.
+pub fn (mut route Route) raw_body() &Route {
+	route.raw = true
+	return route
 }
 
 // name names the route, after any name prefix of its router, so you can

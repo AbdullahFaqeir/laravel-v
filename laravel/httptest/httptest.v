@@ -246,7 +246,8 @@ fn (mut s Server) handle(mut tcp net.TcpConn) {
 	for {
 		mut req := read_request(mut conn) or { return }
 		mut w := &ResponseWriter{
-			conn: conn
+			conn:      conn
+			head_only: req.method == 'HEAD'
 		}
 		s.handler(mut w, req)
 		w.finish() or { return }
@@ -374,6 +375,7 @@ mut:
 	streaming   bool
 	sent_head   bool
 	close_after bool
+	head_only   bool
 }
 
 // set_header sets a response header.
@@ -457,7 +459,7 @@ fn (mut w ResponseWriter) finish() ! {
 		w.header['Content-Length'] = [w.body.len.str()]
 	}
 	w.send_head()!
-	if w.body.len > 0 {
+	if w.body.len > 0 && !w.head_only {
 		w.conn.write(w.body)!
 	}
 }

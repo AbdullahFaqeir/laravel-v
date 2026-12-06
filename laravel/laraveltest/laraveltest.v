@@ -64,6 +64,18 @@ pub:
 	// test program, whose open transactions would hold locks the new test
 	// waits for. Set it for a test that uses two clients at once.
 	keep_clients bool
+	// fake_disks replaces the disks it names with local ones in new
+	// temporary directories, so tests never read or change real storage:
+	//
+	//	client := laraveltest.new(bootstrap.options(), fake_disks: ['public'])
+	//
+	// An empty list fakes the default disk, the one FILESYSTEM_DISK names.
+	// Faked local disks keep their mount and visibility; faked S3 disks
+	// become public and serve files at /<name>; faked Laravel Cloud buckets
+	// also mount at /<name>, a private one serving files only through
+	// temporary URLs. It runs after Options.configure, so it fakes the
+	// disks configure adds, and a name that isn't a disk fails the test.
+	fake_disks ?[]string
 }
 
 @[heap]
@@ -83,6 +95,8 @@ mut:
 	headers map[string]string
 	// contexts change every request's context, as acting_as does.
 	contexts []fn (context.Context) context.Context
+	// disk_dirs are the directories of the disks fake_disks made.
+	disk_dirs []string
 }
 
 // acting_as returns a copy of c whose requests are made as the user, past
@@ -237,11 +251,24 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 			}
 		}
 	}
+	faked := &FakedDisks{}
+	mut configured_opts := opts
+	if names := setup.fake_disks {
+		configured_opts = fake_disks(opts, names, faked)
+	}
 	mut app := laravel.new(laravel.Options{
-		...opts
+		...configured_opts
 		env:     env
 		testing: true
-	})!
+	}) or {
+		remove_faked_disks(faked.dirs)
+		return err
+	}
+	if faked.missing != '' {
+		app.close()
+		remove_faked_disks(faked.dirs)
+		return error("laraveltest: there's no disk named ${faked.missing} to fake in config.filesystems.disks")
+	}
 	app_ctx := app.context()
 	base := if setup.faker != unsafe { nil } { setup.faker } else { &factory.Faker{} }
 	mut client := &Client{
@@ -250,7 +277,8 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 		headers: {
 			'Sec-Fetch-Site': 'same-origin'
 		}
-		app:     app
+		app:       app
+		disk_dirs: faked.dirs.clone()
 		faker: base.with(fn [app_ctx] () time.Time {
 			return date.now(app_ctx)
 		}, hash.from(app_ctx))
@@ -293,6 +321,7 @@ pub fn (mut c Client) close() {
 		c.tx.rollback() or {}
 	}
 	c.app.close()
+	remove_faked_disks(c.disk_dirs)
 }
 
 // context returns the application's context, with the client's faker for
@@ -336,8 +365,26 @@ pub:
 	ip string
 }
 
-pub fn (c &Client) request(method string, target string, opts RequestOptions) TestResponse {
+pub fn (c &Client) request(method string, target_in string, opts RequestOptions) TestResponse {
+	// A full URL, such as a temporary URL, is sent to its host, as Go's
+	// httptest.NewRequest does.
+	mut target := target_in
+	mut host := ''
+	mut scheme := ''
+	if target.starts_with('http://') || target.starts_with('https://') {
+		scheme = target.all_before('://')
+		rest := target.all_after('://')
+		host = rest.all_before('/').all_before('?')
+		target = rest[host.len..]
+		if !target.starts_with('/') {
+			target = '/' + target
+		}
+	}
 	mut r := web.new_request(method, target)
+	if host != '' {
+		r.header.add_custom('Host', host) or {}
+		r.scheme = scheme
+	}
 	for k, v in opts.headers {
 		r.header.add_custom(k, v) or {}
 	}
@@ -443,6 +490,47 @@ pub fn (c &Client) patch(target string, form map[string]string) TestResponse {
 
 pub fn (c &Client) delete(target string) TestResponse {
 	return c.request('DELETE', target)
+}
+
+pub fn (c &Client) head(target string) TestResponse {
+	return c.request('HEAD', target)
+}
+
+// UploadFile is a file for Client.upload: the field it's sent as, the
+// name the client gives it and its bytes.
+pub struct UploadFile {
+pub:
+	field   string
+	name    string
+	content string
+}
+
+// upload POSTs fields and files to target as multipart/form-data, as a
+// browser's form with file inputs sends them.
+pub fn (c &Client) upload(target string, fields map[string]string, files ...UploadFile) TestResponse {
+	boundary := 'laraveltest-boundary-0123456789'
+	mut body := ''
+	mut names := fields.keys()
+	names.sort()
+	for name in names {
+		body += '--${boundary}\r\nContent-Disposition: form-data; name="${escape_quotes(name)}"\r\n\r\n${fields[name]}\r\n'
+	}
+	for f in files {
+		body += '--${boundary}\r\nContent-Disposition: form-data; name="${escape_quotes(f.field)}"; filename="${escape_quotes(f.name)}"\r\nContent-Type: application/octet-stream\r\n\r\n${f.content}\r\n'
+	}
+	body += '--${boundary}--\r\n'
+	return c.request('POST', target,
+		headers: {
+			'Content-Type': 'multipart/form-data; boundary=${boundary}'
+		}
+		body:    body
+	)
+}
+
+// escape_quotes escapes a multipart field or file name as Go's
+// mime/multipart does.
+fn escape_quotes(s string) string {
+	return s.replace('\\', '\\\\').replace('"', '\\"')
 }
 
 fn encode_form(form map[string]string) string {
@@ -822,6 +910,15 @@ pub fn (t TestResponse) assert_dont_see(text string) TestResponse {
 pub fn (t TestResponse) assert_header(name string, value string) TestResponse {
 	if t.header(name) != value {
 		t.fail('expected header ${name} to be "${value}", got "${t.header(name)}"')
+	}
+	return t
+}
+
+// assert_header_missing fails if the response has the header.
+pub fn (t TestResponse) assert_header_missing(name string) TestResponse {
+	values := t.res.header.custom_values(name)
+	if values.len > 0 {
+		t.fail('expected no ${name} header, got "${values.join(', ')}"')
 	}
 	return t
 }

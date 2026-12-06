@@ -21,6 +21,7 @@ import laravel.foundation
 import laravel.middleware
 import laravel.queue
 import laravel.schedule
+import laravel.storage
 import laravel.routing
 import laravel.session
 import laravel.vite
@@ -417,6 +418,8 @@ pub fn new(opts Options) !&Application {
 		mut group := router.prefix(prefix).middleware(...m.api).json().labelled('api')
 		routes(mut group, &app.config)
 	}
+	mount_disks(mut router, app.config.filesystems)
+	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger)
 	mut table := router.table()
 	public := os.join_path(root, 'public')
 	if os.is_dir(public) {
@@ -441,6 +444,7 @@ pub fn new(opts Options) !&Application {
 	problems << cache_problems
 	problems << mail_problems
 	problems << notification_problems
+	problems << storage_problems
 	problems << queue_problems
 	problems << check_listeners(all_listeners, queued)
 	problems << check_ticks(opts.ticks)
@@ -489,10 +493,12 @@ pub fn new(opts Options) !&Application {
 		http_client = opts.http(http_client)
 	}
 	bg = httpclient.with_client(bg, http_client)
+	bg = storage.with_disk(bg, disks.with_urls())
 	bg = queue.with_queue(bg, queued)
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
+	disks.in_application(base)
 
 	// Booting builds no service by itself: each is built the first time
 	// something asks for it. A boot hook that resolves one checks it now.

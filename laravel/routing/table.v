@@ -144,8 +144,11 @@ pub fn (mut t Table) compile() []string {
 // middleware, then its handler behind the body parser.
 fn (route &Route) build() web.Handler {
 	handler := route.handler
-	inner := fn [handler] (mut r web.Request) web.Response {
-		r.parse_input() or { return web.fail(err) }
+	raw := route.raw
+	inner := fn [handler, raw] (mut r web.Request) web.Response {
+		if !raw {
+			r.parse_input() or { return web.fail(err) }
+		}
 		return handler(mut r)
 	}
 	guarded := route.constrained(web.through(inner, route.stack()))

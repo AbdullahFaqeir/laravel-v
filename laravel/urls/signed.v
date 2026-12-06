@@ -119,6 +119,20 @@ fn mac(key string, link string) []u8 {
 //	urls.verify(r, r.raw_path, r.raw_query) or { return web.abort(403) }
 pub fn verify(ctx context.Context, path string, raw_query string, ignore ...string) ! {
 	app := app_of(ctx, 'urls.verify')
+	mut ignored := app.config.app.signed_url_ignore.clone()
+	ignored << ignore
+	verify_ignoring(ctx, path, raw_query, ignored)!
+}
+
+// verify_strict checks a signed URL as verify does, with no parameter
+// ignored, not even those APP_SIGNED_URL_IGNORE lists, so nothing may
+// change what the signature allows.
+pub fn verify_strict(ctx context.Context, path string, raw_query string) ! {
+	verify_ignoring(ctx, path, raw_query, []string{})!
+}
+
+fn verify_ignoring(ctx context.Context, path string, raw_query string, ignore []string) ! {
+	app := app_of(ctx, 'urls.verify')
 	key := app.config.app.key
 	if key == '' {
 		return error(crypt.error_missing_key)
@@ -132,7 +146,7 @@ pub fn verify(ctx context.Context, path string, raw_query string, ignore ...stri
 		} else if name == 'expires' {
 			expiries << value
 			kept << pair
-		} else if pair == '' || name in app.config.app.signed_url_ignore || name in ignore {
+		} else if pair == '' || name in ignore {
 			continue
 		} else {
 			kept << pair

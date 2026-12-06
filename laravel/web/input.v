@@ -209,6 +209,12 @@ fn (mut r Request) read_body() !map[string]validation.Value {
 
 // check_body_limit is the 413 Go's limited body gives a body over its
 // limit; the body is in memory here, so it is checked whole.
+// check_upload_limit is the 413 for a body larger than Limits.uploads, for
+// a handler that takes the raw body as a file.
+pub fn (r &Request) check_upload_limit() ! {
+	r.check_body_limit(r.max.uploads)!
+}
+
 fn (r &Request) check_body_limit(limit int) ! {
 	if limit >= 0 && r.body.len > limit {
 		return post_too_large('the request body is larger than its ${size_text(limit)} limit (Limits.body or Limits.uploads)')

@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications and the HTTP client are done; next are storage, Redis, SES, SMS, Slack and SQS |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing and storage are done; next are SES, SMS, Slack, Redis and SQS |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1321,6 +1321,65 @@ The differences: no HTTP/2 and no proxy taken from the environment yet,
 a response isn't decompressed, a streamed attempt's span ends when its
 headers arrive, URL parameters are strings, and the fake's assertions
 panic unless `report_to` gives them a function.
+
+## Phase 5: AWS signing and credentials
+
+`laravel.aws` is what the S3 disks (and later the SES mailer and SQS
+queue) sign their requests with: Signature Version 4 for headers and for
+presigned URLs, checked against AWS's published test vectors, and the
+credential chain the AWS SDKs use. Keys in the config come first; without
+them the chain looks at AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, the
+shared config and credentials files (keys, a role assumed through STS,
+SSO logins and `credential_process`), a web identity token, the ECS
+container endpoint and the EC2 instance metadata service, and keeps what
+it finds until five minutes before it expires. A region comes from the
+config, the endpoint, AWS_REGION or AWS_DEFAULT_REGION.
+
+## Phase 5: storage
+
+`laravel.storage` ports the Go port's storage package: disks of files on
+the local filesystem, S3-compatible buckets, Laravel Cloud buckets and
+read-through disks, configured in `config.filesystems` (FILESYSTEM_DISK
+picks the default, the `AWS_*` variables add an `s3` disk, and
+LARAVEL_CLOUD_DISK_CONFIG adds Laravel Cloud's buckets):
+
+```v
+storage.put(r, 'reports/monthly.csv', report)!
+avatar := storage.from(r).disk('public').get(r, 'avatars/1.png')!
+link := storage.use('public').url(r, 'avatars/1.png')!
+download := storage.temporary_url(r, 'invoices/1.pdf', 5 * time.minute)!
+upload := storage.temporary_upload_url(r, 'incoming/video.mp4', time.hour)!
+
+path := form.avatar.store(r, storage.use('public'), 'avatars')!
+return web.disk_download(storage.from(r), 'invoices/1.pdf', 'Invoice.pdf')
+```
+
+A disk reads, writes and streams files, checks, sizes, dates and types
+them, lists files and directories (one level or all), copies and moves
+them on a disk or between disks, and decodes JSON files. Paths are
+checked, so none leaves its disk, and a local disk refuses symlinks out
+of its root and writes through a temporary file it renames into place.
+An S3 disk signs its requests, reads ranges as a stream needs them,
+uploads a large file in 8 MiB parts and presigns temporary URLs.
+
+The application serves each local disk with a mount at it (`/storage`
+for the public disk, `/storage/private/local` for the local one) after
+its routes, so a route at the same path wins. A public disk's files
+download without a signature; a private disk's need a temporary URL, and
+an upload PUTs the file to a temporary upload URL, whatever its content
+type, up to the uploads limit. Every signature is checked strictly, with
+no ignored parameter. `web.disk_file` and `web.disk_download` answer with
+a file, a single byte range, a UTF-8 file name and a sandboxing
+Content-Security-Policy; `Upload.store` names a file 40 random characters
+and the extension read from its bytes.
+
+In tests, `fake_disks` swaps disks for temporary local ones (S3 and Cloud
+disks become local disks mounted at `/<name>`), and `client.disk(name)`
+has `assert_exists`, `assert_missing` and `assert_contents`. The Go
+port's storage and storage app tests are ported, with a few more of this
+port's own (36 tests). Disks' URLs use
+APP_URL, as every URL in this port does, where Go's use the request's
+host.
 
 ## Differences from the Go port
 

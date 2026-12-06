@@ -36,6 +36,12 @@ pub fn (mut s Signer) sign(ctx context.Context, mut req httpclient.Request, hash
 	s.sign_at(credentials, mut req, hash, time.utc())
 }
 
+// sign_with signs a request with credentials already retrieved, as sign
+// does, for a hook that can't wait for them.
+pub fn (s Signer) sign_with(credentials Credentials, mut req httpclient.Request, hash string) {
+	s.sign_at(credentials, mut req, hash, time.utc())
+}
+
 fn stamp_of(now time.Time) string {
 	u := time.unix(now.unix())
 	return '${u.year:04}${u.month:02}${u.day:02}T${u.hour:02}${u.minute:02}${u.second:02}Z'

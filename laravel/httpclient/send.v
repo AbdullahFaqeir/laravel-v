@@ -283,7 +283,8 @@ fn (c Client) request(ctx context.Context, method string, url string, body ?&Out
 	if b := body {
 		// A multipart form's type names its boundary, so nothing may
 		// replace it.
-		if header.get('Content-Type') == '' || b.content_type.starts_with('multipart/') {
+		if b.content_type != ''
+			&& (header.get('Content-Type') == '' || b.content_type.starts_with('multipart/')) {
 			header.set('Content-Type', b.content_type)
 		}
 	}
