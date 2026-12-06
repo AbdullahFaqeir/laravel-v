@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs and task scheduling are done; next are notifications, storage, the HTTP client and Redis |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling and notifications are done; next are storage, the HTTP client and Redis |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1215,6 +1215,61 @@ The Go port's cron, run and application schedule tests are ported
 application's clock picking each run's minute. A scheduled console command
 runs in the scheduler's process; the Go port starts the program again for
 it.
+
+## Phase 5: notifications
+
+`laravel.notification` ports the Go port's notification package. A
+notification is a type with a `messages` method that builds what one
+recipient receives:
+
+```v
+struct InvoicePaid {
+	invoice int
+}
+
+fn (n InvoicePaid) messages(user &models.User) !notification.Messages {
+	return notification.Messages{
+		mail:     mail.Message{
+			subject: 'Invoice #${n.invoice} is paid'
+		}
+		channels: [notification.Message(discord.Message{
+			text: 'Invoice #${n.invoice} is paid'
+		})]
+	}
+}
+
+notification.send(r, InvoicePaid{7}, [customer])!
+notification.on_queue('notifications').queue(r, InvoicePaid{7}, [customer])!
+notification.send_all(r, WeeklyDigest{}, users)!
+notification.send(r, Deployed{}, [notification.routes({
+	'mail': notification.Route(mail.addr('ops@example.com'))
+})])!
+```
+
+Email goes to a recipient's `mail.Recipient` address. Packages add channels
+with `notification.channel[N, R, M](name, route, send)`, registered in
+`Options.notification_channels` or `Registrar.notification_channels`: `N`
+is what a recipient implements to receive it (usually an interface), `R`
+its route and `M` the message type, which may check itself with a
+`validate` method. Every message for every recipient is built, rendered
+and checked before any goes out. Queued email goes through the mail queue;
+a package channel's message is written as JSON, encrypted with `APP_KEY`
+and sent by the `laravel.notification.deliver` job (three tries, and none
+more after an error whose `permanent()` is true), on the channel's
+connection and queue unless the notification names others.
+`laravel.notificationtest` records notifications in place of sending them
+(`assert_sent`, `assert_sent_to`, `assert_sent_times`, `assert_nothing_sent`
+and the others), and records queued ones once their transaction commits.
+
+The Go port's notification, notificationtest and queued notification tests
+are ported (`notification/notification_test.v`,
+`laraveltest/notification_test.v`), the queued ones on SQLite. The
+differences: `send` and `queue` take a list of recipients, as V can't infer
+a type from variadic arguments; a message no channel sends, or a recipient
+that can't receive a channel, fails the send with the Go port's message in
+place of a panic; and a fake's assertions panic unless `report_to` gives
+them a function. SMS and Slack, the Go port's built-in channels, come with
+their packages.
 
 ## Differences from the Go port
 

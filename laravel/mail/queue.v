@@ -103,6 +103,12 @@ pub fn (m Mailer) queue_email(ctx context.Context, email &Email) ! {
 	})!
 }
 
+// check_queueable fails for an email that queue_email can't queue, such
+// as one with a transport option that can't be written as JSON.
+pub fn check_queueable(email &Email) ! {
+	encode_email(email) or { return error("mail: the email can't be queued: ${err.msg()}") }
+}
+
 fn first_of(values ...string) string {
 	for v in values {
 		if v != '' {

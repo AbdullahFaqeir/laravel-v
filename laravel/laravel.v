@@ -15,6 +15,7 @@ import laravel.event
 import laravel.head
 import laravel.log
 import laravel.mail
+import laravel.notification
 import laravel.foundation
 import laravel.middleware
 import laravel.queue
@@ -154,6 +155,9 @@ pub:
 	// transport, for MAIL_MAILER, config.mail.failover and mail.use to
 	// name. One named log or resend replaces Laravel's.
 	mailers map[string]mail.Transport
+	// notification_channels adds notification channels, such as Discord,
+	// built with notification.channel.
+	notification_channels []notification.Channel
 	// jobs lists the job types the application dispatches and its workers
 	// run: [queue.job[jobs.ProcessPodcast]()].
 	jobs []queue.Definition
@@ -360,6 +364,14 @@ pub fn new(opts Options) !&Application {
 	jobs << opts.jobs
 	jobs << queued_jobs(all_listeners)
 	jobs << mail.delivery_job()
+	jobs << notification.delivery_job()
+	mut channels := registrar.notification_channels.clone()
+	channels << opts.notification_channels
+	notifier, notification_problems := notification.new(
+		mailer:   mailers.mailer()
+		channels: channels
+		queue:    notification.queue_delivery
+	)
 	queued, queue_problems := app_queue(&app.config, settings, logger, caches.default_cache,
 		jobs, registrar.queue_connections, opts.queue_connections)
 
@@ -423,6 +435,7 @@ pub fn new(opts Options) !&Application {
 	problems << users_problems
 	problems << cache_problems
 	problems << mail_problems
+	problems << notification_problems
 	problems << queue_problems
 	problems << check_listeners(all_listeners, queued)
 	problems << check_ticks(opts.ticks)
@@ -461,6 +474,7 @@ pub fn new(opts Options) !&Application {
 	mut bg := log.with_logger(context.background(), logger)
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
+	bg = notification.with_notifier(bg, notifier)
 	bg = queue.with_queue(bg, queued)
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)

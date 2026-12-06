@@ -2,6 +2,7 @@ module laravel
 
 import laravel.cache
 import laravel.mail
+import laravel.notification
 import laravel.queue
 import laravel.schedule
 import laravel.config
@@ -66,6 +67,7 @@ mut:
 	views      []fn (mut v view.Config, cfg &config.Config)
 	caches     map[string]cache.Store
 	mailers    map[string]mail.Transport
+	notification_channels []notification.Channel
 	jobs       []queue.Definition
 	queue_connections map[string]queue.Connection
 }
@@ -209,6 +211,12 @@ pub fn (mut r Registrar) cache_store(name string, store cache.Store) {
 // MAIL_MAILER, config.mail.failover and mail.use to name.
 pub fn (mut r Registrar) mailer(name string, transport mail.Transport) {
 	r.mailers[name] = transport
+}
+
+// notification_channels adds notification channels a package sends on,
+// such as Discord, built with notification.channel.
+pub fn (mut r Registrar) notification_channels(channels ...notification.Channel) {
+	r.notification_channels << channels
 }
 
 // jobs adds job types a package dispatches: [queue.job[SyncInvoices]()].
