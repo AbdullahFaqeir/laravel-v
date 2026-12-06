@@ -1632,6 +1632,35 @@ stream takes its connection over from fasthttp's event loop, logs at
 debug, and is no route outside debug mode. `laraveltest/reload_test.v`
 ports the Rust tests, and checks the stream on a running server.
 
+## Phase 6: processes
+
+`laravel.process` ports the Go port's process package: programs run with
+their arguments as given, without a shell (`shell` runs a script with
+`sh -c`), in the application's root, with its environment, and are killed
+after 60 seconds or when their context ends.
+
+```v
+res := process.run(r, 'git', ['log', '-1', '--format=%h'])!
+res := process.dir('scripts').timeout(2 * time.minute).run(ctx, 'bash', ['import.sh'])!
+mut vite := process.start_shell(ctx, 'npm run dev')!
+vite.wait_until(ctx, fn (chunk string) bool { return chunk.contains('ready') })
+vite.stop(5 * time.second)!
+```
+
+Options return new runners (`dir`, `timeout`, `idle_timeout`, `env`,
+`unset_env`, `without_inheriting_env`, `input`, `stdout`, `stderr`,
+`quietly`, `ensure_successful`). A process leads its own process group, so
+`stop` (SIGTERM, then SIGKILL after the grace), `signal`, timeouts and the
+end of the context reach what it started; a run doesn't wait for programs
+left in the background. Errors are `ExitError`, `TimeoutError`,
+`StartError` and `EndedError`, with the end of the output.
+`next_chunk`, `chunks` and `wait_until` read the output as it arrives.
+`laravel.processtest` fakes the application's processes (`respond` with
+`*` patterns, `sequence`, `timed_out`, `failed_to_start`, `AnswerFunc`,
+`prevent_stray_processes`, and assertions that list what ran). The Go
+port's process and processtest tests are ported
+(`process/process_test.v`, 19 tests, and `laraveltest/process_test.v`).
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:

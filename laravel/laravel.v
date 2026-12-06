@@ -20,6 +20,7 @@ import laravel.mail
 import laravel.notification
 import laravel.foundation
 import laravel.middleware
+import laravel.process
 import laravel.queue
 import laravel.redis
 import laravel.schedule
@@ -542,6 +543,7 @@ pub fn new(opts Options) !&Application {
 	bg = storage.with_disk(bg, disks.with_urls())
 	bg = queue.with_queue(bg, queued)
 	bg = feature.with_features(bg, features)
+	bg = process.with_runner(bg, process.new(base_path: root, logger: logger))
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
