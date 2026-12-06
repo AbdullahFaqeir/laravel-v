@@ -1971,6 +1971,22 @@ or another package's. A misspelled SESSION_DRIVER lists the packages'
 drivers, as the other stores' settings do. The Go port's package tests
 of these are ported (`laraveltest/packages_test.v`).
 
+## Trusted proxies and Laravel Cloud
+
+`Middleware.proxies` lists the reverse proxies (addresses, networks such
+as `10.0.0.0/8`, or `*`) whose `X-Forwarded-For`, `-Proto` and `-Host`
+headers a request believes, as the Go port's: the visitor's address is
+the last one in the chain that isn't a trusted proxy (with `*`, only the
+calling proxy is trusted), and the forwarded headers from anyone else
+are removed. A Host that could mislead the URLs built from it
+(`example.com:@evil.com`) becomes localhost. `laravel.netip` reads
+addresses and networks as Go's `net/netip` does. LARAVEL_CLOUD
+(`config.app.cloud`) trusts Cloud's proxies, listens on `::` and Cloud's
+PORT unless SERVER_HOST or SERVER_PORT say otherwise, and reads
+DATABASE_URL's credentials as Cloud writes them (`+` for a space). The
+Go port's tests of these are ported (`laraveltest/proxies_test.v`,
+`config/cloud_test.v`, `netip/netip_test.v`).
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2130,5 +2146,9 @@ A few things differ, because of what V allows:
   `$embed_file` reads them) where Go has an `fs.FS`, and its asset
   responses don't answer range requests, which Go's `http.ServeContent`
   does.
+- SERVER_MAX_CONNECTIONS isn't read: V's fasthttp server has no limit on
+  connections. A request without a Host header (a test's) starts its
+  URLs at APP_URL, where the Go port's test requests have the host
+  example.com.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

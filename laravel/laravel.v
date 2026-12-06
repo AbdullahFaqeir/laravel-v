@@ -66,6 +66,12 @@ pub mut:
 	global []web.Middleware
 	web    []web.Middleware
 	api    []web.Middleware
+	// proxies lists the IP addresses and networks (10.0.0.0/8) of the
+	// reverse proxies whose X-Forwarded-For, -Proto and -Host headers the
+	// application believes, or "*" for whichever proxy calls it. On
+	// Laravel Cloud it is "*"; otherwise none are trusted, and the headers
+	// are removed.
+	proxies []string
 }
 
 pub type ServicesBuilder = fn (env &config.Env, app &foundation.App) context.Any
@@ -294,6 +300,9 @@ mut:
 	// serving is the server's host while it serves, which its requests
 	// carry.
 	serving ?Host
+	// proxies are the reverse proxies whose forwarded headers requests
+	// believe.
+	proxies web.Proxies
 	logs    &LogOutputs     = unsafe { nil }
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
@@ -547,11 +556,20 @@ pub fn new(opts Options) !&Application {
 			store: store
 		}, middleware.ValidateCSRFToken{}]
 	}
+	if app.config.app.cloud {
+		m.proxies = ['*']
+	}
 	for change in registrar.middleware {
 		change(mut m, &app.config)
 	}
 	if opts.middleware != unsafe { nil } {
 		opts.middleware(mut m, &app.config)
+	}
+	mut proxies := web.Proxies{}
+	if parsed := web.parse_proxies(...m.proxies) {
+		proxies = parsed
+	} else {
+		provider_problems << 'laravel: Middleware.proxies: ${err.msg()}'
 	}
 	// An unknown driver is fine once the application has replaced
 	// StartSession with one that has a store of its own.
@@ -764,6 +782,7 @@ pub fn new(opts Options) !&Application {
 		drivers:    opts.drivers
 		schema:     opts.schema
 		head:       opts.head
+		proxies:    proxies
 		ticks:      ticks
 		schedule:   tasks
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {

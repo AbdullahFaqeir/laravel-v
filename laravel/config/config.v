@@ -27,6 +27,11 @@ pub mut:
 	signed_url_ignore []string
 	// cipher is the encryption algorithm, read from APP_CIPHER.
 	cipher crypt.Cipher
+	// cloud reports whether the application runs on Laravel Cloud, read
+	// from LARAVEL_CLOUD. On Cloud it trusts Cloud's proxies, listens
+	// where Cloud expects, and reads DATABASE_URL's credentials as Cloud
+	// writes them.
+	cloud bool
 }
 
 pub struct Server {
@@ -348,6 +353,31 @@ fn parse_rounds(s string) !int {
 	return n
 }
 
+// cloud_database_url reads a server database's credentials as Laravel
+// Cloud writes them, with + for a space: app+user becomes app%20user.
+pub fn cloud_database_url(url string) string {
+	if !url.contains('://') {
+		return url
+	}
+	scheme := url.all_before('://')
+	rest := url.all_after('://')
+	if scheme.to_lower() !in ['postgres', 'postgresql', 'mysql', 'mariadb'] {
+		return url
+	}
+	mut authority_end := rest.len
+	for i, c in rest {
+		if c in [`/`, `?`, `#`] {
+			authority_end = i
+			break
+		}
+	}
+	at := rest[..authority_end].last_index('@') or { return url }
+	if !rest[..at].contains('+') {
+		return url
+	}
+	return scheme + '://' + rest[..at].replace('+', '%20') + rest[at..]
+}
+
 fn parse_port(s string) !int {
 	n := s.int()
 	if n.str() != s || n < 1 || n > 65535 {
@@ -381,6 +411,19 @@ fn parse_cipher(s string) !crypt.Cipher {
 // from_env builds the configuration, recording invalid values on env.
 pub fn from_env(mut env Env) Config {
 	name := env.string('APP_NAME', 'Laravel')
+	cloud := env.bool('LARAVEL_CLOUD', false)
+	// Laravel Cloud's server listens on every interface and on its PORT,
+	// unless SERVER_HOST or SERVER_PORT say otherwise. PORT is Cloud's to
+	// set, so an invalid one keeps the default.
+	mut port := 8000
+	if cloud {
+		port = parse_port(env.string('PORT', '')) or { 8000 }
+	}
+	database_url := if cloud {
+		cloud_database_url(env.string('DATABASE_URL', ''))
+	} else {
+		env.string('DATABASE_URL', '')
+	}
 	return Config{
 		app:    App{
 			name:          env.string('APP_NAME', 'Laravel')
@@ -391,16 +434,17 @@ pub fn from_env(mut env Env) Config {
 			previous_keys: env.list('APP_PREVIOUS_KEYS')
 			signed_url_ignore: env.list('APP_SIGNED_URL_IGNORE')
 			cipher:        env.value('APP_CIPHER', crypt.Cipher.aes_256_cbc, parse_cipher)
+			cloud:         cloud
 		}
 		server: Server{
-			host:             env.string('SERVER_HOST', '127.0.0.1')
-			port:             env.value('SERVER_PORT', 8000, parse_port)
+			host:             env.string('SERVER_HOST', if cloud { '::' } else { '127.0.0.1' })
+			port:             env.value('SERVER_PORT', port, parse_port)
 			shutdown_timeout: env.value('SERVER_SHUTDOWN_TIMEOUT', 20, parse_count)
 			max_file_uploads: env.value('SERVER_MAX_FILE_UPLOADS', 20, parse_count)
 			max_input_vars:   env.value('SERVER_MAX_INPUT_VARS', 1000, parse_count)
 		}
 		database: Database{
-			url:             env.string('DATABASE_URL', '')
+			url:             database_url
 			max_connections: env.value('DB_MAX_CONNECTIONS', 10, parse_count)
 			default:         env.string('DB_CONNECTION', '')
 			time_precision:  env.value('DB_TIME_PRECISION', 6, parse_time_precision)
