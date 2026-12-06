@@ -353,7 +353,7 @@ fn (q Queue) push_all(ctx context.Context, all []Routed) ! {
 		conn := q.shared.connections[job.connection] or {
 			return error("queue: the job's connection ${job.connection} isn't a queue connection anymore")
 		}
-		if conn.driver is SyncDriver || wait > 0 {
+		if job.p.debounce_id != '' || conn.driver is SyncDriver || wait > 0 {
 			q.flush(ctx, target, mut group)!
 			q.send(ctx, job, wait)!
 			continue
@@ -405,9 +405,20 @@ fn (q Queue) send(ctx context.Context, job Routed, wait time.Duration) ! {
 		return
 	}
 	mut p := job.p
+	debounce_id := p.debounce_id
+	held, claimed := q.claim_debounce(ctx, mut p, job.options, wait)!
+	q.push(ctx, mut driver, job.queue, mut p, held) or {
+		if claimed {
+			q.release_debounce(ctx, p.job, debounce_id, p.id)
+		}
+		return err
+	}
+}
+
+fn (q Queue) push(ctx context.Context, mut driver Driver, name string, mut p Payload, wait time.Duration) ! {
 	p.carry(ctx)!
 	data := p.encode()!
-	driver.push(ctx, job.queue, data, wait)!
+	driver.push(ctx, name, data, wait)!
 }
 
 // sizes counts a queue's jobs, and reports false for a driver that can't.

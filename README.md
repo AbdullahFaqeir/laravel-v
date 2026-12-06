@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains and batches are done; next are debounced jobs, scheduling, notifications, storage, the HTTP client and Redis |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches and debounced jobs are done; next are scheduling, notifications, storage, the HTTP client and Redis |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1052,7 +1052,8 @@ queue.on_queue('podcasts').delay(time.minute).dispatch(r, job)!
   drivers. `queue.create_tables` makes the `jobs` and `failed_jobs`
   tables.
 - A job may have `job_options` (tries, backoff, timeout, retry_for,
-  max_errors), `failed(ctx, err)`, `middleware()` and `job_name()`.
+  max_errors, debounce_for and max_wait, with `debounce_id()`: only the
+  latest of quick dispatches runs), `failed(ctx, err)`, `middleware()` and `job_name()`.
   Handle can return `queue.release(delay)`, `queue.delete()` or
   `queue.fail(err)`, and `queue.attempt_of(ctx)` says which attempt runs.
   A panic fails the attempt, a timeout cancels its context, and a 429 with
@@ -1135,8 +1136,7 @@ race, pause, restart, middleware, attempt, fake, queued mail, context,
 trace, queued listener, queued model, chain and batch tests are ported
 (`laraveltest/queue_test.v`, `laraveltest/queued_models_test.v`), and the
 driver contract, worker and batch tests run on all four databases
-(`dbtests/queue_test.v`). Not yet: debounced jobs, and the Redis and SQS
-drivers.
+(`dbtests/queue_test.v`). Not yet: the Redis and SQS drivers.
 
 ## Phase 5 (begun early): background work and ticks
 

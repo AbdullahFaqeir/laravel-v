@@ -277,7 +277,7 @@ const test_jobs = [queue.job[NoteJob](), queue.job[RetriedJob](), queue.job[Trie
 	queue.job[SlowJob](), queue.job[NumberJob](), queue.job[GuardedJob](),
 	queue.job[PollJob](), queue.job[LimitedJob](), queue.job[PanickingJob](),
 	queue.job[TenantJob](), queue.job[ChainingJob](), queue.job[BatchNotes](),
-	queue.job[ChainNotes]()]
+	queue.job[ChainNotes](), queue.job[DebouncedJob]()]
 
 // queued_listener_options is queue_options with a listener that queues
 // a ReceiptJob for each QueuedOrder.
@@ -1800,4 +1800,58 @@ fn test_a_chain_for_a_removed_connection_fails_instead_of_panicking() {
 	failed := queue.from(second.context()).failed() or { panic('no failed jobs') }.all(second.context())!
 	assert failed.len == 1 && failed[0].error.contains('reports'), 'failed jobs: ${failed}'
 	assert noted(key) == ['first', "failed: queue: the chain's connection reports isn't a queue connection anymore"]
+}
+
+// DebouncedJob runs once for the latest of quick dispatches with its post.
+struct DebouncedJob {
+	key  string
+	post int
+	n    int
+}
+
+fn (j DebouncedJob) job_options() queue.Options {
+	return queue.Options{
+		debounce_for: time.second
+	}
+}
+
+fn (j DebouncedJob) debounce_id() string {
+	return '${j.post}'
+}
+
+fn (j DebouncedJob) handle(ctx context.Context) ! {
+	note(j.key, 'post ${j.post} dispatch ${j.n}')
+}
+
+// The Go port's TestOnlyTheLatestDebouncedDispatchRuns.
+fn test_only_the_latest_debounced_dispatch_runs() {
+	c := queue_client()
+	key := queue_key('debounced')
+	q := queue.from(c.context())
+	for n in 1 .. 4 {
+		q.dispatch(c.context(), DebouncedJob{ key: key, post: 7, n: n })!
+	}
+	q.dispatch(c.context(), DebouncedJob{ key: key, post: 8, n: 1 })!
+	c.assert_database_count('jobs', 4)
+
+	// The jobs wait out their debounce first.
+	c.travel(2 * time.second)
+	c.command('queue:work --stop-when-empty').assert_successful().assert_error_output_contains('DebouncedJob debounced')
+	mut got := noted(key)
+	got.sort()
+	assert got == ['post 7 dispatch 3', 'post 8 dispatch 1'], 'noted ${got}, want only each post\'s latest dispatch'
+}
+
+// The Go port's TestDebouncedBatchMembersFinishWithoutRunningTheirChain.
+fn test_debounced_batch_members_finish_without_running_their_chain() {
+	c := queue_client()
+	ctx := c.freeze().context()
+	key := queue_key('debounced-batch')
+	queue.batch(queue.chain(queue.step(DebouncedJob{ key: key, post: 7, n: 1 }), note_step(key,
+		'superseded chain')).step(), queue.step(DebouncedJob{ key: key, post: 7, n: 2 })).finally(queue.callback(BatchNotes{
+		key: key
+	})).dispatch(ctx)!
+	c.travel(2 * time.second)
+	c.command('queue:work --stop-when-empty').assert_successful()
+	assert noted(key) == ['post 7 dispatch 2', 'finally cancelled=false']
 }

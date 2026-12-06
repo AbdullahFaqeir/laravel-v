@@ -471,6 +471,11 @@ fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) (Ru
 			job: p.job
 		}, false), none
 	}
+	if q.superseded(ctx, p) {
+		return RunResult{
+			kind: .debounced
+		}, none
+	}
 	rctx, cancel := q.run_context(ctx, p, pl, options)
 	defer {
 		cancel()
