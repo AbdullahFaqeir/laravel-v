@@ -122,6 +122,8 @@ pub mut:
 	filesystems Filesystems
 	// sms holds the text message senders' settings.
 	sms SMS
+	// redis holds the Redis connections.
+	redis Redis
 	// slack holds the Slack app's credentials.
 	slack Slack
 }
@@ -174,15 +176,19 @@ pub mut:
 // QueueConnection is a queue connection's settings.
 pub struct QueueConnection {
 pub mut:
-	// driver is database, sync or discard.
+	// driver is database, redis, sync or discard.
 	driver string
 	// connection names the database connection of the database driver,
-	// the default one when it's empty.
+	// the default one when it's empty, or the Redis connection in
+	// config.redis.connections of the redis driver.
 	connection string
 	// table names the database driver's table.
 	table string
 	// queue is the queue jobs go to when a dispatch names none.
 	queue string
+	// block_for is how long a redis queue's worker waits on Redis for a
+	// job before it looks again; zero doesn't wait.
+	block_for time.Duration
 }
 
 // FailedJobs says where the jobs that fail for good are kept.
@@ -282,6 +288,14 @@ pub mut:
 	// failover_stores lists the stores the failover store tries in order,
 	// from CACHE_FAILOVER_STORES, such as database,memory (the default).
 	failover_stores []string = ['database', 'memory']
+	// redis_connection names the redis store's connection in
+	// config.redis.connections, from REDIS_CACHE_CONNECTION: cache, so
+	// flushing the cache leaves the application's other keys.
+	redis_connection string = 'cache'
+	// redis_lock_connection names the connection of the redis store's
+	// locks, from REDIS_CACHE_LOCK_CONNECTION: default, so a flush keeps
+	// them.
+	redis_lock_connection string = 'default'
 }
 
 // Inertia holds the server-side rendering settings of Inertia pages.
@@ -383,10 +397,13 @@ pub fn from_env(mut env Env) Config {
 			lock_connection: env.string('DB_CACHE_LOCK_CONNECTION', '')
 			lock_table:      env.string('DB_CACHE_LOCK_TABLE', 'cache_locks')
 			failover_stores: failover_stores(mut env)
+			redis_connection:      env.string('REDIS_CACHE_CONNECTION', 'cache')
+			redis_lock_connection: env.string('REDIS_CACHE_LOCK_CONNECTION', 'default')
 		}
 		queue:    queue_from_env(mut env)
 		filesystems: filesystems_from_env(mut env)
 		sms:         sms_from_env(env)
+		redis:       redis_from_env(mut env)
 		slack:       slack_from_env(env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
@@ -462,6 +479,11 @@ fn queue_from_env(mut env Env) Queue {
 				connection: env.string('DB_QUEUE_CONNECTION', '')
 				table:      env.string('DB_QUEUE_TABLE', 'jobs')
 				queue:      env.string('DB_QUEUE', 'default')
+			}
+			'redis':    QueueConnection{
+				driver:     'redis'
+				connection: env.string('REDIS_QUEUE_CONNECTION', 'default')
+				queue:      env.string('REDIS_QUEUE', 'default')
 			}
 			'sync':     QueueConnection{
 				driver: 'sync'

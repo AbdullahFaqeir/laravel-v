@@ -7,12 +7,16 @@ import laravel.db
 import laravel.event
 import laravel.log
 import laravel.queue
+import laravel.queue.redisqueue
+import laravel.redis
+import sync
+import time
 
 // app_queue builds the application's queue: the connections config.queue
 // names, then packages' and the application's own, the jobs they list, and
 // where failed jobs are kept. It returns the problems it finds, for
 // startup.
-fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &cache.Cache, jobs []queue.Definition, packages map[string]queue.Connection, own map[string]queue.Connection) (queue.Queue, []string) {
+fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.Connections, logger &log.Logger, c &cache.Cache, jobs []queue.Definition, packages map[string]queue.Connection, own map[string]queue.Connection) (queue.Queue, []string) {
 	mut problems := []string{}
 	has_db := settings.connections.len > 0
 	for d in jobs {
@@ -33,6 +37,27 @@ fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &ca
 					queue:  conn.queue
 				}
 			}
+			'redis' {
+				// Every application has a redis connection, so its client is
+				// made on first use, and an application without Redis makes
+				// none. One whose Redis connection isn't configured fails
+				// when it's used.
+				if conn.connection !in cfg.redis.connections {
+					connections[name] = queue.Connection{
+						driver: queue.unavailable(error('laravel: the queue connection ${name} uses the Redis connection "${conn.connection}", which isn\'t in config.redis.connections'))
+						queue:  conn.queue
+					}
+					continue
+				}
+				connections[name] = queue.Connection{
+					driver: queue.Driver(&RedisQueue{
+						connections: redis_connections
+						connection:  conn.connection
+						block_for:   conn.block_for
+					})
+					queue:  conn.queue
+				}
+			}
 			'sync' {
 				connections[name] = queue.Connection{
 					driver: queue.SyncDriver{}
@@ -49,7 +74,7 @@ fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &ca
 				if name in own || name in packages {
 					continue
 				}
-				problems << 'laravel: the queue connection ${name} has the driver "${conn.driver}", which isn\'t a queue driver: use database, sync, or discard, or set Options.queue_connections["${name}"] to a driver of your own'
+				problems << 'laravel: the queue connection ${name} has the driver "${conn.driver}", which isn\'t a queue driver: use database, redis, sync, or discard, or set Options.queue_connections["${name}"] to a driver of your own'
 			}
 		}
 	}
@@ -115,4 +140,55 @@ fn app_queue(cfg &config.Config, settings db.Settings, logger &log.Logger, c &ca
 		}
 	}
 	return q, problems
+}
+
+// RedisQueue is a redis queue driver that makes its Redis client the first
+// time it's used.
+@[heap]
+struct RedisQueue {
+	connection string
+	block_for  time.Duration
+mut:
+	connections &redis.Connections = unsafe { nil }
+	mu          &sync.Mutex        = sync.new_mutex()
+	driver      ?&redisqueue.Driver
+}
+
+fn (mut q RedisQueue) open() !&redisqueue.Driver {
+	q.mu.lock()
+	defer {
+		q.mu.unlock()
+	}
+	if d := q.driver {
+		return d
+	}
+	client := q.connections.client(q.connection)!
+	d := redisqueue.new(client, q.block_for)
+	q.driver = d
+	return d
+}
+
+fn (mut q RedisQueue) push(ctx context.Context, name string, payload string, after time.Duration) ! {
+	mut d := q.open()!
+	d.push(ctx, name, payload, after)!
+}
+
+fn (mut q RedisQueue) push_bulk(ctx context.Context, name string, payloads []string) ! {
+	mut d := q.open()!
+	d.push_bulk(ctx, name, payloads)!
+}
+
+fn (mut q RedisQueue) reserve(ctx context.Context, queues []string) !(queue.Reserved, bool) {
+	mut d := q.open()!
+	return d.reserve(ctx, queues)
+}
+
+fn (mut q RedisQueue) clear(ctx context.Context, name string) !i64 {
+	mut d := q.open()!
+	return d.clear(ctx, name)
+}
+
+fn (mut q RedisQueue) sizes(ctx context.Context, name string) !queue.Sizes {
+	mut d := q.open()!
+	return d.sizes(ctx, name)
 }

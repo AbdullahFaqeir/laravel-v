@@ -234,7 +234,7 @@ fn test_cache_store_and_named_reach_the_applications_own_stores() {
 			'CACHE_STORE': 'nowhere'
 		}
 	})
-	assert problems.contains('CACHE_STORE is set to "nowhere", which isn\'t a cache store: use memory, database, failover, or discard, or set Options.cache to a store of your own'), problems
+	assert problems.contains('CACHE_STORE is set to "nowhere", which isn\'t a cache store: use memory, database, redis, failover, or discard, or set Options.cache to a store of your own'), problems
 }
 
 // Flaky is a memory store that fails every call while it's down, and

@@ -4,11 +4,12 @@ import sync
 import laravel.cache
 import laravel.config
 import laravel.db
+import laravel.redis
 
 // app_caches returns the application's caches: its own store, or else the
 // store CACHE_STORE names, which may be one of packages, and the stores
 // cache.use opens by name. It returns the problems it finds, for startup.
-fn app_caches(cfg &config.Config, settings db.Settings, packages map[string]cache.Store, own ?cache.Store) (&cache.Caches, []string) {
+fn app_caches(cfg &config.Config, settings db.Settings, connections &redis.Connections, packages map[string]cache.Store, own ?cache.Store) (&cache.Caches, []string) {
 	mut problems := []string{}
 	if cfg.cache.connection != '' && cfg.cache.connection !in settings.connections {
 		problems << 'laravel: DB_CACHE_CONNECTION is set to "${cfg.cache.connection}", which isn\'t a connection in config.database.connections'
@@ -19,6 +20,7 @@ fn app_caches(cfg &config.Config, settings db.Settings, packages map[string]cach
 	mut stores := &CacheStores{
 		cfg:         cfg
 		has_db:      settings.connections.len > 0
+		redis:       connections
 		packages:    packages
 		opened:      map[string]&cache.Cache{}
 		mu:          sync.new_mutex()
@@ -52,6 +54,7 @@ struct CacheStores {
 	cfg      &config.Config = unsafe { nil }
 	has_db   bool
 	packages map[string]cache.Store
+	redis    &redis.Connections = unsafe { nil }
 mut:
 	mu     &sync.Mutex = sync.new_mutex()
 	opened map[string]&cache.Cache
@@ -101,6 +104,9 @@ fn (s &CacheStores) open(name string, setting string) !cache.Store {
 			cache.Store(cache.new_database_store(s.cfg.cache.connection, s.cfg.cache.table,
 				lock_connection, s.cfg.cache.lock_table))
 		}
+		'redis' {
+			s.redis_store(setting)!
+		}
 		'failover' {
 			s.failover(setting)!
 		}
@@ -111,6 +117,19 @@ fn (s &CacheStores) open(name string, setting string) !cache.Store {
 			return s.unknown(name, setting)
 		}
 	}
+}
+
+// redis_store returns the store that keeps values in REDIS_CACHE_CONNECTION
+// and locks in REDIS_CACHE_LOCK_CONNECTION.
+fn (s &CacheStores) redis_store(setting string) !cache.Store {
+	mut connections := s.redis
+	values := connections.client(s.cfg.cache.redis_connection) or {
+		return error("laravel: ${setting} redis, but REDIS_CACHE_CONNECTION or REDIS_CACHE_LOCK_CONNECTION can't be used: ${err.msg()}")
+	}
+	locks := connections.client(s.cfg.cache.redis_lock_connection) or {
+		return error("laravel: ${setting} redis, but REDIS_CACHE_CONNECTION or REDIS_CACHE_LOCK_CONNECTION can't be used: ${err.msg()}")
+	}
+	return cache.Store(redis.new_cache_store(values, locks))
 }
 
 // failover returns the store that tries each store CACHE_FAILOVER_STORES
@@ -139,7 +158,7 @@ fn (s &CacheStores) failover(setting string) !cache.Store {
 }
 
 fn (s &CacheStores) unknown(name string, setting string) IError {
-	mut names := ['memory', 'database', 'failover', 'discard']
+	mut names := ['memory', 'database', 'redis', 'failover', 'discard']
 	mut own := s.packages.keys()
 	own.sort()
 	names << own

@@ -5,6 +5,7 @@ import os
 import sync
 import time
 import laravel.cache
+import laravel.redis
 import laravel.date
 import laravel.db
 import laravel.db.mysql
@@ -33,11 +34,18 @@ fn cache_databases() []CacheDatabase {
 struct Expirer {
 mut:
 	clock &date.Clock = unsafe { nil }
+	redis []&redis.Client
 }
 
 fn (mut e Expirer) expire(ctx context.Context) {
 	if !isnil(e.clock) {
 		e.clock.stop_at(e.clock.now().add(time.hour))
+		return
+	}
+	if e.redis.len > 0 {
+		for mut client in e.redis {
+			client.flush_db(ctx) or { panic(err) }
+		}
 		return
 	}
 	for table in ['cachetest_cache', 'cachetest_locks'] {
@@ -65,6 +73,29 @@ fn each_cache(test CacheTest) ! {
 		mut expirer := Expirer{}
 		test(ctx, cache.new(cache.new_database_store('', 'cachetest_cache', '', 'cachetest_locks'),
 			'app_'), mut expirer) or { return error('${d.name}: ${err.msg()}') }
+	}
+	url := os.getenv('LARAVEL_TEST_REDIS_URL')
+	if url != '' {
+		// Databases 12 and 13 are these tests' alone.
+		opts := redis.parse_url(url)!
+		values := redis.new_client(redis.Options{
+			...opts
+			db: 12
+		})
+		locks := redis.new_client(redis.Options{
+			...opts
+			db: 13
+		})
+		mut expirer := Expirer{
+			redis: [values, locks]
+		}
+		expirer.expire(context.background())
+		test(context.background(), cache.new(redis.new_cache_store(values, locks), 'app_'), mut
+			expirer) or { return error('redis: ${err.msg()}') }
+		mut v := values
+		mut l := locks
+		v.close() or {}
+		l.close() or {}
 	}
 }
 

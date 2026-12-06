@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages and Slack are done; next are Redis and SQS |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack and Redis are done; next is SQS |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1472,6 +1472,45 @@ and an action's responses. The Go port's slack tests are ported
 (`laraveltest/slack_test.v`, 26 tests). A notification's channel failure
 is a `notification.ChannelError`, whose `cause` is the channel's own
 error.
+
+## Phase 5: Redis
+
+`laravel.redis` is the module's own Redis client (RESP over TCP, a Unix
+socket or TLS), with the Go port's connections: each in
+`config.redis.connections` (`REDIS_URL` with `REDIS_DB` for `default`,
+`REDIS_CACHE_DB` for `cache`) is a client made on its first use, shared by
+handlers, commands, jobs and tests, and closed with the application.
+
+```v
+mut client := redis.from(r)
+views := client.incr(r, 'views')!
+client.set(r, 'theme', 'dark', time.minute)!
+reply := client.do(r, 'HSET', 'user:1', 'name', 'Taylor')!
+replies := client.pipeline(r, [['GET', 'a'], ['GET', 'b']])!
+redis.manager(ctx).add('team:acme', config.RedisConnection{url: url})
+```
+
+URLs are read as go-redis reads them (`redis://`, `rediss://`, `unix://`,
+a database in the path or `?db=`, timeouts in the query). A connection
+can be a cluster: the client learns the slots from `CLUSTER SLOTS`,
+routes each command by its key's slot (hash tags included) and follows
+`MOVED` and `ASK`. Scripts run by their SHA-1 and load themselves when the
+server lacks them. Commands, pipelines and transactions are spans named
+`SET`, `PIPELINE` and `MULTI`, with the server and database, and a
+connection's handshake isn't traced.
+
+`CACHE_STORE=redis` keeps values in `REDIS_CACHE_CONNECTION` (cache) and
+locks in `REDIS_CACHE_LOCK_CONNECTION` (default), so a flush keeps the
+locks; increments, compare-and-swap and locks are Lua scripts.
+`SESSION_DRIVER=redis` keeps sessions under the cache prefix, and a
+session another request destroyed stays destroyed. The `redis` queue
+connection keeps each queue's jobs under one hash tag and moves them with
+Lua scripts, and a worker can wait on Redis for a job (`block_for`).
+
+The Go port's redis and redisqueue tests are ported
+(`laraveltest/redis_test.v`, 20 tests, with a cluster), and the cache
+contract runs on the Redis store too. They need `LARAVEL_TEST_REDIS_URL`,
+and the cluster's `LARAVEL_TEST_REDIS_CLUSTER_URL`.
 
 ## Differences from the Go port
 

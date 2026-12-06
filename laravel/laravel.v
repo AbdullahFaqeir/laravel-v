@@ -20,6 +20,7 @@ import laravel.notification
 import laravel.foundation
 import laravel.middleware
 import laravel.queue
+import laravel.redis
 import laravel.schedule
 import laravel.slack
 import laravel.sms
@@ -215,6 +216,7 @@ mut:
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
 	dotenv  map[string]string
+	redis   &redis.Connections = unsafe { nil }
 }
 
 // StartupError lists every problem found while building the application.
@@ -366,7 +368,9 @@ pub fn new(opts Options) !&Application {
 	for name, own in opts.cache_stores {
 		cache_stores[name] = own
 	}
-	caches, cache_problems := app_caches(&app.config, settings, cache_stores, opts.cache)
+	redis_connections := redis.new(app.config.redis)
+	caches, cache_problems := app_caches(&app.config, settings, redis_connections, cache_stores,
+		opts.cache)
 	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger)
 	mailers, mail_problems := app_mailers(&app.config, logger, root, disks.with_urls(),
 		registrar.mailers, opts.mailers)
@@ -402,10 +406,10 @@ pub fn new(opts Options) !&Application {
 		channels: channels
 		queue:    notification.queue_delivery
 	)
-	queued, queue_problems := app_queue(&app.config, settings, logger, caches.default_cache,
+	queued, queue_problems := app_queue(&app.config, settings, redis_connections, logger, caches.default_cache,
 		jobs, registrar.queue_connections, opts.queue_connections)
 
-	store, store_problem := session_store(&app.config, root, settings)
+	store, store_problem := session_store(&app.config, root, settings, redis_connections)
 	mut m := Middleware{
 		global: [web.Middleware(middleware.SpoofMethods{})]
 		web:    [web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{
@@ -511,6 +515,7 @@ pub fn new(opts Options) !&Application {
 	bg = notification.with_notifier(bg, notifier)
 	bg = sms.with_texter(bg, texter)
 	bg = slack.with_bot(bg, bot)
+	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(
 		base_path:  root
 		logger:     logger
@@ -572,6 +577,7 @@ pub fn new(opts Options) !&Application {
 		dotenv:     env.dotenv()
 		logger:     logger
 		logs:       log_outputs
+		redis:      redis_connections
 	}
 	holder.app = application
 	return application
@@ -579,7 +585,7 @@ pub fn new(opts Options) !&Application {
 
 // session_store returns the store SESSION_DRIVER names, or none for the
 // cookie driver, and what is wrong with it.
-fn session_store(cfg &config.Config, root string, settings db.Settings) (?session.Store, string) {
+fn session_store(cfg &config.Config, root string, settings db.Settings, connections &redis.Connections) (?session.Store, string) {
 	s := cfg.session
 	match s.driver {
 		'cookie' {
@@ -601,8 +607,15 @@ fn session_store(cfg &config.Config, root string, settings db.Settings) (?sessio
 		'memory' {
 			return session.Store(session.new_memory_store(s.lifetime)), ''
 		}
+		'redis' {
+			mut all := unsafe { connections }
+			client := all.client(if s.connection != '' { s.connection } else { 'default' }) or {
+				return none, "laravel: SESSION_DRIVER is set to redis, but SESSION_CONNECTION can't be used: ${err.msg()}"
+			}
+			return session.Store(redis.new_session_store(client, cfg.cache.prefix, s.lifetime)), ''
+		}
 		else {
-			return none, 'laravel: SESSION_DRIVER is set to "${s.driver}", which isn\'t a session driver: use cookie, file, database, or memory, or replace the StartSession middleware with one that has your store'
+			return none, 'laravel: SESSION_DRIVER is set to "${s.driver}", which isn\'t a session driver: use cookie, file, database, redis, or memory, or replace the StartSession middleware with one that has your store'
 		}
 	}
 }
@@ -641,6 +654,10 @@ pub fn (mut a Application) use_context(ctx context.Context) {
 pub fn (mut a Application) close() {
 	if a.logs != unsafe { nil } {
 		a.logs.close()
+	}
+	if !isnil(a.redis) {
+		mut connections := a.redis
+		connections.close() or {}
 	}
 	mut database := db.from(a.base) or { return }
 	database.close()
