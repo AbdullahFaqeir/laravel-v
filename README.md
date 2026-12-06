@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs are done; next are the views' extras |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs, feature flags and the views' reload stream are done |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1581,6 +1581,56 @@ since V's transactions have no rollback hooks. A batch's jobs aren't
 unique, a debounced job can't be, and the queue fake skips held jobs too.
 `laraveltest/unique_test.v` ports Laravel's UniqueJobTest cases that apply
 (11 tests).
+
+## Phase 5: feature flags
+
+`laravel.feature` ports the Go port's feature package. A feature is a
+flag made with `define`, whose function decides its first value for a
+scope; the store keeps that value, and later checks read it back:
+
+```v
+pub const new_api = feature.define[&User, bool]('new_api', fn (ctx context.Context, user &User) !bool {
+	return user.is_staff || lottery.odds(1, 100).draw(ctx)
+})
+
+if feature.of(user).active(r, features.new_api)! { ... }
+color := feature.of(user).value(r, features.purchase_button)!
+```
+
+List the flags in `Options.features` (or `Registrar.features`). A value is
+a bool or anything JSON carries, and its zero value is inactive. A nil
+reference is a guest, who has a feature only when the flag is
+`for_guests`; `with_before` hooks decide without the store. `Global`
+features have one value (`feature.active`, `activate`, `all`). `of(scope)`
+changes values for one scope (`activate`, `activate_with`, `deactivate`,
+`forget`, `all`), `for_everyone()` for every stored one, `load` reads many
+scopes at once, `find` and `set` work by name with JSON values, and
+`fake`/`fake_using` pin values in tests. Each request, job, command and
+test remembers what it read. `FEATURE_STORE` is `database` (the
+`features` table, `feature.create_table`) or `memory`, or a package's;
+`feature:purge` deletes stored values (`--except=a,b`,
+`--except-defined`). `middleware.require_feature(flag)` answers 400 when a
+feature is inactive (`for_scope`, `or_else`), checking the logged-in user
+by default, and views call `feature('name')` for the application's or the
+logged-in user's value.
+
+The Go port's feature tests are ported (`laraveltest/feature_test.v`,
+21 tests, and the stores' on four databases in `dbtests/feature_test.v`),
+but the one with interface scopes: a V interface can't be nil, so a guest
+is a nil reference. A view can't pass a scope of its own, since values
+reach views without their types.
+
+## Phase 5: the reload stream
+
+As in the Rust port, while Vite's development server runs in debug mode,
+`vite(...)` in a view adds a script that listens on `/_laravel/reload`.
+The server answers that path with the process's boot ID and keeps the
+stream open (a comment every 15 seconds) until it stops; a page that sees
+another ID after a restart dispatches a cancelable `laravel:restarted`
+event on the document, then reloads unless a listener prevented it. The
+stream takes its connection over from fasthttp's event loop, logs at
+debug, and is no route outside debug mode. `laraveltest/reload_test.v`
+ports the Rust tests, and checks the stream on a running server.
 
 ## Differences from the Go port
 

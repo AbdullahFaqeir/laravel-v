@@ -12,6 +12,7 @@ import laravel.crypt
 import laravel.date
 import laravel.db
 import laravel.event
+import laravel.feature
 import laravel.head
 import laravel.log
 import laravel.httpclient
@@ -176,6 +177,12 @@ pub:
 	// queue_connections adds queue connections with drivers of their own,
 	// or replaces those config.queue names.
 	queue_connections map[string]queue.Connection
+	// features lists the application's feature flags, so they can be
+	// checked and feature:purge --except-defined knows them.
+	features []feature.Definition
+	// feature_store keeps the features' values in a store of your own;
+	// FEATURE_STORE names one otherwise.
+	feature_store ?feature.Store
 	// head is the <head> metadata every page starts from: its defaults, and
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
@@ -203,6 +210,8 @@ pub mut:
 	head       head.Config
 	// logger is the application's logger.
 	logger &log.Logger = unsafe { nil }
+	// reload_streams are the reload streams the server keeps open.
+	reload_streams &ReloadStreams = &ReloadStreams{}
 	// ticks run in the server, the queue workers and the long-running
 	// commands that ask for them.
 	ticks []Tick
@@ -406,6 +415,10 @@ pub fn new(opts Options) !&Application {
 		channels: channels
 		queue:    notification.queue_delivery
 	)
+	mut feature_flags := registrar.features.clone()
+	feature_flags << opts.features
+	features, feature_problems := app_features(&app.config, settings, feature_flags, registrar.feature_stores,
+		opts.feature_store)
 	queued, queue_problems := app_queue(&app.config, settings, redis_connections, logger, caches,
 		jobs, registrar.queue_connections, opts.queue_connections)
 
@@ -467,6 +480,7 @@ pub fn new(opts Options) !&Application {
 	})
 	problems << database_problems
 	problems << provider_problems
+	problems << feature_problems
 	problems << users_problems
 	problems << cache_problems
 	problems << mail_problems
@@ -527,6 +541,7 @@ pub fn new(opts Options) !&Application {
 	bg = httpclient.with_client(bg, http_client)
 	bg = storage.with_disk(bg, disks.with_urls())
 	bg = queue.with_queue(bg, queued)
+	bg = feature.with_features(bg, features)
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)

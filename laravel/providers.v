@@ -1,6 +1,7 @@
 module laravel
 
 import laravel.cache
+import laravel.feature
 import laravel.mail
 import laravel.notification
 import laravel.slack
@@ -72,6 +73,8 @@ mut:
 	slack_actions         []slack.ActionType
 	jobs       []queue.Definition
 	queue_connections map[string]queue.Connection
+	features          []feature.Definition
+	feature_stores    map[string]feature.Store
 }
 
 // config is the application's final configuration, after every provider's
@@ -230,6 +233,17 @@ pub fn (mut r Registrar) slack_actions(actions ...slack.ActionType) {
 // jobs adds job types a package dispatches: [queue.job[SyncInvoices]()].
 pub fn (mut r Registrar) jobs(definitions ...queue.Definition) {
 	r.jobs << definitions
+}
+
+// features adds the feature flags a package checks.
+pub fn (mut r Registrar) features(flags ...feature.Definition) {
+	r.features << flags
+}
+
+// feature_store registers a feature store by name, for FEATURE_STORE to
+// name.
+pub fn (mut r Registrar) feature_store(name string, store feature.Store) {
+	r.feature_stores[name] = store
 }
 
 // queue_connection registers a queue connection with a driver of its own,

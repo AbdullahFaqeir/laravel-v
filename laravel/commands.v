@@ -8,10 +8,12 @@ import net
 import sync.stdatomic
 import net.http
 import laravel.cache
+import laravel.feature
 import laravel.console
 import laravel.crypt
 import laravel.db
 import laravel.log
+import laravel.view
 import laravel.web
 
 // call runs the command named by words[0] (serve when empty) and returns
@@ -24,7 +26,7 @@ pub fn (mut a Application) call(words []string) int {
 }
 
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
-	mut ctx := cache.with_memos(db.track_writes(a.context()))
+	mut ctx := feature.fresh(cache.with_memos(db.track_writes(a.context())))
 	// Every line a command logs records its name, but for a long-running
 	// one, such as serve or queue:work, whose requests and jobs tag their
 	// own lines.
@@ -148,6 +150,7 @@ fn builtin_commands() []console.Command {
 		Builtin{'key:generate', 'Generate an application key (--show, --force)'},
 		Builtin{'cache:clear', 'Clear the application cache (STORE: the store to clear, or CACHE_STORE\'s)'},
 		Builtin{'cache:prune', 'Prune expired cache entries (STORE: the store to prune, or CACHE_STORE\'s)'},
+		Builtin{'feature:purge', 'Delete stored feature values (FEATURES: the features to purge, or every one; --except=a,b, --except-defined)'},
 	]
 	for b in queue_builtins() {
 		all << console.Command(b)
@@ -209,6 +212,12 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 		}
 		'cache:prune' {
 			a.prune_cache(ctx, mut c) or {
+				c.error(err.msg())
+				return 1
+			}
+		}
+		'feature:purge' {
+			a.purge_features(ctx, mut c) or {
 				c.error(err.msg())
 				return 1
 			}
@@ -309,10 +318,12 @@ pub fn (mut a Application) serve(host string, port int) ! {
 	}
 	os.signal_opt(.int, stopper) or {}
 	os.signal_opt(.term, stopper) or {}
-	spawn fn [h, timeout, mut stop] () {
+	mut streams := a.reload_streams
+	spawn fn [h, timeout, mut stop, mut streams] () {
 		for !stop.load() {
 			time.sleep(50 * time.millisecond)
 		}
+		streams.stop()
 		eprintln('\nShutting down...')
 		h.shutdown(timeout: timeout * time.second) or { eprintln(err) }
 	}()
@@ -362,6 +373,16 @@ fn slice_text(buf []u8, s fasthttp.Slice) string {
 
 fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 	a := unsafe { &Application(req.user_data) }
+	// The reload stream stays open until the server stops, so it takes the
+	// connection over from the event loop.
+	if a.app.config.app.debug && a.health != view.reload_path
+		&& slice_text(req.buffer, req.method) == 'GET'
+		&& slice_text(req.buffer, req.path).all_before('?') == view.reload_path {
+		a.open_reload_stream(req.client_conn_fd)
+		return fasthttp.HttpResponse{
+			takeover_mode: .manual
+		}
+	}
 	mut r := web.new_request(slice_text(req.buffer, req.method), slice_text(req.buffer, req.path))
 	r.body = slice_text(req.buffer, req.body)
 	if peer := net.peer_addr_from_socket_handle(req.client_conn_fd) {

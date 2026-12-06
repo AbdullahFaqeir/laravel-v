@@ -6,8 +6,10 @@ import time
 import laravel.cache
 import laravel.config
 import laravel.db
+import laravel.feature
 import laravel.head
 import laravel.log
+import laravel.view
 import laravel.web
 
 pub const request_id_header = 'X-Request-Id'
@@ -38,7 +40,7 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 		files:  a.app.config.server.max_file_uploads
 	})
 	a.trim_trailing_slashes(mut r)
-	r.ctx = cache.with_memos(r.ctx)
+	r.ctx = feature.fresh(cache.with_memos(r.ctx))
 	r.ctx = head.new_context(r.ctx, a.head, head.Page{
 		name:  a.app.config.app.name
 		root:  r.root()
@@ -54,6 +56,11 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	mut res := if a.health != '' && r.path == a.health && r.method in ['GET', 'HEAD'] {
 		level = log.level_debug
 		web.html(healthy)
+	} else if a.is_reload_stream(r) {
+		// The stream stays open, so the server answers it itself; here it
+		// answers with the boot event alone.
+		level = log.level_debug
+		reload_response()
 	} else {
 		web.respond(a.handler, mut r)
 	}
@@ -68,6 +75,19 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	a.logger.log(started_ctx, level, '${r.method} ${r.path} ${res.status}', log.attr('status',
 		res.status), log.attr('duration_ms', f64(elapsed.microseconds()) / 1000))
 	return res
+}
+
+// is_reload_stream reports whether a request is for the reload stream,
+// which only debug mode answers.
+fn (a &Application) is_reload_stream(r &web.Request) bool {
+	return a.app.config.app.debug && r.method == 'GET' && r.path == view.reload_path
+		&& a.health != view.reload_path
+}
+
+fn reload_response() web.Response {
+	return web.Response{
+		body: view.boot_event()
+	}.with_header('Content-Type', 'text/event-stream').with_header('Cache-Control', 'no-cache')
 }
 
 // trim_trailing_slashes makes /users/ reach the route for /users. A

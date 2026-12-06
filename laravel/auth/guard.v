@@ -10,6 +10,7 @@ import json2
 import sync
 import laravel.cookie
 import laravel.crypt
+import laravel.foundation
 import laravel.hash
 import laravel.session
 import laravel.validation
@@ -130,6 +131,19 @@ fn (mut g Guard[U]) set(u ?U) {
 	g.mu.lock()
 	g.user = u
 	g.mu.unlock()
+}
+
+fn (g &Guard[U]) user_ref() foundation.UserRef {
+	mut m := unsafe { g }
+	u := m.current_user() or { return foundation.UserRef{
+		type_name: typeof[U]().name
+	} }
+	return foundation.UserRef{
+		type_name: typeof[U]().name
+		ptr:       voidptr(&U{
+			...u
+		})
+	}
 }
 
 fn (g &Guard[U]) user_id() string {

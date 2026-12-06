@@ -2,6 +2,7 @@ module laravel
 
 import context
 import laravel.cache
+import laravel.feature
 import laravel.config
 import laravel.db
 import laravel.event
@@ -160,7 +161,7 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 			return caches.named(name)
 		}
 		unit:        fn (ctx context.Context) context.Context {
-			return cache.with_memos(ctx)
+			return feature.fresh(cache.with_memos(ctx))
 		}
 	)
 	problems << queue_problems

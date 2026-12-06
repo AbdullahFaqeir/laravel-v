@@ -3,6 +3,7 @@ module view
 import context
 import strings
 import laravel.config
+import laravel.feature
 import laravel.foundation
 import laravel.head
 import laravel.jinja
@@ -124,6 +125,7 @@ fn (v &Views) build_environment(text bool) &jinja.Environment {
 	})
 	env.add_function('error', error_helper)
 	env.add_function('old', old_helper)
+	env.add_function('feature', feature_helper)
 
 	for configure in v.configure {
 		configure(mut env)
@@ -244,6 +246,16 @@ fn vite_tags(ctx context.Context, entries []string) !string {
 			return '<!-- Vite manifest not found -->'
 		}
 		return err
+	}
+	// While the development server runs in debug mode, the page reloads
+	// once the application restarts with new code.
+	_, hot := assets.hot_url()
+	if hot {
+		if app := foundation.app_from(ctx) {
+			if app.config.app.debug {
+				return tags + reload_script(vite.csp_nonce(ctx))
+			}
+		}
 	}
 	return tags
 }
@@ -532,4 +544,28 @@ fn find_in(layers []jinja.Value, name string) ?jinja.Value {
 fn config_of(ctx context.Context) ?&config.Config {
 	app := foundation.app_from(ctx)?
 	return &app.config
+}
+
+// feature_helper returns a feature's value: the application's own
+// feature's, or else the logged-in user's, or a guest's. An inactive
+// feature is false. A view can't pass a scope of its own, since a value
+// reaches a view as JSON, without its type.
+fn feature_helper(mut state jinja.State, args []jinja.Value) !jinja.Value {
+	if args.len != 1 {
+		return jinja.new_error(.invalid_operation, 'feature() takes the feature\'s name alone, and checks the application\'s own feature or the logged-in user\'s, got ${args.len} arguments')
+	}
+	name := jinja.string_arg(state, args[0])!
+	ctx := context_of(state)!
+	feature.features_of(ctx) or {
+		return jinja.new_error(.invalid_operation, 'view: there is no feature named ${name}')
+	}
+	flag := feature.find(ctx, name) or {
+		return jinja.new_error(.invalid_operation, 'view: there is no feature named ${name}')
+	}
+	return feature.value_for_request(ctx, flag) or {
+		if err.msg().contains('needs a scope') {
+			return jinja.new_error(.invalid_operation, 'view: feature "${name}" needs a request with authentication middleware, as it checks the logged-in user')
+		}
+		return jinja.new_error(.invalid_operation, err.msg())
+	}
 }

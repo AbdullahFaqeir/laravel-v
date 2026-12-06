@@ -5,12 +5,14 @@
 module auth
 
 import context
+import laravel.foundation
 import laravel.urls
 import laravel.web
 
 // Current is a request's authentication, of whatever user type.
 interface Current {
 	user_id() string
+	user_ref() foundation.UserRef
 	email_verified() (bool, bool)
 mut:
 	attempt(ctx context.Context, login string, password string, remember bool) !
@@ -28,7 +30,10 @@ mut:
 }
 
 fn with_current(ctx context.Context, c Current) context.Context {
-	return context.with_value(ctx, guard_key, context.Any(&GuardBox{c}))
+	with_guard := context.with_value(ctx, guard_key, context.Any(&GuardBox{c}))
+	return foundation.with_user_source(with_guard, fn [c] () foundation.UserRef {
+		return c.user_ref()
+	})
 }
 
 fn find(ctx context.Context) ?Current {

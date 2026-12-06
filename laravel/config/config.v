@@ -126,6 +126,8 @@ pub mut:
 	redis Redis
 	// slack holds the Slack app's credentials.
 	slack Slack
+	// features says where feature flags' values are kept.
+	features Features
 }
 
 // Queue holds the queue's settings: its connections, and where failed
@@ -415,6 +417,7 @@ pub fn from_env(mut env Env) Config {
 		sms:         sms_from_env(env)
 		redis:       redis_from_env(mut env)
 		slack:       slack_from_env(env)
+		features:    features_from_env(mut env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
 			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')
