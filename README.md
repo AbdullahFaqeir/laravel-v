@@ -1907,6 +1907,26 @@ The Go port's task_test.go, once_test.go, number_test.go and
 inspiring_test.go are ported; the task tests that ran on Go's fake clock
 run on the real one, with margins.
 
+## Default middleware, maintenance mode and generators
+
+The global middleware is the Go port's now: `SecurityHeaders`
+(X-Frame-Options and X-Content-Type-Options), `TrustHosts` (a 400 for a
+Host that isn't APP_URL's or one of `hosts`, outside local and testing),
+`HandleCORS` (CORS for `api/*` by default, with the rules of the rs/cors
+library the Go port uses, ported), `PreventRequestsDuringMaintenance`,
+`SpoofMethods`, `TrimStrings` and `ConvertEmptyStrings`. `CacheHeaders`
+sets Cache-Control and ETags on a route. `down` (`--retry`, `--refresh`,
+`--secret`, `--with-secret`, `--redirect`, `--render`, `--status`) and
+`up` write and remove `storage/framework/down` in Laravel Classic's
+format, with its signed bypass cookie, and
+`laravel.is_down_for_maintenance` reads it. `make:command` and
+`make:job` write a command or a job, in V, and add it to the `all()`
+list of `commands/commands.v` or `jobs/jobs.v`, which the starter
+registers; `vendor:publish` copies a namespace's views into
+`resources/views/vendor`. A test client runs in the testing environment
+unless it names another, as the Go port's does. The Go port's tests of
+these middleware, of maintenance mode and of the generators are ported.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2051,5 +2071,12 @@ A few things differ, because of what V allows:
   are `task.start`, `Group.start` and `task.map_items`. `once_for` tells
   keys apart by their text, and a `web.PanicError` holds the panic's
   message without its stack.
+- The generators write V: a command is a struct with `name`,
+  `description` and `run`, listed as `console.Command(PrunePosts{})`,
+  and a job is listed as `queue.job[ProcessPodcast]()`; a job in another
+  module, such as `orders.Fulfill`, is listed by the module's name,
+  which jobs.v imports. Laravel's views are published from the `laravel`
+  namespace (`vendor:publish laravel mail.layout`), where the Go port
+  has `mail` and `auth`.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

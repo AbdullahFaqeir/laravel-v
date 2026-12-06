@@ -199,7 +199,7 @@ fn test_a_session_too_large_for_a_cookie_fails() {
 		large).assert_status(500)
 	new(cart_options([web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{}], {
 		'APP_ENV': 'production'
-	})).post('/api/cart', large).assert_redirect('/cart')
+	})).with_header('Host', 'localhost').post('/api/cart', large).assert_redirect('/cart')
 }
 
 fn test_old_input_never_keeps_passwords() {

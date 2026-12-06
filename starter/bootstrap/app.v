@@ -3,12 +3,12 @@ module bootstrap
 import laravel
 import laravel.auth
 import laravel.config
-import laravel.console
 import laravel.db.sqlite
 import laravel.inertia
 import laravel.session
 import laravel.web
 import commands
+import jobs
 import database.migrations
 import database.schema
 import database.seeders
@@ -41,7 +41,8 @@ pub fn options() laravel.Options {
 		schema:     schema.dumps
 		seeders:    seeders.all
 		listeners:  listeners.all()
-		commands:   [console.Command(commands.Inspire{})]
+		commands:   commands.all()
+		jobs:       jobs.all()
 		schedule:   commands.scheduled
 		services:   laravel.build_services(services.new)
 	}

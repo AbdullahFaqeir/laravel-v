@@ -253,6 +253,11 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 	for k, v in setup.env {
 		env[k] = v
 	}
+	// A test runs in the testing environment unless it names another, as
+	// the Go port's laraveltest makes it, whatever .env says.
+	if 'APP_ENV' !in env {
+		env['APP_ENV'] = 'testing'
+	}
 	mut on_server := false
 	mut seeded_once := false
 	if _ := setup.seed_once {

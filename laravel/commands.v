@@ -167,6 +167,12 @@ fn builtin_commands() []console.Command {
 	for b in workflow_builtins() {
 		all << console.Command(b)
 	}
+	for b in maintenance_builtins() {
+		all << console.Command(b)
+	}
+	all << console.Command(Builtin{'make:command', 'Create a command (NAME: its type, such as PrunePosts, or its name, such as posts:prune)'})
+	all << console.Command(Builtin{'make:job', 'Create a queued job (NAME: its type, such as ProcessPodcast, or orders.Fulfill for a job in the orders module)'})
+	all << console.Command(Builtin{'vendor:publish', 'Publish Laravel or package views (NAMESPACE: the views\' namespace, such as laravel; VIEW...: the views to copy, or every one)'})
 	return all
 }
 
@@ -179,6 +185,19 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 	}
 	if name.starts_with('schedule:') {
 		return a.schedule_command(name, ctx, mut c)
+	}
+	if name in ['make:command', 'make:job', 'vendor:publish'] {
+		if name == 'make:command' {
+			a.make_command(mut c) or { return fail_command(mut c, err) }
+		} else if name == 'make:job' {
+			a.make_job(mut c) or { return fail_command(mut c, err) }
+		} else {
+			a.publish_views(mut c) or { return fail_command(mut c, err) }
+		}
+		return 0
+	}
+	if name in ['down', 'up'] {
+		return a.maintenance_command(name, ctx, mut c)
 	}
 	if name.starts_with('workflow:') {
 		return a.workflow_command(name, ctx, mut c)

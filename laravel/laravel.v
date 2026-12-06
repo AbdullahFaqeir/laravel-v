@@ -269,6 +269,9 @@ pub mut:
 	// searcher holds the searchable models, when the application could
 	// build it.
 	searcher ?&search.Searcher
+	// view_namespaces are the namespaces of views that vendor:publish
+	// copies from.
+	view_namespaces map[string]view.Source
 mut:
 	// serving is the server's host while it serves, which its requests
 	// carry.
@@ -434,6 +437,7 @@ pub fn new(opts Options) !&Application {
 	if opts.with_views != unsafe { nil } {
 		opts.with_views(mut views, &app.config)
 	}
+	view_namespaces := views.namespaces()
 	app.views = foundation.Views(view.new(views, &app.config))
 
 	mut cache_stores := registrar.caches.clone()
@@ -502,7 +506,9 @@ pub fn new(opts Options) !&Application {
 
 	store, store_problem := session_store(&app.config, root, settings, redis_connections)
 	mut m := Middleware{
-		global: [web.Middleware(middleware.SpoofMethods{})]
+		global: [web.Middleware(middleware.SecurityHeaders{}), middleware.TrustHosts{},
+			middleware.HandleCORS{}, middleware.PreventRequestsDuringMaintenance{},
+			middleware.SpoofMethods{}, middleware.TrimStrings{}, middleware.ConvertEmptyStrings{}]
 		web:    [web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{
 			store: store
 		}, middleware.ValidateCSRFToken{}]
@@ -708,6 +714,7 @@ pub fn new(opts Options) !&Application {
 		logs:       log_outputs
 		redis:      redis_connections
 		searcher:   searcher
+		view_namespaces: view_namespaces
 	}
 	holder.app = application
 	return application

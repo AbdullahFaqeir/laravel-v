@@ -46,6 +46,12 @@ pub fn (mut c Config) namespace(namespace string, source Source) {
 	c.namespaces[namespace] = source
 }
 
+// namespaces returns the namespaces of views, by name, as vendor:publish
+// copies them.
+pub fn (c &Config) namespaces() map[string]Source {
+	return c.namespaces.clone()
+}
+
 // jinja configures the template environment, such as to add filters and
 // functions of your own. Each call adds to the ones before; the
 // application's runs after its packages'.

@@ -102,7 +102,8 @@ fn test_an_encrypted_cookie_too_large_for_browsers_fails() {
 	production := new(theme_options([], {
 		'APP_ENV': 'production'
 	}))
-	production.request('POST', '/api/preferences').assert_status(204)
+	// A browser sends the Host, which TrustHosts checks outside testing.
+	production.with_header('Host', 'localhost').request('POST', '/api/preferences').assert_status(204)
 }
 
 fn test_response_cookies_take_the_session_cookies_attributes() {
