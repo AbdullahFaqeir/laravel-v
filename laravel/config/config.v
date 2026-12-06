@@ -134,6 +134,8 @@ pub mut:
 	// reverb holds the settings of the Reverb server that reverb:start
 	// runs.
 	reverb Reverb
+	// search holds the settings of model search.
+	search Search
 }
 
 // Queue holds the queue's settings: its connections, and where failed
@@ -426,6 +428,7 @@ pub fn from_env(mut env Env) Config {
 		features:    features_from_env(mut env)
 		broadcasting: broadcasting_from_env(mut env)
 		reverb:      reverb_from_env(mut env)
+		search:      search_from_env(mut env)
 		mail:     Mail{
 			mailer:       env.string('MAIL_MAILER', 'log').to_lower()
 			from_address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com')

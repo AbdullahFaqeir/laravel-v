@@ -169,12 +169,36 @@ pub fn (b Builder[T]) when(condition bool, apply fn (Builder[T]) Builder[T]) Bui
 // widen the query's other conditions.
 pub fn (b Builder[T]) scope(apply fn (Builder[T]) Builder[T]) Builder[T] {
 	unioned := b.unioned
-	return b.using(b.q.scope(fn [apply, unioned] [T](q db.Query) db.Query {
-		return apply(Builder[T]{
+	loading := b.loading
+	// The scope's builder keeps what else it adds, such as eager loads,
+	// as the Go port's Scope does.
+	mut held := &ScopedState{
+		unioned: unioned
+		loading: loading
+	}
+	q := b.q.scope(fn [apply, unioned, loading, mut held] [T](q db.Query) db.Query {
+		scoped := apply(Builder[T]{
 			q:       q
 			unioned: unioned
-		}).q
-	}))
+			loading: loading
+		})
+		held.unioned = scoped.unioned
+		held.loading = scoped.loading
+		return scoped.q
+	})
+	return Builder[T]{
+		q:       q
+		unioned: held.unioned
+		loading: held.loading
+	}
+}
+
+// ScopedState is what a scope's builder holds besides its query.
+@[heap]
+struct ScopedState {
+mut:
+	unioned bool
+	loading Loading
 }
 
 // where_group puts the conditions a function adds in parentheses.

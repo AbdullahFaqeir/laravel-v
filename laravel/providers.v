@@ -8,6 +8,7 @@ import laravel.slack
 import laravel.queue
 import laravel.routing
 import laravel.schedule
+import laravel.search
 import laravel.config
 import laravel.console
 import laravel.container
@@ -77,6 +78,7 @@ mut:
 	queue_connections map[string]queue.Connection
 	features          []feature.Definition
 	feature_stores    map[string]feature.Store
+	search_engines    map[string]search.Engine
 }
 
 // config is the application's final configuration, after every provider's
@@ -257,6 +259,13 @@ pub fn (mut r Registrar) features(flags ...feature.Definition) {
 // name.
 pub fn (mut r Registrar) feature_store(name string, store feature.Store) {
 	r.feature_stores[name] = store
+}
+
+// search_engine registers a named search engine that SEARCH_ENGINE can
+// select. An engine with the same name in Options.search_engines replaces
+// it.
+pub fn (mut r Registrar) search_engine(name string, engine search.Engine) {
+	r.search_engines[name] = engine
 }
 
 // queue_connection registers a queue connection with a driver of its own,

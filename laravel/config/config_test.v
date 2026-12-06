@@ -415,3 +415,150 @@ fn test_reverb_reads_the_server_and_one_application() {
 	assert problems.contains('REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM is set to "everyone", which isn\'t all, members, or none')
 	assert problems.contains('REVERB_APP_PING_INTERVAL is set to "0", which isn\'t a whole number of seconds from 1 up')
 }
+
+fn test_search_from_the_environment() {
+	mut env := new_env({})
+	assert from_env(mut env).search == Search{}
+	assert from_env(mut env).search == Search{
+		engine:       'database'
+		debounce_for: 5 * time.second
+		max_wait:     time.minute
+		meilisearch:  Meilisearch{
+			host: 'http://localhost:7700'
+		}
+		typesense:    Typesense{
+			host:     'localhost'
+			port:     8108
+			protocol: 'http'
+		}
+		turbopuffer:  Turbopuffer{
+			region: 'gcp-us-central1'
+		}
+	}
+
+	env = new_env({
+		'SEARCH_ENGINE':               'Meilisearch'
+		'SEARCH_PREFIX':               'orders_'
+		'SEARCH_QUEUE':                'true'
+		'MEILISEARCH_HOST':            'https://search.orders.test'
+		'MEILISEARCH_KEY':             'meili-key'
+		'MEILISEARCH_EMBEDDER':        'default'
+		'TYPESENSE_EMBEDDING_MODEL':   'ts/all-MiniLM-L12-v2'
+		'TURBOPUFFER_EMBEDDING_MODEL': 'nvidia/nemotron-3-embed-8b'
+		'TYPESENSE_HOST':              'typesense.orders.test'
+		'TYPESENSE_PORT':              '443'
+		'TYPESENSE_PROTOCOL':          'https'
+		'TYPESENSE_API_KEY':           'typesense-key'
+		'TURBOPUFFER_API_KEY':         'tpuf-key'
+		'TURBOPUFFER_REGION':          'aws-eu-central-1'
+	})
+	cfg := from_env(mut env)
+	assert env.problems() == []
+	assert cfg.search == Search{
+		engine:       'meilisearch'
+		prefix:       'orders_'
+		queue:        true
+		debounce_for: 5 * time.second
+		max_wait:     time.minute
+		meilisearch:  Meilisearch{
+			host:     'https://search.orders.test'
+			key:      'meili-key'
+			embedder: NamedEmbedder{
+				name: 'default'
+			}
+		}
+		typesense:    Typesense{
+			host:            'typesense.orders.test'
+			port:            443
+			protocol:        'https'
+			api_key:         'typesense-key'
+			embedding_model: 'ts/all-MiniLM-L12-v2'
+		}
+		turbopuffer:  Turbopuffer{
+			api_key:         'tpuf-key'
+			region:          'aws-eu-central-1'
+			embedding_model: 'nvidia/nemotron-3-embed-8b'
+		}
+	}
+}
+
+struct MeilisearchEmbedderCase {
+	vars    map[string]string
+	want    MeilisearchEmbedder
+	problem string
+}
+
+fn test_meilisearch_embedders_come_from_one_kind_of_variable() {
+	cases := [
+		MeilisearchEmbedderCase{
+			vars: {}
+			want: NoMeilisearchEmbedder{}
+		},
+		MeilisearchEmbedderCase{
+			vars: {
+				'MEILISEARCH_EMBEDDER': 'posts'
+			}
+			want: NamedEmbedder{
+				name: 'posts'
+			}
+		},
+		MeilisearchEmbedderCase{
+			vars: {
+				'MEILISEARCH_EMBEDDING_SOURCE':  'huggingFace'
+				'MEILISEARCH_EMBEDDING_MODEL':   'BAAI/bge-small-en-v1.5'
+				'MEILISEARCH_EMBEDDING_API_KEY': 'ignored'
+			}
+			want: HuggingFaceEmbedder{
+				model: 'BAAI/bge-small-en-v1.5'
+			}
+		},
+		MeilisearchEmbedderCase{
+			vars: {
+				'MEILISEARCH_EMBEDDING_SOURCE':  'openAi'
+				'MEILISEARCH_EMBEDDING_MODEL':   'text-embedding-3-small'
+				'MEILISEARCH_EMBEDDING_API_KEY': 'sk-test'
+			}
+			want: OpenAIEmbedder{
+				model:   'text-embedding-3-small'
+				api_key: 'sk-test'
+			}
+		},
+		MeilisearchEmbedderCase{
+			vars:    {
+				'MEILISEARCH_EMBEDDING_SOURCE': 'ollama'
+			}
+			want:    NoMeilisearchEmbedder{}
+			problem: 'config: MEILISEARCH_EMBEDDING_SOURCE is set to "ollama", which isn\'t an embedding source: use huggingFace or openAi'
+		},
+		MeilisearchEmbedderCase{
+			vars:    {
+				'MEILISEARCH_EMBEDDING_SOURCE': 'huggingFace'
+			}
+			want:    NoMeilisearchEmbedder{}
+			problem: 'config: MEILISEARCH_EMBEDDING_SOURCE is set to "huggingFace", but MEILISEARCH_EMBEDDING_MODEL isn\'t set: name the model to embed with, such as BAAI/bge-small-en-v1.5'
+		},
+		MeilisearchEmbedderCase{
+			vars:    {
+				'MEILISEARCH_EMBEDDING_SOURCE': 'openAi'
+				'MEILISEARCH_EMBEDDING_MODEL':  'text-embedding-3-small'
+			}
+			want:    NoMeilisearchEmbedder{}
+			problem: 'config: MEILISEARCH_EMBEDDING_SOURCE is set to "openAi", but MEILISEARCH_EMBEDDING_API_KEY isn\'t set: set it to the OpenAI API key that Meilisearch embeds with'
+		},
+		MeilisearchEmbedderCase{
+			vars:    {
+				'MEILISEARCH_EMBEDDER':         'posts'
+				'MEILISEARCH_EMBEDDING_SOURCE': 'openAi'
+			}
+			want:    NoMeilisearchEmbedder{}
+			problem: "config: MEILISEARCH_EMBEDDER and MEILISEARCH_EMBEDDING_SOURCE are both set, but Meilisearch embeds with one embedder: set MEILISEARCH_EMBEDDER to use an embedder you set up in each index's settings, or MEILISEARCH_EMBEDDING_SOURCE to have search:index set one up"
+		},
+	]
+	for c in cases {
+		mut env := new_env(c.vars)
+		got := from_env(mut env).search.meilisearch.embedder
+		assert got == c.want, '${c.vars} read ${got}'
+		want_problems := if c.problem == '' { []string{} } else { [c.problem] }
+		assert env.problems() == want_problems, '${c.vars}'
+	}
+}

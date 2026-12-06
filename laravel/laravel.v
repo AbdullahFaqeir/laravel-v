@@ -25,6 +25,7 @@ import laravel.process
 import laravel.queue
 import laravel.redis
 import laravel.schedule
+import laravel.search
 import laravel.slack
 import laravel.sms
 import laravel.storage
@@ -189,6 +190,21 @@ pub:
 	// feature_store keeps the features' values in a store of your own;
 	// FEATURE_STORE names one otherwise.
 	feature_store ?feature.Store
+	// searchable lists each model type that search.query searches, such
+	// as search.searchable[models.Post](). Laravel reads each model's
+	// search attributes and keeps its index in sync after model writes. A
+	// listed type without search attributes, or with an option Laravel
+	// doesn't know, stops the application from starting.
+	searchable []search.Searchable
+	// search_engines registers search engines of your own by name.
+	// SEARCH_ENGINE selects one, and one named meilisearch, typesense,
+	// turbopuffer or discard replaces Laravel's.
+	search_engines map[string]search.Engine
+	// search_embedder embeds the text of searchable models that Laravel
+	// embeds when they sync, and the terms of semantic and hybrid
+	// searches. Set it to a search.Embedder that calls your embedding
+	// provider.
+	search_embedder ?search.Embedder
 	// head is the <head> metadata every page starts from: its defaults, and
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
@@ -223,6 +239,9 @@ pub mut:
 	ticks []Tick
 	// schedule holds the application's scheduled tasks.
 	schedule &schedule.Schedule = unsafe { nil }
+	// searcher holds the searchable models, when the application could
+	// build it.
+	searcher ?&search.Searcher
 mut:
 	// serving is the server's host while it serves, which its requests
 	// carry.
@@ -399,6 +418,7 @@ pub fn new(opts Options) !&Application {
 	jobs << sms.delivery_job()
 	jobs << slack.action_job()
 	jobs << queue.job[DeliverBroadcast]()
+	jobs << queue.job[search.SearchSync]()
 	mut slack_actions := registrar.slack_actions.clone()
 	slack_actions << opts.slack_actions
 	bot, slack_problems := slack.new(
@@ -407,6 +427,13 @@ pub fn new(opts Options) !&Application {
 		logger:  logger
 	)
 	broadcaster, broadcast_problems := new_broadcaster(&app.config, logger)
+	mut searcher := ?&search.Searcher(none)
+	mut search_problems := []string{}
+	if built := new_searcher(&app.config, registrar.search_engines, opts) {
+		searcher = built
+	} else {
+		search_problems = err.msg().split('\n')
+	}
 	texter, sms_problems := sms.new(
 		config: app.config.sms
 		queue:  sms.queue_delivery
@@ -507,6 +534,7 @@ pub fn new(opts Options) !&Application {
 	problems << notification_problems
 	problems << sms_problems
 	problems << broadcast_problems
+	problems << search_problems
 	problems << slack_problems
 	problems << storage_problems
 	problems << queue_problems
@@ -543,7 +571,14 @@ pub fn new(opts Options) !&Application {
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
 	}
-	mut events := event.new(bind_listeners(all_listeners))
+	// Syncing searchable models' indexes comes before the packages' and
+	// the application's listeners, as the Go port's.
+	mut bound := []event.Listener{}
+	if s := searcher {
+		bound << s.listeners()
+	}
+	bound << bind_listeners(all_listeners)
+	mut events := event.new(bound)
 	events.broadcasting()
 	app.events = events
 	mut bg := log.with_logger(context.background(), logger)
@@ -552,6 +587,9 @@ pub fn new(opts Options) !&Application {
 	bg = notification.with_notifier(bg, notifier)
 	bg = sms.with_texter(bg, texter)
 	bg = broadcast.with_broadcaster(bg, broadcaster)
+	if s := searcher {
+		bg = search.with_searcher(bg, s)
+	}
 	bg = slack.with_bot(bg, bot)
 	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(
@@ -618,6 +656,7 @@ pub fn new(opts Options) !&Application {
 		logger:     logger
 		logs:       log_outputs
 		redis:      redis_connections
+		searcher:   searcher
 	}
 	holder.app = application
 	return application

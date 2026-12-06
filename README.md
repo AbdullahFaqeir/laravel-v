@@ -27,7 +27,7 @@ builds them; see "The service container" below.
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
 | 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs, feature flags and the views' reload stream are done. Gate met: queued jobs survive a restart, and every subsystem has its test fake |
-| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting and the Reverb WebSocket server are done; next is search |
+| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server and search (with Meilisearch, Typesense and Turbopuffer) are done; next are workflows |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1726,6 +1726,68 @@ checks take it for `jinja.Value` once both are compiled in (it broke
 `pluck[db.Value]`, which scoped relationship writes use), and the Reverb
 module's types have names of their own.
 
+## Phase 6: search
+
+`laravel.search` ports the Go port's search package. A model's fields
+marked with the `Field` attribute say what its index holds, and the model
+is listed in `Options.searchable`:
+
+```v
+struct Post {
+	id         i64
+	user_id    i64       @[laravel.search.Field('filterable')]
+	title      string    @[laravel.search.Field('text,weight=3')]
+	body       string    @[laravel.search.Field('fulltext')]
+	published  bool      @[laravel.search.Field('filterable')]
+	created_at time.Time @[laravel.search.Field('filterable,sortable')]
+	updated_at time.Time
+}
+
+searchable: [search.searchable[models.Post]()]
+
+posts := search.query[models.Post](r.query('q')).where_eq('published', true).paginate(r, r.page(15))!
+```
+
+The options are `text`, `prefix`, `fulltext`, `weight=N`, `filterable`
+and `sortable`; a mistake in one, a filter or an order on a field that
+isn't marked, and a method with the wrong signature are named when the
+application starts or the search runs. The builder takes the model
+builder's filters (`where_eq` to `where_not_in`, `when`), orders,
+`limit`, `with`, the engine's own `options`, and `semantic`, `hybrid`,
+`min_similarity` and `weights`; its terminals are `get`, `first`, `keys`,
+`raw`, `paginate` and `simple_paginate`. Optional methods name the index
+(`search_index`), keep some rows out of it (`search_indexed`), embed the
+model's text (`search_embedding_dimensions`, `search_embedding_input`,
+with `Options.search_embedder`), say when an update needs a sync
+(`search_needs_reindex`), or make the document it holds
+(`search_document`, listed with `search.searchable_document[Post,
+PostDocument]()`).
+
+`SEARCH_ENGINE` picks the engine: `database` (the default, which runs
+the search as a query of the model's table, with `like`, full-text
+matches ranked by relevance on PostgreSQL, MySQL and MariaDB, and
+semantic and hybrid searches through pgvector or MariaDB's vectors, the
+hybrid ones fused by reciprocal rank), `meilisearch`, `typesense`,
+`turbopuffer`, `discard`, or one in `Options.search_engines` (or a
+package's `app.search_engine`). The engines that keep an index are synced
+after each model write commits, under the row's cache lock or, with
+`SEARCH_QUEUE`, through debounced `laravel.search.sync` jobs; `search.muted`
+skips that, and `search.sync`/`search.sync_query` sync rows by hand.
+`search:import` (`--fresh`), `search:flush`, `search:index` and
+`search:delete-index` manage the indexes. The settings are in
+`config.search`, from the Go port's variables.
+
+The Go port's tests are ported to `dbtests/search_test.v`, which runs them
+on SQLite, PostgreSQL, MySQL and MariaDB, the semantic ones on PostgreSQL
+with pgvector (and on MariaDB 11.7 or later), and the engines' against
+fakes of their APIs: search_test (22), filter_test (3 of 4),
+semantic_test (6) and engines_test (11), with config_test's. The live
+tests (the fourth filter test among them), which need the services
+themselves, aren't ported.
+
+Porting it showed that `model.Builder.scope` dropped the eager loads a
+scope added; it keeps them now, as Go's `Scope` does.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -1830,5 +1892,16 @@ A few things differ, because of what V allows:
   doesn't distinguish, and `db:wipe` comes from PHP Laravel.
 - Or-conditions such as `or_where_in` and `or_where_null` come from PHP
   Laravel.
+- Search marks fields with `@[laravel.search.Field('text,weight=3')]`
+  for Go's `search:"text,weight=3"` tag, and lists models with
+  `search.searchable[T]()` or `search.searchable_document[T, D]()` in
+  place of zero values found by reflection. Filters take `db.Value`s
+  (`where_in` a `[]db.Value`, so Go's "takes a slice" error can't
+  happen), `options` takes `map[string]jinja.Value`, and `search.sync`
+  takes a list of models where `search.sync_query` takes a model query.
+  Messages name models by V's type names, so `SearchPost` rather than
+  `search_test.post`, and name V's methods. A sync job holds each key as
+  its JSON text, since V's decoder can't keep raw JSON, and the
+  Meilisearch filter of a null value is `null`.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

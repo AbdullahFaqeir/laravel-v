@@ -384,6 +384,18 @@ fn titles(articles ?[]Article) []string {
 	return in_order((articles or { []Article{} }).map(it.title))
 }
 
+fn with_authors(q Builder[Article]) Builder[Article] {
+	return q.with(['user']).where('title', '<>', '')
+}
+
+fn test_a_scope_keeps_the_relationships_it_loads() {
+	for b in blogs() {
+		articles := query[Article]().scope(with_authors).order_by('id').get(b.ctx)!
+		assert name_of_user(articles[0].user) == 'Taylor'
+		assert name_of_user(articles[2].user) == 'Abigail'
+	}
+}
+
 fn test_with_loads_each_kind_of_relationship() {
 	for b in blogs() {
 		ctx := b.ctx

@@ -152,6 +152,10 @@ fn builtin_commands() []console.Command {
 		Builtin{'cache:prune', 'Prune expired cache entries (STORE: the store to prune, or CACHE_STORE\'s)'},
 		Builtin{'feature:purge', 'Delete stored feature values (FEATURES: the features to purge, or every one; --except=a,b, --except-defined)'},
 		Builtin{'reverb:start', 'Start the Reverb server (--host, --port, --path, --debug)'},
+		Builtin{'search:import', "Import a searchable model's rows into its index (MODEL: the model, such as Post; --fresh: remove every document first)"},
+		Builtin{'search:flush', "Remove all documents from a model's search index (MODEL: the model, such as Post)"},
+		Builtin{'search:index', "Create each searchable model's index and update its settings (MODEL...: the models, or every one)"},
+		Builtin{'search:delete-index', 'Delete a search index (NAME: the model, such as Post, or the index, such as posts)'},
 	]
 	for b in queue_builtins() {
 		all << console.Command(b)
@@ -219,6 +223,12 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 		}
 		'feature:purge' {
 			a.purge_features(ctx, mut c) or {
+				c.error(err.msg())
+				return 1
+			}
+		}
+		'search:import', 'search:flush', 'search:index', 'search:delete-index' {
+			a.search_command(name, ctx, mut c) or {
 				c.error(err.msg())
 				return 1
 			}
