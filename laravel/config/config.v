@@ -136,13 +136,18 @@ pub mut:
 	// from QUEUE_CONNECTION: database when DATABASE_URL is set, and sync
 	// otherwise.
 	default string = 'sync'
-	// connections are the queue connections by name: database, sync and
-	// discard. Add an entry for another, or set Options.queue_connections
+	// connections are the queue connections by name: database, sqs,
+	// sync and discard, and redis and Laravel Cloud's cloud from the
+	// environment. Add an entry for another, or set Options.queue_connections
 	// for a driver of your own.
 	connections map[string]QueueConnection = {
 		'database': QueueConnection{
 			driver: 'database'
 			table:  'jobs'
+			queue:  'default'
+		}
+		'sqs':      QueueConnection{
+			driver: 'sqs'
 			queue:  'default'
 		}
 		'sync':     QueueConnection{
@@ -176,7 +181,7 @@ pub mut:
 // QueueConnection is a queue connection's settings.
 pub struct QueueConnection {
 pub mut:
-	// driver is database, redis, sync or discard.
+	// driver is database, redis, sqs, cloud, sync or discard.
 	driver string
 	// connection names the database connection of the database driver,
 	// the default one when it's empty, or the Redis connection in
@@ -189,6 +194,11 @@ pub mut:
 	// block_for is how long a redis queue's worker waits on Redis for a
 	// job before it looks again; zero doesn't wait.
 	block_for time.Duration
+	// sqs holds the Amazon SQS settings of the sqs and cloud drivers.
+	sqs SQS
+	// cloud holds the Laravel Cloud agent and event socket of the cloud
+	// driver.
+	cloud Cloud
 }
 
 // FailedJobs says where the jobs that fail for good are kept.
@@ -471,7 +481,7 @@ pub fn from(ctx context.Context) &Config {
 
 fn queue_from_env(mut env Env) Queue {
 	fallback := if env.string('DATABASE_URL', '') != '' { 'database' } else { 'sync' }
-	return Queue{
+	mut queue := Queue{
 		default:     env.string('QUEUE_CONNECTION', fallback)
 		connections: {
 			'database': QueueConnection{
@@ -479,6 +489,11 @@ fn queue_from_env(mut env Env) Queue {
 				connection: env.string('DB_QUEUE_CONNECTION', '')
 				table:      env.string('DB_QUEUE_TABLE', 'jobs')
 				queue:      env.string('DB_QUEUE', 'default')
+			}
+			'sqs':      QueueConnection{
+				driver: 'sqs'
+				queue:  env.string('SQS_QUEUE', 'default')
+				sqs:    sqs_from_env(mut env)
 			}
 			'redis':    QueueConnection{
 				driver:     'redis'
@@ -503,6 +518,8 @@ fn queue_from_env(mut env Env) Queue {
 			jobs_table: 'job_batch_jobs'
 		}
 	}
+	cloud_queues(mut env, mut queue)
+	return queue
 }
 
 fn failover_stores(mut env Env) []string {

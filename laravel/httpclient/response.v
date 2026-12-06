@@ -185,6 +185,11 @@ pub fn (e ConnectionError) msg() string {
 	return 'httpclient: the request to ${e.url} failed: ${reason}'
 }
 
+// unwrap is the error's cause.
+pub fn (e ConnectionError) unwrap() IError {
+	return e.cause
+}
+
 // timed_out tells whether a timeout passed.
 pub fn (e ConnectionError) timed_out() bool {
 	return e.timeout
@@ -269,6 +274,11 @@ pub fn (e DecodeError) msg() string {
 	return "httpclient: the response from ${e.url} (${e.status}) can't be decoded as ${e.type_name} (${body}): ${e.cause.msg()}"
 }
 
+// unwrap is the error's cause.
+pub fn (e DecodeError) unwrap() IError {
+	return e.cause
+}
+
 // trace_summary describes the failure without the body.
 pub fn (e DecodeError) trace_summary() (string, string) {
 	return 'decode', 'HTTP response decode failed'
@@ -284,6 +294,11 @@ pub:
 
 pub fn (e InvalidError) msg() string {
 	return e.cause.msg()
+}
+
+// unwrap is the error's cause.
+pub fn (e InvalidError) unwrap() IError {
+	return e.cause
 }
 
 // trace_summary describes the request without quoting it.

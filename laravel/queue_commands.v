@@ -8,7 +8,9 @@ import time
 import laravel.cache
 import laravel.console
 import laravel.date
+import laravel.crypt
 import laravel.queue
+import laravel.queue.sqsqueue
 import laravel.str
 import laravel.terminal
 
@@ -29,7 +31,7 @@ fn queue_builtins() []Builtin {
 		Builtin{'queue:pause', 'Pause a queue (QUEUE as connection:queue; --all)'},
 		Builtin{'queue:continue', 'Continue a paused queue (QUEUE as connection:queue; --all)'},
 		Builtin{'queue:failed', 'List failed queue jobs'},
-		Builtin{'queue:retry', 'Retry failed queue jobs (IDs, or all)'},
+		Builtin{'queue:retry', 'Retry failed queue jobs (IDs, all, or a Laravel Cloud URL)'},
 		Builtin{'queue:forget', 'Delete a failed queue job (ID)'},
 		Builtin{'queue:flush', 'Delete failed queue jobs (--hours)'},
 		Builtin{'queue:retry-batch', 'Retry the failed jobs of batches (IDs)'},
@@ -45,7 +47,7 @@ fn (mut a Application) queue_command(name string, ctx context.Context, mut c con
 		'queue:pause' { a.pause_queue(ctx, mut c, false) or { return fail_command(mut c, err) } }
 		'queue:continue' { a.pause_queue(ctx, mut c, true) or { return fail_command(mut c, err) } }
 		'queue:failed' { list_failed(ctx, mut c) or { return fail_command(mut c, err) } }
-		'queue:retry' { return retry_failed(ctx, mut c) or { fail_command(mut c, err) } }
+		'queue:retry' { return a.retry_failed(ctx, mut c) or { fail_command(mut c, err) } }
 		'queue:forget' { forget_failed(ctx, mut c) or { return fail_command(mut c, err) } }
 		'queue:flush' { flush_failed(ctx, mut c) or { return fail_command(mut c, err) } }
 		'queue:retry-batch' { return retry_batches(ctx, mut c) or { fail_command(mut c, err) } }
@@ -423,21 +425,32 @@ fn list_failed(ctx context.Context, mut c console.Console) ! {
 	c.table(['ID', 'Queue', 'Job', 'Failed at'], rows)
 }
 
-fn retry_failed(ctx context.Context, mut c console.Console) !int {
+fn (a &Application) retry_failed(ctx context.Context, mut c console.Console) !int {
 	if c.args.len == 0 {
 		return error('missing required argument `<ID>`')
 	}
+	mut failing := false
+	mut ids := []string{}
+	for id in c.args {
+		if !sqsqueue.is_cloud_url(id) {
+			ids << id
+			continue
+		}
+		failing = !a.retry_from_cloud(ctx, mut c, id) || failing
+	}
+	if ids.len == 0 {
+		return if failing { 1 } else { 0 }
+	}
 	failed := queue.from(ctx).failed() or { return error(error_failed_not_kept) }
 	mut jobs := []queue.FailedJob{}
-	mut failing := false
-	if c.args[0] == 'all' {
+	if ids[0] == 'all' {
 		jobs = failed.all(ctx)!
 		if jobs.len == 0 {
 			c.info('No failed jobs found.')
 		}
 		jobs.reverse_in_place()
 	} else {
-		for id in c.args {
+		for id in ids {
 			job, found := failed.find(ctx, id)!
 			if !found {
 				c.error('no failed job has the ID `${id}`')
@@ -447,15 +460,57 @@ fn retry_failed(ctx context.Context, mut c console.Console) !int {
 			jobs << job
 		}
 	}
+	if !retry_jobs(ctx, mut c, jobs, none) || failing {
+		return 1
+	}
+	return 0
+}
+
+// retry_from_cloud puts the failed jobs Laravel Cloud kept at url back on
+// their queues, and reports whether every one went back.
+fn (a &Application) retry_from_cloud(ctx context.Context, mut c console.Console, url string) bool {
+	managed := a.app.config.queue.connections['cloud'] or {
+		c.error('no failed job has the ID `${url}`')
+		return false
+	}
+	if managed.driver != 'cloud' {
+		c.error('no failed job has the ID `${url}`')
+		return false
+	}
+	encrypter := crypt.from(ctx) or {
+		c.error(err.msg())
+		return false
+	}
+	jobs := sqsqueue.cloud_failed_jobs(ctx, url, encrypter, none) or {
+		c.error(err.msg())
+		return false
+	}
+	if jobs.len == 0 {
+		c.error('no failed jobs were found at `${url}`')
+		return false
+	}
+	logger := a.logger
+	return retry_jobs(ctx, mut c, jobs, fn [ctx, managed, logger] (job queue.FailedJob) {
+		sqsqueue.retried(ctx, managed.cloud, logger, job)
+	})
+}
+
+// retry_jobs puts each job back on its queue, calls retried with each one
+// that went back, and reports whether every one did.
+fn retry_jobs(ctx context.Context, mut c console.Console, jobs []queue.FailedJob, retried ?fn (queue.FailedJob)) bool {
+	mut ok := true
 	for job in jobs {
 		queue.retry(ctx, job) or {
 			c.error("failed job `${job.id}` couldn't be retried: ${err.msg()}")
-			failing = true
+			ok = false
 			continue
+		}
+		if f := retried {
+			f(job)
 		}
 		c.success('Failed job `${job.id}` retried.')
 	}
-	return if failing { 1 } else { 0 }
+	return ok
 }
 
 fn forget_failed(ctx context.Context, mut c console.Console) ! {

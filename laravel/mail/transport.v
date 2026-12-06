@@ -126,3 +126,8 @@ pub:
 pub fn (e SendError) msg() string {
 	return "mail: the ${e.mailer} mailer didn't send the email: ${e.cause.msg()}"
 }
+
+// unwrap is the error's cause.
+pub fn (e SendError) unwrap() IError {
+	return e.cause
+}

@@ -406,7 +406,7 @@ pub fn new(opts Options) !&Application {
 		channels: channels
 		queue:    notification.queue_delivery
 	)
-	queued, queue_problems := app_queue(&app.config, settings, redis_connections, logger, caches.default_cache,
+	queued, queue_problems := app_queue(&app.config, settings, redis_connections, logger, caches,
 		jobs, registrar.queue_connections, opts.queue_connections)
 
 	store, store_problem := session_store(&app.config, root, settings, redis_connections)

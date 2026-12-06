@@ -435,6 +435,11 @@ pub fn (e ChannelError) msg() string {
 	return 'notification: ${e.notification} on ${e.channel}: ${e.cause.msg()}'
 }
 
+// unwrap is the error's cause.
+pub fn (e ChannelError) unwrap() IError {
+	return e.cause
+}
+
 pub fn (e ChannelError) code() int {
 	return e.cause.code()
 }

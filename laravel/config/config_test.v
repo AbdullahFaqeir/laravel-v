@@ -215,3 +215,95 @@ fn test_session_configuration_from_the_environment() {
 	assert s.cookie == 'caf_orders_eu_session' && s.path == '/app' && s.domain == '.orders.test'
 	assert s.secure == .never && !s.http_only && s.same_site == .strict
 }
+
+fn test_the_sqs_and_cloud_connections_from_the_environment() {
+	mut env := new_env({
+		'AWS_DEFAULT_REGION':                  'eu-west-1'
+		'AWS_ACCESS_KEY_ID':                   'AKID'
+		'AWS_SECRET_ACCESS_KEY':               'secret'
+		'SQS_PREFIX':                          'https://sqs.eu-west-1.amazonaws.com/123456789012'
+		'SQS_SUFFIX':                          '-production'
+		'SQS_QUEUE':                           'emails'
+		'SQS_OVERFLOW_ENABLED':                'true'
+		'CLOUD_QUEUE_OVERFLOW_ENABLED':        'true'
+		'LARAVEL_CLOUD_LOG_SOCKET':            'unix:///run/cloud-events.sock'
+		'LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG': '{"driver":"cloud","connection":{"driver":"sqs","region":"us-east-2",
+			"prefix":"https://sqs.us-east-2.amazonaws.com/1234567","suffix":"-env-8280","queue":"default"},
+			"queues":{"default":{},"emails":{}},"agent":{"enabled":true}}'
+	})
+	queues := from_env(mut env).queue.connections
+	assert env.problems() == []
+	assert queues['sqs'] or { QueueConnection{} } == QueueConnection{
+		driver: 'sqs'
+		queue:  'emails'
+		sqs:    SQS{
+			region:      'eu-west-1'
+			prefix:      'https://sqs.eu-west-1.amazonaws.com/123456789012'
+			suffix:      '-production'
+			credentials: AWSCredentials{
+				access_key_id:     'AKID'
+				secret_access_key: 'secret'
+			}
+			overflow:    true
+		}
+	}
+	assert queues['cloud'] or { QueueConnection{} } == QueueConnection{
+		driver: 'cloud'
+		queue:  'default'
+		sqs:    SQS{
+			region:   'us-east-2'
+			prefix:   'https://sqs.us-east-2.amazonaws.com/1234567'
+			suffix:   '-env-8280'
+			overflow: true
+		}
+		cloud:  Cloud{
+			agent:  '/tmp/cloud-agent.sock'
+			events: 'unix:///run/cloud-events.sock'
+		}
+	}
+
+	mut defaults := new_env(map[string]string{})
+	d := from_env(mut defaults).queue.connections
+	assert 'cloud' !in d
+	assert d['sqs'] or { QueueConnection{} } == QueueConnection{
+		driver: 'sqs'
+		queue:  'default'
+	}
+}
+
+fn test_the_sqs_connections_read_their_overflow_store_from_the_environment() {
+	mut env := new_env({
+		'SQS_OVERFLOW_ENABLED':                'true'
+		'SQS_OVERFLOW_STORE':                  'redis'
+		'CLOUD_QUEUE_OVERFLOW_ENABLED':        'true'
+		'CLOUD_QUEUE_OVERFLOW_STORE':          'database'
+		'LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG': '{"connection":{"region":"us-east-2","queue":"default"}}'
+	})
+	queues := from_env(mut env).queue.connections
+	sqs := (queues['sqs'] or { QueueConnection{} }).sqs
+	assert sqs.overflow && sqs.overflow_store == 'redis'
+	cloud := (queues['cloud'] or { QueueConnection{} }).sqs
+	assert cloud.overflow && cloud.overflow_store == 'database'
+
+	mut described := new_env({
+		'LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG': '{"connection":{"overflow":{"enabled":true,"store":"redis"}}}'
+	})
+	from_cloud := (from_env(mut described).queue.connections['cloud'] or { QueueConnection{} }).sqs
+	assert from_cloud.overflow && from_cloud.overflow_store == 'redis'
+}
+
+fn test_laravel_clouds_queue_description_holds_its_keys_and_agent() {
+	c := cloud_from_json('{"connection":{"key":"AKID","secret":"s","token":"t"},"agent":{"enabled":true,"socket":"/run/agent.sock"}}')!
+	assert c.sqs.credentials == AWSCredentials{
+		access_key_id:     'AKID'
+		secret_access_key: 's'
+		session_token:     't'
+	}
+	assert c.sqs.region == 'us-east-1' && c.queue == 'default' && c.cloud.agent == '/run/agent.sock'
+	mut env := new_env({
+		'LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG': '[1]'
+	})
+	queues := from_env(mut env).queue.connections
+	assert 'cloud' !in queues
+	assert env.problems() == ["config: LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG isn't Laravel Cloud's JSON description of managed queues"]
+}

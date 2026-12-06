@@ -8,6 +8,7 @@ import laravel.event
 import laravel.log
 import laravel.queue
 import laravel.queue.redisqueue
+import laravel.queue.sqsqueue
 import laravel.redis
 import sync
 import time
@@ -16,11 +17,25 @@ import time
 // names, then packages' and the application's own, the jobs they list, and
 // where failed jobs are kept. It returns the problems it finds, for
 // startup.
-fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.Connections, logger &log.Logger, c &cache.Cache, jobs []queue.Definition, packages map[string]queue.Connection, own map[string]queue.Connection) (queue.Queue, []string) {
+fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.Connections, logger &log.Logger, caches &cache.Caches, jobs []queue.Definition, packages map[string]queue.Connection, own map[string]queue.Connection) (queue.Queue, []string) {
 	mut problems := []string{}
 	has_db := settings.connections.len > 0
 	for d in jobs {
 		problems << d.check_models(settings.connections.keys(), has_db)
+	}
+	c := caches.default_cache
+	sqs_options := fn [caches, c, logger] (name string, conn config.QueueConnection, mut problems []string) sqsqueue.Options {
+		mut store := c
+		if conn.sqs.overflow_store != '' {
+			store = caches.named(conn.sqs.overflow_store) or {
+				problems << "laravel: the ${name} queue connection's overflow_store can't be used: ${err.msg()}"
+				c
+			}
+		}
+		return sqsqueue.Options{
+			cache:  store
+			logger: logger
+		}
 	}
 	mut connections := map[string]queue.Connection{}
 	mut names := cfg.queue.connections.keys()
@@ -58,6 +73,20 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 					queue:  conn.queue
 				}
 			}
+			'sqs' {
+				connections[name] = queue.Connection{
+					driver: queue.Driver(sqsqueue.new(conn.sqs, sqs_options(name, conn, mut
+						problems)))
+					queue:  conn.queue
+				}
+			}
+			'cloud' {
+				connections[name] = queue.Connection{
+					driver: queue.Driver(sqsqueue.new_cloud(conn.sqs, conn.cloud, sqs_options(name,
+						conn, mut problems)))
+					queue:  conn.queue
+				}
+			}
 			'sync' {
 				connections[name] = queue.Connection{
 					driver: queue.SyncDriver{}
@@ -74,7 +103,7 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 				if name in own || name in packages {
 					continue
 				}
-				problems << 'laravel: the queue connection ${name} has the driver "${conn.driver}", which isn\'t a queue driver: use database, redis, sync, or discard, or set Options.queue_connections["${name}"] to a driver of your own'
+				problems << 'laravel: the queue connection ${name} has the driver "${conn.driver}", which isn\'t a queue driver: use database, redis, sqs, sync, or discard, or set Options.queue_connections["${name}"] to a driver of your own'
 			}
 		}
 	}

@@ -365,6 +365,11 @@ fn (f FailedForGood) msg() string {
 	return f.cause.msg()
 }
 
+// unwrap is the error's cause.
+fn (f FailedForGood) unwrap() IError {
+	return f.cause
+}
+
 // TimeoutError is a job's attempt that ran past its timeout.
 pub struct TimeoutError {
 	Error
@@ -398,6 +403,11 @@ pub:
 
 pub fn (e UndecodableError) msg() string {
 	return "queue: the job ${e.job} couldn't be read back: ${e.cause.msg()}"
+}
+
+// unwrap is the error's cause.
+pub fn (e UndecodableError) unwrap() IError {
+	return e.cause
 }
 
 // UnknownJobError is a payload whose job no type is named.

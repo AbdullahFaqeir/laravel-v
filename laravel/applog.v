@@ -2,11 +2,10 @@ module laravel
 
 import context
 import io
-import net
-import net.unix
 import os
 import sync
 import time
+import laravel.cloud
 import laravel.config
 import laravel.log
 import laravel.terminal
@@ -32,9 +31,9 @@ fn new_logger(cfg &config.Config, root string) (&log.Logger, &LogOutputs, []stri
 			errs << 'log: the ${channel.name} channel is listed twice'
 		} else if channel.name == 'laravel-cloud-socket' {
 			// The channel writes JSON whatever the format.
-			cloud := new_cloud_writer(cfg.cloud.socket)
-			outputs.cloud = cloud
-			json_handlers << channel_levels(cfg, channel, new_json_log_handler(cloud,
+			writer := new_cloud_writer(cfg.cloud.socket)
+			outputs.cloud = writer
+			json_handlers << channel_levels(cfg, channel, new_json_log_handler(writer,
 				min_level(cfg, channel)))
 		} else if format != 'text' && format != 'json' {
 			errs << 'log: the ${channel.name} channel\'s format is "${format}", which isn\'t text or json'
@@ -425,7 +424,6 @@ fn package_level(pkg string, base log.Level, overrides map[string]log.Level) log
 // and the longest close waits for them to go.
 const max_pending_cloud_lines = 10_000
 const cloud_flush_timeout = 5 * time.second
-const cloud_timeout = 2 * time.second
 
 // CloudWriter sends JSON log lines to Laravel Cloud's socket from a thread
 // of its own, so a slow socket never holds up the code that logged. Lines
@@ -440,7 +438,7 @@ mut:
 	mu       &sync.Mutex = sync.new_mutex()
 	closed   bool
 	dropping bool
-	socket   &CloudSocket = unsafe { nil }
+	socket   &cloud.Socket = unsafe { nil }
 }
 
 fn new_cloud_writer(address string) &CloudWriter {
@@ -448,9 +446,7 @@ fn new_cloud_writer(address string) &CloudWriter {
 		address: address
 		pending: chan []u8{cap: max_pending_cloud_lines}
 		done:    chan bool{cap: 1}
-		socket:  &CloudSocket{
-			address: address
-		}
+		socket:  cloud.new_socket(address)
 	}
 	spawn w.run()
 	return w
@@ -510,79 +506,4 @@ fn (mut w CloudWriter) close() ! {
 		cloud_flush_timeout {}
 	}
 	w.socket.close()
-}
-
-// CloudSocket is a connection to Laravel Cloud's socket, made again when
-// a write on a reused one fails.
-@[heap]
-struct CloudSocket {
-	address string
-mut:
-	mu     &sync.Mutex = sync.new_mutex()
-	conn   ?CloudConn
-	closed bool
-}
-
-// CloudConn is a TCP or Unix socket connection.
-interface CloudConn {
-mut:
-	write(buf []u8) !int
-	close() !
-	set_write_timeout(t time.Duration)
-}
-
-fn (mut s CloudSocket) is_closed() bool {
-	s.mu.lock()
-	defer {
-		s.mu.unlock()
-	}
-	return s.closed
-}
-
-fn (mut s CloudSocket) close() {
-	s.mu.lock()
-	s.closed = true
-	conn := s.conn
-	s.conn = none
-	s.mu.unlock()
-	if mut c := conn {
-		c.close() or {}
-	}
-}
-
-fn (mut s CloudSocket) send(line []u8) ! {
-	s.mu.lock()
-	defer {
-		s.mu.unlock()
-	}
-	if s.closed {
-		return error('use of closed network connection')
-	}
-	s.write(line)!
-}
-
-fn (mut s CloudSocket) write(line []u8) ! {
-	reused := s.conn != none
-	if !reused {
-		s.conn = dial_cloud(s.address)!
-	}
-	mut conn := s.conn or { return error('no connection') }
-	conn.set_write_timeout(cloud_timeout)
-	conn.write(line) or {
-		conn.close() or {}
-		s.conn = none
-		if !reused {
-			return err
-		}
-		return s.write(line)
-	}
-}
-
-// dial_cloud connects to unix:///path or tcp://host:port.
-fn dial_cloud(address string) !CloudConn {
-	if address.starts_with('tcp://') {
-		return CloudConn(net.dial_tcp(address['tcp://'.len..])!)
-	}
-	path := if address.starts_with('unix://') { address['unix://'.len..] } else { address }
-	return CloudConn(unix.connect_stream(path)!)
 }

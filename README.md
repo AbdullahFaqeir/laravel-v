@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack and Redis are done; next is SQS |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS and Laravel Cloud's managed queues are done; next are unique jobs |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1511,6 +1511,46 @@ The Go port's redis and redisqueue tests are ported
 (`laraveltest/redis_test.v`, 20 tests, with a cluster), and the cache
 contract runs on the Redis store too. They need `LARAVEL_TEST_REDIS_URL`,
 and the cluster's `LARAVEL_TEST_REDIS_CLUSTER_URL`.
+
+## Phase 5: Amazon SQS and Laravel Cloud's managed queues
+
+`QUEUE_CONNECTION=sqs` keeps jobs on Amazon SQS (`laravel.queue.sqsqueue`),
+speaking SQS's JSON protocol signed with Signature Version 4. A queue's
+URL is `SQS_PREFIX`, the name and `SQS_SUFFIX` (before `.fifo`), or the
+one SQS gives for the name when there's no prefix; a name that's a URL
+is used as it is. `AWS_DEFAULT_REGION`, `AWS_ENDPOINT_URL_SQS` and the
+AWS keys or credential chain work as for storage and SES.
+
+```v
+queue.on_connection('sqs').on_queue('orders.fifo').on_group('customer-7')
+	.dispatch(ctx, ShipOrder{order: 42})!
+```
+
+A queue named `*.fifo` keeps each group's jobs in order, with a
+deduplication ID per dispatch unless the job gives one, and refuses
+delays. A delay longer than SQS's 15 minutes is sent in hops, and a
+released job hides at most 12 hours after it was received. A payload
+over 1 MiB is an error, or, with `SQS_OVERFLOW_ENABLED=true`, kept in the
+cache (`SQS_OVERFLOW_STORE`, the default store otherwise) while the
+message carries its key.
+
+On Laravel Cloud, `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG` adds the `cloud`
+connection: SQS queues whose jobs Cloud's agent may hand to a worker of
+one queue over its Unix socket, and whose events (queued, started,
+processed, released, failed) go to Cloud's socket for its dashboard. A
+job that fails for good goes to Cloud, not the `failed_jobs` table, and
+`queue:retry https://...` puts back the failed jobs Cloud kept at that
+URL, decrypting them with the application's key. The log channel
+`laravel-cloud-socket` and the queue events share `laravel.cloud`'s
+socket, which reconnects once when Cloud's daemon closed it.
+
+The Go port's sqsqueue tests are ported (`queue/sqsqueue/sqs_test.v`,
+13 tests, and `laraveltest/sqs_test.v`, 5 tests, adding `queue:retry`
+tests of this port's own). They run on `laravel.sqstest`, a fake SQS that keeps standard and
+FIFO queues in memory and checks each request's signature, or on an
+emulator such as ElasticMQ named by `LARAVEL_TEST_SQS_URL`. An error
+wrapping another has an `unwrap() IError` method, so Cloud's failed-job
+event lists each cause.
 
 ## Differences from the Go port
 
