@@ -26,7 +26,7 @@ builds them; see "The service container" below.
 | 2 | Database: drivers, queries, schema, migrations, seeding, pagination | Done, and checked with 137 of the Go port's 138 database tests on four databases; stickiness across requests came with Phase 4's sessions |
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
-| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS and Laravel Cloud's managed queues are done; next are unique jobs |
+| 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs are done; next are the views' extras |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -1551,6 +1551,36 @@ FIFO queues in memory and checks each request's signature, or on an
 emulator such as ElasticMQ named by `LARAVEL_TEST_SQS_URL`. An error
 wrapping another has an `unwrap() IError` method, so Cloud's failed-job
 event lists each cause.
+
+## Phase 5: unique jobs
+
+Neither the Go nor the Rust port has unique jobs, so they follow Laravel's
+`ShouldBeUnique`. A job with a `unique_id()` method is queued only while no
+job of its type with that ID is queued or running:
+
+```v
+fn (j UpdateSearchIndex) unique_id() string {
+	return j.product.str()
+}
+
+fn (j UpdateSearchIndex) job_options() queue.Options {
+	return queue.Options{unique_for: time.hour, unique_until_processing: true}
+}
+```
+
+The dispatch takes a lock in the cache, `laravel_unique_job:<job>:<id>`
+(in the store `unique_via` names, or the default one), for `unique_for`, or
+until the job ends. A dispatch that finds the lock held queues nothing,
+returns an empty ID when it knows at once, and dispatches a
+`queue.UniqueJobSkipped` event. The payload keeps the lock's owner, so the
+job gives back only its own lock: when it succeeds, fails for good, is
+deleted or its models are gone, but not while it's retried or released;
+with `unique_until_processing`, as its middleware lets it start. Inside a
+transaction the lock is taken when the job is queued, after the commit,
+since V's transactions have no rollback hooks. A batch's jobs aren't
+unique, a debounced job can't be, and the queue fake skips held jobs too.
+`laraveltest/unique_test.v` ports Laravel's UniqueJobTest cases that apply
+(11 tests).
 
 ## Differences from the Go port
 

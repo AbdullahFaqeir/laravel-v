@@ -47,6 +47,15 @@ pub:
 	// fail_when_missing_models fails a job whose models are gone, which is
 	// otherwise deleted quietly.
 	fail_when_missing_models bool
+	// unique_for is how long a Unique job's lock lasts at most: until the
+	// job ends when it's zero.
+	unique_for time.Duration
+	// unique_until_processing gives back a Unique job's lock as the job
+	// starts to run, so another may be queued while it runs.
+	unique_until_processing bool
+	// unique_via names the cache store that keeps a Unique job's lock: the
+	// queue's cache when it's empty.
+	unique_via string
 }
 
 const default_timeout = 60 * time.second
@@ -79,8 +88,6 @@ fn (o Options) backoff(attempt int) time.Duration {
 // job's middleware method returns its middleware, the first outermost.
 pub type Middleware = fn (ctx context.Context, next fn (ctx context.Context) !) !
 
-// Named is a job that names itself: the name its payloads carry, so a
-// renamed type can keep reading the jobs queued under its old name.
 // ShouldQueue is a queued listener's job that may decide not to be
 // queued, as Laravel's shouldQueue: when should_queue returns false, the
 // listener queues nothing.
@@ -88,6 +95,8 @@ pub interface ShouldQueue {
 	should_queue() bool
 }
 
+// Named is a job that names itself: the name its payloads carry, so a
+// renamed type can keep reading the jobs queued under its old name.
 pub interface Named {
 	job_name() string
 }
@@ -298,6 +307,15 @@ fn options_of[T](job T) Options {
 		return job.job_options()
 	}
 	return Options{}
+}
+
+// unique_key_of is the key of a Unique job's lock, and empty for a job
+// that isn't unique.
+fn unique_key_of[T](name string, job T) string {
+	$if T is Unique {
+		return unique_key(name, job.unique_id())
+	}
+	return ''
 }
 
 fn debounce_id_of[T](name string, job T) string {

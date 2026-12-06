@@ -25,12 +25,15 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 	}
 	c := caches.default_cache
 	sqs_options := fn [caches, c, logger] (name string, conn config.QueueConnection, mut problems []string) sqsqueue.Options {
-		mut store := c
-		if conn.sqs.overflow_store != '' {
-			store = caches.named(conn.sqs.overflow_store) or {
-				problems << "laravel: the ${name} queue connection's overflow_store can't be used: ${err.msg()}"
-				c
+		if conn.sqs.overflow_store == '' {
+			return sqsqueue.Options{
+				cache:  c
+				logger: logger
 			}
+		}
+		store := caches.named(conn.sqs.overflow_store) or {
+			problems << "laravel: the ${name} queue connection's overflow_store can't be used: ${err.msg()}"
+			c
 		}
 		return sqsqueue.Options{
 			cache:  store
@@ -149,6 +152,12 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 		}
 		failed_job:  fn [logger] (ctx context.Context, e queue.JobFailed) {
 			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.JobFailed')) }
+		}
+		skipped:     fn [logger] (ctx context.Context, e queue.UniqueJobSkipped) {
+			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.UniqueJobSkipped')) }
+		}
+		cache_store: fn [caches] (name string) !&cache.Cache {
+			return caches.named(name)
 		}
 		unit:        fn (ctx context.Context) context.Context {
 			return cache.with_memos(ctx)

@@ -349,6 +349,10 @@ fn (q Queue) dispatch_chain(ctx context.Context, c ChainSpec, batch string, wait
 	}
 	e := head.job or { return }
 	mut p := new_payload(ctx, e)
+	if batch != '' {
+		// A batch waits for each of its jobs, so its jobs aren't unique.
+		p.unique_key = ''
+	}
 	p.deduplication_id = q.deduplication_id
 	p.chain = rest
 	p.batch = batch
@@ -358,7 +362,7 @@ fn (q Queue) dispatch_chain(ctx context.Context, c ChainSpec, batch string, wait
 	if connection !in q.shared.connections {
 		return error("queue: the chain's connection ${connection} isn't a queue connection anymore")
 	}
-	q.send(ctx, Routed{
+	_ := q.send(ctx, Routed{
 		p:          p
 		options:    options
 		connection: connection
@@ -376,6 +380,9 @@ fn encoded_value(e Encoded) jinja.Value {
 	if e.debounce_id != '' {
 		m.insert(jinja.from_str('debounce_id'), jinja.from_str(e.debounce_id))
 	}
+	if e.unique_key != '' {
+		m.insert(jinja.from_str('unique_key'), jinja.from_str(e.unique_key))
+	}
 	return jinja.from_map(m)
 }
 
@@ -385,6 +392,7 @@ fn encoded_from(v jinja.Value) Encoded {
 		job:         field_str(v, 'job')
 		data:        jinja.marshal(field(v, 'data'), jinja.MarshalOptions{}) or { 'null' }
 		debounce_id: field_str(v, 'debounce_id')
+		unique_key:  field_str(v, 'unique_key')
 	}
 }
 

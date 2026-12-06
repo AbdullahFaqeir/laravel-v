@@ -115,6 +115,10 @@ pub fn (mut w Worker) process(ctx context.Context, mut job Reserved) !Processed 
 		end_span(mut span, res)
 		return err
 	}
+	if outcome !in [.released, .retrying] {
+		// A unique job that ended gives back its lock.
+		w.q.release_unique(pctx, p, options)
+	}
 	end_span(mut span, res)
 	processed := Processed{
 		name:     p.job
@@ -486,6 +490,14 @@ fn (q Queue) run(ctx context.Context, p &Payload, pl Place, options Options) (Ru
 		return failure(error('queue: ${p.job} is a callback, not a job'), false), none
 	}
 	mut next := decoded.handle
+	if options.unique_until_processing && p.unique_key != '' {
+		// The lock goes once the middleware lets the job run.
+		handle := next
+		next = fn [q, p, options, handle] (ctx context.Context) ! {
+			q.release_unique(ctx, p, options)
+			handle(ctx)!
+		}
+	}
 	for i := decoded.middleware.len - 1; i >= 0; i-- {
 		m := decoded.middleware[i]
 		inner := next
@@ -577,6 +589,9 @@ fn (q Queue) run_once(ctx context.Context, job Routed) ! {
 	sctx, mut span := start_span(pctx, p, pl, 'sync')
 	res := q.attempt(sctx, p, pl, job.options)
 	end_span(mut span, res)
+	if res.kind != .released {
+		q.release_unique(sctx, p, job.options)
+	}
 	if res.kind != .failed {
 		return
 	}

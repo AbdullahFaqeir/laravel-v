@@ -342,9 +342,13 @@ fn test_queue_retry_puts_back_the_failed_jobs_laravel_cloud_kept() {
 	assert sqs_noted(key) == ['again']
 	// Cloud hears of the job queued, of its retry, and of the worker's run.
 	received := events.received(5)
-	kinds := received.map('${(it['_cloud_event'] or { json2.Any('') }).str()}:${(it['id'] or { json2.Any('') }).str()}${(it['type'] or { json2.Any('') }).str()}')
-	assert kinds == ['queue:queued', 'queue:queued', 'failed_job:7', 'queue:started', 'queue:processed'], 'Laravel Cloud received ${kinds}'
-	retried := received[2]
+	// The retry's event comes on a connection of its own, so the order
+	// between connections isn't kept.
+	mut kinds := received.map('${(it['_cloud_event'] or { json2.Any('') }).str()}:${(it['id'] or { json2.Any('') }).str()}${(it['type'] or { json2.Any('') }).str()}')
+	kinds.sort()
+	assert kinds == ['failed_job:7', 'queue:processed', 'queue:queued', 'queue:queued',
+		'queue:started'], 'Laravel Cloud received ${kinds}'
+	retried := received.filter((it['_cloud_event'] or { json2.Any('') }).str() == 'failed_job')[0]
 	assert (retried['queue'] or { json2.Any('') }).str() == name
 	assert (retried['retried_at'] or { json2.Any('') }).str().len == 26
 

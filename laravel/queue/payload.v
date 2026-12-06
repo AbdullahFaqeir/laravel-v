@@ -22,6 +22,10 @@ mut:
 	batch            string
 	group            string
 	deduplication_id string
+	// unique_key is a Unique job's lock, and unique_owner the token that
+	// holds it.
+	unique_key   string
+	unique_owner string
 	// trace is the trace context of the span that dispatched the job,
 	// which each attempt continues.
 	trace map[string]string
@@ -40,6 +44,7 @@ struct Encoded {
 	job         string
 	data        string
 	debounce_id string
+	unique_key  string
 	value       voidptr
 }
 
@@ -49,6 +54,7 @@ fn new_payload(ctx context.Context, e Encoded) Payload {
 		job:           e.job
 		data:          e.data
 		debounce_id:   e.debounce_id
+		unique_key:    e.unique_key
 		value:         e.value
 		dispatched_at: date.now(ctx).unix()
 	}
@@ -103,6 +109,12 @@ fn (p &Payload) encode() !string {
 	if p.deduplication_id != '' {
 		m.insert(jinja.from_str('deduplication_id'), jinja.from_str(p.deduplication_id))
 	}
+	if p.unique_key != '' {
+		mut unique := jinja.new_value_map()
+		unique.insert(jinja.from_str('key'), jinja.from_str(p.unique_key))
+		unique.insert(jinja.from_str('owner'), jinja.from_str(p.unique_owner))
+		m.insert(jinja.from_str('unique'), jinja.from_map(unique))
+	}
 	if p.trace.len > 0 {
 		mut trace := jinja.new_value_map()
 		for key, value in p.trace {
@@ -143,6 +155,8 @@ fn decode_payload(data string) !Payload {
 		batch:            field_str(v, 'batch')
 		group:            field_str(v, 'group')
 		deduplication_id: field_str(v, 'deduplication_id')
+		unique_key:       field_str(field(v, 'unique'), 'key')
+		unique_owner:     field_str(field(v, 'unique'), 'owner')
 		trace:            string_map(v, 'trace')
 		context:          object_text(v, 'context')
 		hidden_context:   object_text(v, 'hidden_context')

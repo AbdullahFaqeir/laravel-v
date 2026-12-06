@@ -34,6 +34,11 @@ pub:
 	// dispatch them as events.
 	processed  fn (ctx context.Context, e JobProcessed) = unsafe { nil }
 	failed_job fn (ctx context.Context, e JobFailed)    = unsafe { nil }
+	// skipped hears each Unique job that wasn't queued because another
+	// held its lock.
+	skipped fn (ctx context.Context, e UniqueJobSkipped) = unsafe { nil }
+	// cache_store opens the cache store a Unique job's unique_via names.
+	cache_store fn (name string) !&cache.Cache = unsafe { nil }
 	// unit readies the context of each job's run, such as with the
 	// memos of one unit of work.
 	unit fn (ctx context.Context) context.Context = unsafe { nil }
@@ -249,15 +254,30 @@ pub fn (q Queue) failed() ?&FailedJobs {
 // dispatch queues a job and returns its ID. Inside a database transaction
 // the job is queued once the transaction commits, and never when it rolls
 // back. On a sync connection the job runs at once, and dispatch returns its
-// error.
+// error. A Unique job whose lock another holds isn't queued, and its ID is
+// empty when that's known at once.
 pub fn (q Queue) dispatch[T](ctx context.Context, job T) !string {
 	e, options := q.encode[T](job)!
 	out := q.routed(ctx, e, options)
 	wait := q.delay_at(ctx)
-	db.after_commit(ctx, fn [q, out, wait] (ctx context.Context) ! {
-		q.send(ctx, out, wait)!
+	mut sent := &Sent{}
+	db.after_commit(ctx, fn [q, out, wait, mut sent] (ctx context.Context) ! {
+		sent.queued = q.send(ctx, out, wait)!
+		sent.done = true
 	})!
+	if sent.done && !sent.queued {
+		return ''
+	}
 	return e.id
+}
+
+// Sent is whether a dispatch that wasn't held for its transaction queued
+// its job.
+@[heap]
+struct Sent {
+mut:
+	done   bool
+	queued bool
 }
 
 // dispatch_sync runs a job at once, in ctx, and returns its error.
@@ -353,9 +373,10 @@ fn (q Queue) push_all(ctx context.Context, all []Routed) ! {
 		conn := q.shared.connections[job.connection] or {
 			return error("queue: the job's connection ${job.connection} isn't a queue connection anymore")
 		}
-		if job.p.debounce_id != '' || conn.driver is SyncDriver || wait > 0 {
+		if job.p.debounce_id != '' || job.p.unique_key != '' || conn.driver is SyncDriver
+			|| wait > 0 {
 			q.flush(ctx, target, mut group)!
-			q.send(ctx, job, wait)!
+			_ := q.send(ctx, job, wait)!
 			continue
 		}
 		if target != [job.connection, job.queue] {
@@ -386,33 +407,45 @@ fn (q Queue) flush(ctx context.Context, target []string, mut group []string) ! {
 	}
 }
 
-fn (q Queue) send(ctx context.Context, job Routed, wait time.Duration) ! {
-	if q.recorded(job, wait) {
-		return
-	}
+// send queues a job, and reports false for a Unique job whose lock
+// another holds, which it doesn't queue.
+fn (q Queue) send(ctx context.Context, job Routed, wait time.Duration) !bool {
 	conn := q.shared.connections[job.connection] or {
 		return error("queue: the job's connection ${job.connection} isn't a queue connection anymore")
+	}
+	mut p := job.p
+	if !q.claim_unique(ctx, mut p, job.options)! {
+		q.skip_unique(ctx, job)
+		return false
+	}
+	if q.recorded(Routed{
+		...job
+		p: p
+	}, wait)
+	{
+		return true
 	}
 	mut driver := conn.driver
 	if mut driver is SyncDriver {
 		q.run_once(ctx, Routed{
 			...job
 			p: Payload{
-				...job.p
+				...p
 				debounce_id: ''
 			}
 		})!
-		return
+		return true
 	}
-	mut p := job.p
 	debounce_id := p.debounce_id
 	held, claimed := q.claim_debounce(ctx, mut p, job.options, wait)!
 	q.push(ctx, mut driver, job.queue, mut p, held) or {
 		if claimed {
 			q.release_debounce(ctx, p.job, debounce_id, p.id)
 		}
+		q.release_unique(ctx, p, job.options)
 		return err
 	}
+	return true
 }
 
 fn (q Queue) push(ctx context.Context, mut driver Driver, name string, mut p Payload, wait time.Duration) ! {
@@ -455,6 +488,10 @@ fn (q Queue) encode[T](job T) !(Encoded, Options) {
 		return error("queue: the job ${d.name} couldn't be encoded: ${err.msg()}")
 	}
 	options := options_of(job)
+	unique := unique_key_of(d.name, job)
+	if unique != '' && options.debounce_for > 0 {
+		return error("queue: ${d.name} is debounced and unique, and a job can't be both")
+	}
 	mut value := unsafe { nil }
 	if d.models.len > 0 {
 		value = voidptr(&T{
@@ -466,6 +503,7 @@ fn (q Queue) encode[T](job T) !(Encoded, Options) {
 		job:         d.name
 		data:        data
 		debounce_id: if options.debounce_for > 0 { debounce_id_of(d.name, job) } else { '' }
+		unique_key:  unique
 		value:       value
 	}, options
 }
