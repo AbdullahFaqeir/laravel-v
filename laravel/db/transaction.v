@@ -479,8 +479,10 @@ fn (mut t Transaction) discard_held() {
 // report_after_commit reports work that failed after its commit to the
 // log of the application ctx carries, as web.report reports an error.
 fn report_after_commit(ctx context.Context, err IError) {
-	log.from(ctx).error(ctx, 'db: work held for after the commit failed, and the work after it did not run: ${err.msg()}',
-		log.attr('type', err.type_name()))
+	// The report keeps the error's code, so that it is a fault only when
+	// the error is.
+	log.report(ctx, log.from(ctx), error_with_code('db: work held for after the commit failed, and the work after it did not run: ${err.msg()}',
+		err.code()), log.attr('type', err.type_name()))
 }
 
 // transaction runs work inside a database transaction. It commits when

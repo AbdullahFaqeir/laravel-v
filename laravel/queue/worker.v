@@ -293,10 +293,13 @@ fn (q Queue) warn_retry(ctx context.Context, err IError, attrs ...log.Attr) {
 	q.shared.logger.warn(ctx, 'the job failed and will be retried: ' + err.msg(), ...attrs)
 }
 
+// report_failure reports err as the failure of a job, as the application
+// ctx carries reports the errors that are its fault, or logs it when ctx
+// carries none.
 fn (q Queue) report_failure(ctx context.Context, err IError, attrs ...log.Attr) {
 	mut all := attrs.clone()
 	all << log.attr('type', err.type_name())
-	q.shared.logger.error(ctx, err.msg(), ...all)
+	log.report(ctx, q.shared.logger, err, ...all)
 }
 
 fn (q Queue) record_failed(ctx context.Context, job FailedJob) {

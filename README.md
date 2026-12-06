@@ -708,9 +708,10 @@ return web.back().with('status', 'Profile saved.')
   without passwords, error bags and the CSRF token. SESSION_DRIVER picks
   the store: `cookie` (the whole session in the encrypted cookie),
   `file` (`storage/framework/sessions`), `database`
-  (`session.create_table` makes the table) or `memory`; SESSION_ENCRYPT
-  encrypts what a store keeps, and SESSION_LIFETIME's expired sessions
-  are swept by a lottery. Redis isn't ported.
+  (`session.create_table` makes the table), `redis` (the Redis
+  connection SESSION_CONNECTION names) or `memory`, or a store the
+  application or a provider adds; SESSION_ENCRYPT encrypts what a store
+  keeps, and SESSION_LIFETIME's expired sessions are swept by a lottery.
 - `ValidateCSRFToken` passes requests the browser marks same-origin
   (`Sec-Fetch-Site`) and ones that carry the session's token in `_token`,
   `X-CSRF-TOKEN` or `X-XSRF-TOKEN`; it sets the `XSRF-TOKEN` cookie.
@@ -922,9 +923,7 @@ app mounts in), `inertia_head` and `ssr`, and the view data at the top.
 Tests use `assert_inertia`, `assert_prop`, `assert_prop_missing`,
 `assert_flash`, `assert_deferred`, `reload_only`, `reload_except`,
 `load_deferred_props` and their relatives. The Go port's Inertia tests
-are ported (`laraveltest/inertia_test.v`), but for live props, which wait
-for broadcasting, and the test of the errors' respond hook, which this
-port doesn't have yet.
+are ported (`laraveltest/inertia_test.v`).
 
 ## Phase 5 (begun early): cache and rate limiting
 
@@ -1927,6 +1926,29 @@ registers; `vendor:publish` copies a namespace's views into
 unless it names another, as the Go port's does. The Go port's tests of
 these middleware, of maintenance mode and of the generators are ported.
 
+## Error hooks, session stores and the query listener
+
+`Options.errors` is the Go port's `web.Errors`: `ignore` keeps a server
+error out of the log and the report hook, `report` sends each server
+error that is logged elsewhere (an error tracker, say), `render` gives an
+error a response of its own, `respond` sees every error response,
+defaults included, and `dont_flash` keeps input fields (`card.number`,
+`cards.*.cvv`) out of old input beside the password fields. A provider
+adds its own with `app.errors`, combined as the Go port combines a
+package's: every ignore and report hook runs, the application's render
+comes first and its respond last. The hooks reach every report: a
+request's, `laravel.report(ctx, err)` (the Go port's `laravel.Report`)
+and `web.report`, a failed job, scheduled task (a command that exits
+with a status is only logged), command or background work, a search
+index sync and work after a commit; a client error (4xx) is never
+reported, as in the Go port. `Options.session_stores` and
+`app.session_store` add session stores for SESSION_DRIVER to name (a
+provider can't take a built-in driver's name or another provider's), and
+`Options.query_listener` runs after every query on every connection. The
+Go port's tests of these are ported (`laraveltest/errors_test.v`,
+`laraveltest/stores_test.v`), with Inertia's test of a respond hook that
+sends an expired form back.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2078,5 +2100,9 @@ A few things differ, because of what V allows:
   which jobs.v imports. Laravel's views are published from the `laravel`
   namespace (`vendor:publish laravel mail.layout`), where the Go port
   has `mail` and `auth`.
+- A hook of `web.Errors` that returns no response returns `none` (Go's
+  `nil`), and the report hook of an error reported with a context
+  derived from a request receives that context, where the Go port gives
+  it the request.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

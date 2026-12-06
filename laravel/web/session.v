@@ -83,9 +83,89 @@ pub fn (r Response) with_input() Response {
 	return r.then(fn (mut r Request, mut _ Response) ! {
 		if r.has_session() {
 			mut s := r.session()
-			s.flash_input(input_as_json(r.data()))
+			s.flash_input(flashed_input(r))
 		}
 	})
+}
+
+// flashed_input is the request's input as old input, without the fields
+// the application never flashes (Errors.dont_flash); the session leaves
+// out the password fields.
+fn flashed_input(r &Request) map[string]json2.Any {
+	mut input := input_as_json(r.data())
+	if hooks := errors_from(r) {
+		for field in hooks.dont_flash {
+			input = forget_pattern(input, field)
+		}
+	}
+	return input
+}
+
+// forget_pattern returns data without the values at a dot path, where a
+// * segment stands for every key or index: `cards.*.number`, `tokens.*`.
+// An index of a list left out is null, so the others keep their place.
+fn forget_pattern(data map[string]json2.Any, pattern string) map[string]json2.Any {
+	if pattern == '' {
+		return data
+	}
+	return forget_at(json2.Any(data), pattern.split('.')).as_map()
+}
+
+fn forget_at(node json2.Any, segments []string) json2.Any {
+	if segments.len == 0 {
+		return node
+	}
+	seg := segments[0]
+	rest := segments[1..]
+	match node {
+		map[string]json2.Any {
+			if rest.len == 0 && seg == '*' {
+				return json2.Any(map[string]json2.Any{})
+			}
+			mut kept := map[string]json2.Any{}
+			for k, v in node {
+				if k != seg && seg != '*' {
+					kept[k] = v
+				} else if rest.len > 0 {
+					kept[k] = forget_at(v, rest)
+				}
+			}
+			return json2.Any(kept)
+		}
+		[]json2.Any {
+			if rest.len == 0 && seg == '*' {
+				return json2.Any([]json2.Any{})
+			}
+			index := list_index(seg, node.len) or { -1 }
+			mut kept := []json2.Any{cap: node.len}
+			for i, v in node {
+				if seg != '*' && i != index {
+					kept << v
+				} else if rest.len > 0 {
+					kept << forget_at(v, rest)
+				} else {
+					kept << json2.Any(json2.null)
+				}
+			}
+			return json2.Any(kept)
+		}
+		else {
+			return node
+		}
+	}
+}
+
+// list_index reads a path segment as an index of a list of length items,
+// written without a sign or leading zeros.
+fn list_index(seg string, length int) ?int {
+	if seg == '' || !seg.bytes().all(it >= `0` && it <= `9`) {
+		return none
+	}
+	i := seg.int()
+	if i.str() != seg || i >= length {
+		return none
+	}
+	return i
 }
 
 fn input_as_json(data map[string]validation.Value) map[string]json2.Any {

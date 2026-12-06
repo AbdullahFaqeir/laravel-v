@@ -1,5 +1,6 @@
 module laravel
 
+import context
 import laravel.cache
 import laravel.feature
 import laravel.mail
@@ -10,12 +11,14 @@ import laravel.routing
 import laravel.schedule
 import laravel.auth.social
 import laravel.search
+import laravel.session
 import laravel.workflow
 import laravel.config
 import laravel.console
 import laravel.container
 import laravel.db
 import laravel.view
+import laravel.web
 
 // ServiceProvider is the entry point for everything a package adds to an
 // application. A package exposes one, and the application lists it in the
@@ -84,6 +87,8 @@ mut:
 	workflows         []workflow.Definition
 	workflow_stores   map[string]workflow.Store
 	social_providers  map[string]social.OAuth2
+	error_handlers    []web.Errors
+	session_stores    map[string]session.Store
 	// app is set while the application's own register runs, after the
 	// providers'.
 	app bool
@@ -266,6 +271,23 @@ pub fn (mut r Registrar) features(flags ...feature.Definition) {
 	r.features << flags
 }
 
+// session_store registers a session store by name, such as a Memcached
+// store, for SESSION_DRIVER to name. The built-in drivers' names (cookie,
+// database, file, memory and redis) are Laravel's, and a name another
+// package took is that package's: either stops the application. A store
+// in Options.session_stores with the same name replaces the package's.
+pub fn (mut r Registrar) session_store(name string, store session.Store) {
+	if name == '' || (!r.app && name in ['cookie', 'database', 'file', 'memory', 'redis']) {
+		r.problems << 'the session store name "${name}" is Laravel\'s: give the package\'s store a name of its own'
+		return
+	}
+	if !r.app && name in r.session_stores {
+		r.problems << 'the session store ${name} is already taken by another package'
+		return
+	}
+	r.session_stores[name] = store
+}
+
 // feature_store registers a feature store by name, for FEATURE_STORE to
 // name.
 pub fn (mut r Registrar) feature_store(name string, store feature.Store) {
@@ -333,5 +355,81 @@ pub fn (mut r Registrar) social_provider(name string, provider social.OAuth2) {
 		r.problems << 'the social provider ${name} is already taken by another package'
 	} else {
 		r.social_providers[name] = provider
+	}
+}
+
+// errors customizes how the application reports and renders errors,
+// alongside Options.errors, for example to keep a payment form's card
+// number out of old input:
+//
+//	app.errors(web.Errors{
+//		ignore:     fn (err IError) bool { return err is CardDeclined }
+//		dont_flash: ['card.number', 'card.cvc']
+//	})
+//
+// The application's own Options.errors comes first in rendering: its
+// render runs first, and the providers' when it returns none, while its
+// respond runs last, on the response the providers' returned. Every
+// report hook runs, any ignore that matches keeps an error unreported, and
+// every dont_flash field stays out of old input.
+pub fn (mut r Registrar) errors(hooks web.Errors) {
+	r.error_handlers << hooks
+}
+
+// combine_errors returns the application's error handling, after the
+// providers', as the Go port's Registrar.errors combines them.
+fn combine_errors(provided []web.Errors, own web.Errors) web.Errors {
+	if provided.len == 0 {
+		return own
+	}
+	// In the order they were registered: the providers', then the
+	// application's own.
+	mut all := provided.clone()
+	all << own
+	mut dont_flash := []string{}
+	for i := all.len - 1; i >= 0; i-- {
+		dont_flash << all[i].dont_flash
+	}
+	return web.Errors{
+		ignore:     fn [all] (err IError) bool {
+			for e in all {
+				if e.ignore != unsafe { nil } && e.ignore(err) {
+					return true
+				}
+			}
+			return false
+		}
+		report:     fn [all] (ctx context.Context, err IError) {
+			for e in all {
+				if e.report != unsafe { nil } {
+					e.report(ctx, err)
+				}
+			}
+		}
+		// Render asks the application first, so it reads the list
+		// backwards.
+		render:     fn [all] (r &web.Request, err IError) ?web.Response {
+			for i := all.len - 1; i >= 0; i-- {
+				e := all[i]
+				if e.render != unsafe { nil } {
+					if res := e.render(r, err) {
+						return res
+					}
+				}
+			}
+			return none
+		}
+		respond:    fn [all] (r &web.Request, res web.Response, err IError) ?web.Response {
+			mut out := res
+			for e in all {
+				if e.respond != unsafe { nil } {
+					if adjusted := e.respond(r, out, err) {
+						out = adjusted
+					}
+				}
+			}
+			return out
+		}
+		dont_flash: dont_flash
 	}
 }

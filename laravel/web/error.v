@@ -130,11 +130,56 @@ fn report_request(r &Request, err IError) {
 	write_report(r, err, [log.attr('method', r.method), log.attr('path', r.path)], []log.Attr{})
 }
 
+// write_report logs err, and passes it to the application's report hook,
+// unless the application ignores it.
 fn write_report(ctx context.Context, err IError, request_attrs []log.Attr, attrs []log.Attr) {
 	mut all := request_attrs.clone()
 	all << attrs
 	all << log.attr('type', err.type_name())
-	log.from(ctx).error(ctx, err.msg(), ...all)
+	log.report(ctx, log.from(ctx), err, ...all)
+}
+
+// Errors customizes how the application reports and renders errors, as
+// the Go port's web.Errors: `laravel.Options.errors`, and a provider's
+// `app.errors`.
+pub struct Errors {
+pub:
+	// ignore returns true for server errors that are neither logged nor
+	// reported. Client errors (4xx) and errors from abort, which have no
+	// cause, never are.
+	ignore fn (err IError) bool = unsafe { nil }
+	// report runs after a server error is logged, to send it elsewhere,
+	// such as to an error tracker. During a request, ctx is the request.
+	report fn (ctx context.Context, err IError) = unsafe { nil }
+	// render returns a response of its own for err, or none for the
+	// default one. A response that fails falls back to the default.
+	render fn (r &Request, err IError) ?Response = unsafe { nil }
+	// respond sees every error response, the default ones included, and
+	// returns the one to send, or none to send res. A response that fails
+	// isn't sent: res is.
+	respond fn (r &Request, res Response, err IError) ?Response = unsafe { nil }
+	// dont_flash lists the input fields, by dot path (`ssn`,
+	// `card.number`, `cards.*.number`), that are never flashed as old
+	// input, beside the password fields (password, password_confirmation
+	// and current_password), which never are, at any depth.
+	dont_flash []string
+}
+
+const errors_key = 'laravel.web.errors'
+
+// with_errors returns a copy of ctx whose requests render their errors
+// with hooks.
+pub fn with_errors(ctx context.Context, hooks &Errors) context.Context {
+	return context.with_value(ctx, errors_key, context.Any(hooks))
+}
+
+// errors_from returns the error hooks of the application ctx carries.
+fn errors_from(ctx context.Context) ?&Errors {
+	v := ctx.value(errors_key)?
+	if v is &Errors {
+		return v
+	}
+	return none
 }
 
 // render_error answers an error: JSON for a client that expects it, and a
@@ -151,6 +196,17 @@ pub fn render_error(r &Request, err IError) Response {
 			res.header.set_custom(k, v) or {}
 		}
 	}
+	if hooks := errors_from(r) {
+		if hooks.respond != unsafe { nil } {
+			if mut adjusted := hooks.respond(r, res, err) {
+				mut rr := unsafe { r }
+				if _ := adjusted.finish(mut rr) {
+				} else {
+					res = adjusted
+				}
+			}
+		}
+	}
 	return res
 }
 
@@ -162,6 +218,18 @@ pub interface HeaderError {
 
 fn render_error_response(r &Request, err IError) Response {
 	mut rr := unsafe { r }
+	// The application's render hook comes first; a response that fails
+	// falls through.
+	if hooks := errors_from(r) {
+		if hooks.render != unsafe { nil } {
+			if mut own := hooks.render(r, err) {
+				if _ := own.finish(mut rr) {
+				} else {
+					return own
+				}
+			}
+		}
+	}
 	// An error that renders its own response, such as an unauthenticated
 	// visitor sent to the login page, does; one that fails falls through.
 	if err is Responder {
@@ -190,7 +258,7 @@ fn redirect_invalid(mut r Request, invalid InputError) Response {
 	mut s := r.session()
 	bag := if invalid.bag != '' { invalid.bag } else { r.error_bag() }
 	s.flash_errors(bag, invalid.fields)
-	s.flash_input(input_as_json(r.data()))
+	s.flash_input(flashed_input(r))
 	mut res := back()
 	res.finish(mut r)
 	return res

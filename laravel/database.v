@@ -36,7 +36,7 @@ fn check_seeders(seeders []Seeder) []string {
 
 // database_settings turns the configuration into the connections to open:
 // the one DATABASE_URL describes, named `default`, and any you added.
-fn database_settings(cfg config.Database, drivers []db.Driver, root string, app_logger &log.Logger) db.Settings {
+fn database_settings(cfg config.Database, drivers []db.Driver, root string, app_logger &log.Logger, listener db.Listener) db.Settings {
 	// Statements are logged as the db package's, which LOG_LEVEL can give a
 	// level of its own ("info,db=debug").
 	logger := if app_logger == unsafe { nil } { app_logger } else { app_logger.in_package('laravel/db') }
@@ -49,6 +49,7 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string, app_
 			time_precision:  cfg.time_precision
 			max_lifetime:    cfg.max_lifetime
 			logger:          logger
+			listener:        listener
 			write_url:       cfg.write_url
 			read_hosts:      cfg.read_hosts
 			sticky:          if cfg.sticky { db.Sticky.after_writes } else { db.Sticky.never }
@@ -64,6 +65,7 @@ fn database_settings(cfg config.Database, drivers []db.Driver, root string, app_
 			time_precision:  conn.time_precision
 			max_lifetime:    conn.max_lifetime
 			logger:          logger
+			listener:        listener
 			write_url:       conn.write_url
 			read_hosts:      conn.read_hosts
 			sticky:          if conn.sticky { db.Sticky.after_writes } else { db.Sticky.never }

@@ -236,6 +236,19 @@ pub:
 	// the head of the error pages. Routes add theirs with with_head, and
 	// handlers with head.merge.
 	head head.Config
+	// query_listener runs after every query that completes without an
+	// error, on every connection, with what ran and how long it took: to
+	// log slow queries, for example.
+	query_listener db.Listener = unsafe { nil }
+	// session_stores adds session stores by name, such as a Memcached
+	// store, for SESSION_DRIVER to name; one with the name of a built-in
+	// driver, such as file, replaces it.
+	session_stores map[string]session.Store
+	// errors customizes how the application reports and renders errors:
+	// hooks that ignore some, send them to an error tracker, render a
+	// response of their own or change every error response, and input
+	// fields that are never flashed as old input.
+	errors web.Errors
 }
 
 // services_of reads your application's services from a request or context:
@@ -375,7 +388,7 @@ pub fn new(opts Options) !&Application {
 	if opts.log_handler != unsafe { nil } {
 		logger = log.new(opts.log_handler(logger.handler(), env))
 	}
-	settings := database_settings(app.config.database, opts.drivers, root, logger)
+	settings := database_settings(app.config.database, opts.drivers, root, logger, opts.query_listener)
 	mut database_problems := db.check(settings)
 	if app.config.database.default != '' && settings.default !in settings.connections {
 		database_problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
@@ -504,7 +517,12 @@ pub fn new(opts Options) !&Application {
 	queued, queue_problems := app_queue(&app.config, settings, redis_connections, logger, caches,
 		jobs, registrar.queue_connections, opts.queue_connections)
 
-	store, store_problem := session_store(&app.config, root, settings, redis_connections)
+	mut session_stores := registrar.session_stores.clone()
+	for name, own in opts.session_stores {
+		session_stores[name] = own
+	}
+	store, store_problem := session_store(&app.config, root, settings, redis_connections,
+		session_stores)
 	mut m := Middleware{
 		global: [web.Middleware(middleware.SecurityHeaders{}), middleware.TrustHosts{},
 			middleware.HandleCORS{}, middleware.PreventRequestsDuringMaintenance{},
@@ -637,6 +655,15 @@ pub fn new(opts Options) !&Application {
 	events.broadcasting()
 	app.events = events
 	mut bg := log.with_logger(context.background(), logger)
+	error_hooks := &web.Errors{
+		...combine_errors(registrar.error_handlers, opts.errors)
+	}
+	bg = web.with_errors(bg, error_hooks)
+	bg = log.with_reporter(bg, &log.Reporter{
+		fault:  web.is_fault
+		ignore: error_hooks.ignore
+		report: error_hooks.report
+	})
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
 	bg = notification.with_notifier(bg, notifier)
@@ -722,8 +749,11 @@ pub fn new(opts Options) !&Application {
 
 // session_store returns the store SESSION_DRIVER names, or none for the
 // cookie driver, and what is wrong with it.
-fn session_store(cfg &config.Config, root string, settings db.Settings, connections &redis.Connections) (?session.Store, string) {
+fn session_store(cfg &config.Config, root string, settings db.Settings, connections &redis.Connections, stores map[string]session.Store) (?session.Store, string) {
 	s := cfg.session
+	if store := stores[s.driver] {
+		return store, ''
+	}
 	match s.driver {
 		'cookie' {
 			return none, ''

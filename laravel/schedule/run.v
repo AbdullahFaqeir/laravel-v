@@ -215,8 +215,17 @@ fn (mut r Run) emit_failed(ctx context.Context, result Result) {
 	})
 }
 
+// report_failure reports a task's error as the application ctx carries
+// reports the errors that are its fault. A command or program that exited
+// with a status other than 0 is only logged, as is every error when ctx
+// carries no application.
 fn (r &Run) report_failure(ctx context.Context, err IError) {
-	r.schedule.config.logger.error(ctx, err.msg(), log.attr('type', err.type_name()))
+	kind := log.attr('type', err.type_name())
+	if err is ExitError {
+		r.schedule.config.logger.error(ctx, err.msg(), kind)
+		return
+	}
+	log.report(ctx, r.schedule.config.logger, err, kind)
 }
 
 // admit checks a task's windows, when and skip checks, and locks, and

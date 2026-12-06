@@ -14,6 +14,7 @@ import laravel.inertia
 import laravel.log
 import laravel.pagination
 import laravel.routing
+import laravel.session
 import laravel.validation
 import laravel.validation.rule
 import laravel.web
@@ -30,6 +31,7 @@ struct InertiaOptions {
 	env        map[string]string
 	views      bool = true
 	logger     &log.Logger = unsafe { nil }
+	errors     web.Errors
 }
 
 // Logs collects what an application logs.
@@ -77,6 +79,7 @@ fn inertia_app(name string, o InertiaOptions) &Client {
 		root:       if o.views { inertia_root(name) } else { os.join_path(os.temp_dir(), 'inertia_none_${os.getpid()}') }
 		env:        env
 		logger:     o.logger
+		errors:     o.errors
 		middleware: fn [middleware] (mut m laravel.Middleware, _ &config.Config) {
 			m.web << middleware
 		}
@@ -1409,4 +1412,38 @@ fn test_a_live_prop_the_client_cant_follow_fails_the_page() {
 		res := c.get('/orders').assert_status(500)
 		assert res.body().contains('orders') && res.body().contains('live'), 'a live prop with ${name} fails with ${res.body()}'
 	}
+}
+
+fn test_an_expired_inertia_form_goes_back_with_the_respond_hooks_flash() {
+	c := inertia_app('expired', InertiaOptions{
+		middleware: inertia.Middleware{
+			share: fn (mut r web.Request) !inertia.Props {
+				mut s := r.session()
+				return inertia.props({
+					'notice': inertia.Value(session.value[string](mut s, 'notice') or { '' })
+				})
+			}
+		}
+		routes:     fn (mut route routing.Router, _ &config.Config) {
+			route.inertia('/profile', 'Profile')
+			route.patch('/profile', fn (mut _ web.Request) web.Response {
+				return web.text('saved')
+			})
+		}
+		errors:     web.Errors{
+			respond: fn (r &web.Request, res web.Response, _ IError) ?web.Response {
+				if res.status == 419 && r.header_value('X-Inertia') != '' {
+					return web.back().with_status(303).with('notice', 'The page expired. Please try again.')
+				}
+				return res
+			}
+		}
+	})
+	cross_site := c.with_header('Sec-Fetch-Site', 'cross-site')
+
+	visit(cross_site).with_header('Referer', '/profile').patch('/profile', {
+		'_token': 'stale'
+	}).assert_status(303).assert_redirect('/profile')
+	visit(c).get('/profile').assert_prop('notice', 'The page expired. Please try again.')
+	cross_site.patch('/profile', {}).assert_status(419)
 }
