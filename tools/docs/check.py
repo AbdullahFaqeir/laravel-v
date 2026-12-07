@@ -97,6 +97,11 @@ def strip_strings(code):
 def check(doc):
     problems = []
     text = read(doc)
+    # Functions and types a page declares in one example may be used in
+    # another.
+    page = strip_strings('\n'.join(b for _, b in code_blocks(text)))
+    page_local = set(re.findall(r'\bfn (?:\([^)]*\) )?(\w+)', page))
+    page_local.update(re.findall(r'^\t(\w+)\([^)]*\)', page, re.M))
     for line, block in code_blocks(text):
         code = strip_strings(block)
         aliases = {}
@@ -129,6 +134,8 @@ def check(doc):
                 problems.append(f'{doc}:{line}: {alias}.{name} is not a public name of {path}')
         calls = re.sub(r'@\[[^\]]*\]', '', code)
         for name in re.findall(r'\.(\w+)(?:\[[^\]]*\])?\(', calls):
+            if name[0].isupper() or name in page_local:
+                continue
             if name in methods or name in local or name in V_KEYWORDS or name in local_fields:
                 continue
             if any(name in declared[p] for p in declared):
