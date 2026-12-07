@@ -219,8 +219,12 @@ mut:
 	// requests, which take the whole URL and the proxy's credentials.
 	via_proxy  bool
 	proxy_auth string
-	// h2 is the HTTP/2 state of a connection whose TLS handshake chose h2.
-	h2 &H2Session = unsafe { nil }
+	// h2 marks a connection whose TLS handshake chose HTTP/2; tls is
+	// its TLS connection.
+	h2  bool
+	tls &ssl.SSLConn = unsafe { nil }
+	// idle_since is when the connection went back to the pool.
+	idle_since time.Time
 }
 
 // read reads from the leftover bytes, then the connection, waiting as the
@@ -279,6 +283,8 @@ pub struct Pool {
 mut:
 	mu   &sync.Mutex = sync.new_mutex()
 	idle map[string][]&Conn
+	// h2 holds each host's shared HTTP/2 connections.
+	h2 map[string][]&H2Session
 	// proxies picks each request's proxy, from the environment as Go's
 	// http.ProxyFromEnvironment does.
 	proxies Proxies
@@ -306,7 +312,11 @@ pub fn (mut p Pool) use_root_cas(pem string) {
 	p.roots = pem
 }
 
-const idle_per_host = 8
+// Go's DefaultTransport keeps 2 idle connections a host, 100 in all, for
+// 90 seconds.
+const idle_per_host = 2
+const idle_total = 100
+const idle_conn_timeout = 90 * time.second
 
 fn (mut p Pool) take(key string) ?&Conn {
 	p.mu.lock()
@@ -314,27 +324,58 @@ fn (mut p Pool) take(key string) ?&Conn {
 		p.mu.unlock()
 	}
 	mut list := p.idle[key] or { return none }
-	if list.len == 0 {
-		return none
+	// As Go's transport, a connection idle longer than 90 seconds is
+	// closed rather than used.
+	for list.len > 0 {
+		mut conn := list.pop()
+		if time.now() - conn.idle_since > idle_conn_timeout {
+			conn.close()
+			continue
+		}
+		p.idle[key] = list
+		conn.reused = true
+		return conn
 	}
-	mut conn := list.pop()
 	p.idle[key] = list
-	conn.reused = true
-	return conn
+	return none
 }
 
 fn (mut p Pool) give(conn &Conn) {
+	mut c := unsafe { conn }
+	c.idle_since = time.now()
 	p.mu.lock()
 	mut list := p.idle[conn.key] or { []&Conn{} }
 	if list.len >= idle_per_host {
 		p.mu.unlock()
-		mut c := unsafe { conn }
 		c.close()
 		return
+	}
+	// Past 100 idle connections in all, the one idle longest goes.
+	mut total := 0
+	mut oldest_key := ''
+	mut oldest := time.now()
+	for key, conns in p.idle {
+		total += conns.len
+		if conns.len > 0 && conns[0].idle_since < oldest {
+			oldest = conns[0].idle_since
+			oldest_key = key
+		}
+	}
+	mut evicted := &Conn(unsafe { nil })
+	if total >= idle_total && oldest_key != '' {
+		mut conns := p.idle[oldest_key] or { []&Conn{} }
+		evicted = conns[0]
+		p.idle[oldest_key] = conns[1..].clone()
+		if oldest_key == conn.key {
+			list = p.idle[oldest_key] or { []&Conn{} }
+		}
 	}
 	list << conn
 	p.idle[conn.key] = list
 	p.mu.unlock()
+	if !isnil(evicted) {
+		evicted.close()
+	}
 }
 
 // Target is a URL taken apart for the wire.
@@ -420,36 +461,49 @@ pub fn (mut p Pool) round_trip(req &Request) !&Incoming {
 	if isnil(watch) {
 		watch = new_watch(req.ctx, 0)
 	}
-	for attempt in 0 .. 2 {
-		mut conn := p.take(key) or { p.dial(target, proxy, key, req, mut watch)! }
-		if incoming := p.exchange_on(mut conn, target, req, mut watch) {
-			return incoming
-		} else {
-			// An HTTP/2 stream the server refused or never took was not
-			// processed: Go's transport tries it again on a new connection.
-			if err is H2Retry {
-				if attempt == 0 {
-					continue
-				}
-				return err
-			}
-			conn.close()
-			// A pooled connection the server closed meanwhile fails
-			// before anything arrives: try once more on a new one.
-			if !(conn.reused && attempt == 0 && err is io.Eof) {
-				return err
+	mut h1_retried := false
+	mut h2_retry := 0
+	for {
+		// A request an HTTP/2 server never processed goes again, after
+		// Go's backoff: at once, then 1s, 2s, 4s and on.
+		if h2_retry > 1 {
+			wait := time.second * (i64(1) << (h2_retry - 2))
+			deadline := time.now().add(wait)
+			for time.now() < deadline {
+				watch.check()!
+				time.sleep(10 * time.millisecond)
 			}
 		}
+		mut session := p.h2_session(key)
+		if isnil(session) {
+			mut conn := p.take(key) or { p.dial(target, proxy, key, req, mut watch)! }
+			if !conn.h2 {
+				if incoming := p.exchange(mut conn, target, req, mut watch) {
+					return incoming
+				} else {
+					conn.close()
+					// A pooled connection the server closed meanwhile fails
+					// before anything arrives: try once more on a new one.
+					if !(conn.reused && !h1_retried && err is io.Eof) {
+						return err
+					}
+					h1_retried = true
+					continue
+				}
+			}
+			session = p.add_h2(mut conn, key)!
+		}
+		if incoming := session.round_trip(target, req, mut watch) {
+			return incoming
+		} else {
+			if err is H2Retry {
+				h2_retry++
+				continue
+			}
+			return err
+		}
 	}
-	return error('the connection closed before the response arrived')
-}
-
-// exchange_on sends a request on a connection in its protocol.
-fn (mut p Pool) exchange_on(mut conn Conn, target Target, req &Request, mut watch Watch) !&Incoming {
-	if isnil(conn.h2) {
-		return p.exchange(mut conn, target, req, mut watch)
-	}
-	return p.exchange_h2(mut conn, target, req, mut watch)
+	return error('unreachable')
 }
 
 // parse_proxy_target reads a proxy's URL, with the port of its scheme when
@@ -479,6 +533,7 @@ mut:
 	abandoned bool
 	conn      ?Wire
 	h2        bool
+	tls       &ssl.SSLConn = unsafe { nil }
 	err       ?IError
 	took      time.Duration
 }
@@ -508,6 +563,7 @@ fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut
 		}
 		dialed.conn = route.wire
 		dialed.h2 = route.h2
+		dialed.tls = route.tls
 		dialed.done = true
 		dialed.mu.unlock()
 	}()
@@ -516,6 +572,7 @@ fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut
 		if dialed.done {
 			conn := dialed.conn
 			h2 := dialed.h2
+			tls := dialed.tls
 			failed := dialed.err
 			took := dialed.took
 			dialed.mu.unlock()
@@ -530,9 +587,8 @@ fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut
 					key:  key
 					wire: wire
 				}
-				if h2 {
-					c.h2 = new_h2_session()
-				}
+				c.h2 = h2
+				c.tls = tls
 				if via := proxy {
 					if target.scheme == 'http' && via.scheme in ['http', 'https'] {
 						c.via_proxy = true
@@ -575,6 +631,7 @@ fn address_of(t Target) string {
 struct Route {
 	wire Wire
 	h2   bool
+	tls  &ssl.SSLConn = unsafe { nil }
 }
 
 fn open_wire(address string, target Target, roots string) !Route {
@@ -607,6 +664,7 @@ fn start_tls(mut tcp net.TcpConn, hostname string, roots string, alpn bool) !Rou
 	return Route{
 		wire: tls
 		h2:   alpn && tls.negotiated_alpn() == 'h2'
+		tls:  tls
 	}
 }
 
