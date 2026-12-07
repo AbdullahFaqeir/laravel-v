@@ -36,7 +36,7 @@ fn (a &Application) search_command(name string, ctx context.Context, mut c conso
 			if c.args.len == 0 {
 				return error('missing required argument `MODEL`: the searchable model to import, such as Post or models.Post')
 			}
-			imported := s.import_rows(ctx, c.args[0], c.has_option('fresh')) or {
+			imported := s.import_rows(ctx, c.args[0], c.flag_bool('fresh')) or {
 				return search_command_error(err)
 			}
 			// The database engine's table is the index, so an import there

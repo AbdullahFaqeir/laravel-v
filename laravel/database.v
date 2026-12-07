@@ -122,7 +122,7 @@ fn (a &Application) target(ctx context.Context, name string) !Target {
 // confirm_in_production asks before a command changes a production
 // database, unless it was given --force.
 fn (a &Application) confirm_in_production(mut c console.Console) bool {
-	if c.has_option('force') || a.app.config.app.env != config.production {
+	if c.flag_bool('force') || a.app.config.app.env != config.production {
 		return true
 	}
 	c.warn('The application is in production.')
@@ -143,7 +143,7 @@ fn (a &Application) create_missing_database(mut c console.Console, target Target
 			return true
 		}
 		name := db.database_name(target.url)
-		if !c.has_option('force') {
+		if !c.flag_bool('force') {
 			if !c.interactive() {
 				return error('database `${name}` doesn\'t exist on connection `${target.connection}`; use `--force` to create it')
 			}
@@ -468,7 +468,7 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 	target := a.target(base, c.option('database', ''))!
 	match name {
 		'migrate', 'migrate:fresh' {
-			mut seed := c.has_option('seed')
+			mut seed := c.flag_bool('seed')
 			mut seeders := a.seeders.clone()
 			if c.has_option('seeder') {
 				// Check the name before migrating, so a typo doesn't leave
@@ -496,7 +496,7 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 				}
 			}
 			// --schema-only loads the dump without running any migrations.
-			if c.has_option('schema-only') {
+			if c.flag_bool('schema-only') {
 				migrator = db.Migrator{
 					...migrator
 					migrations: []
@@ -509,7 +509,7 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 			} else {
 				ran = migrator.migrate(target.ctx)!
 			}
-			if c.has_option('schema-only') {
+			if c.flag_bool('schema-only') {
 			} else if ran == 0 {
 				c.info('No pending migrations found.')
 			} else {
@@ -525,10 +525,10 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 		'schema:dump' {
 			path := c.option('path', '${schema_dir}/${target.connection}-schema.sql')
 			os.mkdir_all(os.dir(a.base_path(path)))!
-			db.dump_schema(target.ctx, a.base_path(path), c.has_option('without-migration-data'))!
+			db.dump_schema(target.ctx, a.base_path(path), c.flag_bool('without-migration-data'))!
 			a.embed_dumps()!
 			c.success('Database schema dumped to `${path}`.')
-			if c.has_option('prune') {
+			if c.flag_bool('prune') {
 				pruned := a.prune_migrations()!
 				c.success('${pruned} ${plural(pruned, 'migration')} pruned.')
 			}

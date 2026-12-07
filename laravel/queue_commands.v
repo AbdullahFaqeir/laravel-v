@@ -25,17 +25,17 @@ fn paused_key(connection string, name string) string {
 
 fn queue_builtins() []Builtin {
 	return [
-		Builtin{'queue:work', 'Process jobs on the queue (CONNECTION; --queue=high,default, --concurrency, --sleep, --max-jobs, --max-time, --stop-when-empty)'},
-		Builtin{'queue:clear', 'Delete all jobs on a queue (CONNECTION; --queue)'},
+		Builtin{'queue:work', 'Process jobs on the queue'},
+		Builtin{'queue:clear', 'Delete all jobs on a queue'},
 		Builtin{'queue:restart', 'Restart the queue workers'},
-		Builtin{'queue:pause', 'Pause a queue (QUEUE as connection:queue; --all)'},
-		Builtin{'queue:continue', 'Continue a paused queue (QUEUE as connection:queue; --all)'},
+		Builtin{'queue:pause', 'Pause a queue'},
+		Builtin{'queue:continue', 'Continue a paused queue'},
 		Builtin{'queue:failed', 'List failed queue jobs'},
-		Builtin{'queue:retry', 'Retry failed queue jobs (IDs, all, or a Laravel Cloud URL)'},
-		Builtin{'queue:forget', 'Delete a failed queue job (ID)'},
-		Builtin{'queue:flush', 'Delete failed queue jobs (--hours)'},
-		Builtin{'queue:retry-batch', 'Retry the failed jobs of batches (IDs)'},
-		Builtin{'queue:prune-batches', 'Delete old batches (--hours=24, --unfinished, --cancelled)'},
+		Builtin{'queue:retry', 'Retry failed queue jobs'},
+		Builtin{'queue:forget', 'Delete a failed queue job'},
+		Builtin{'queue:flush', 'Delete failed queue jobs'},
+		Builtin{'queue:retry-batch', 'Retry the failed jobs of batches'},
+		Builtin{'queue:prune-batches', 'Delete old batches'},
 	]
 }
 
@@ -83,7 +83,7 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 	sleep := time.Duration(int_option(c, 'sleep', 3)!) * time.second
 	max_jobs := int_option(c, 'max-jobs', 0)!
 	max_time := int_option(c, 'max-time', 0)!
-	stop_when_empty := c.has_option('stop-when-empty')
+	stop_when_empty := c.flag_bool('stop-when-empty')
 	q := queue.from(ctx)
 	connection := if c.args.len > 0 { c.args[0] } else { q.default_connection() }
 	own, defined := q.queue_of(connection)
@@ -253,7 +253,7 @@ fn process_job(mut worker queue.Worker, ctx context.Context, mut job queue.Reser
 	defer {
 		printing.unlock()
 	}
-	if c.has_option('quiet') {
+	if c.verbosity == .quiet {
 		return
 	}
 	mut line := job_label(processed.name)
@@ -357,7 +357,7 @@ fn (a &Application) restart_queue(ctx context.Context, mut c console.Console) ! 
 }
 
 fn (a &Application) pause_queue(ctx context.Context, mut c console.Console, resume bool) ! {
-	all := c.has_option('all')
+	all := c.flag_bool('all')
 	mut key, mut label := all_paused_key, 'All queues'
 	if all && c.args.len > 0 {
 		return error('give a queue or `--all`, not both')

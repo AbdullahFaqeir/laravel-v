@@ -60,13 +60,19 @@ fn (mut h AppHolder) run_scheduled_command(ctx context.Context, args []string) !
 	if isnil(h.app) {
 		return error("schedule: the application isn't ready to run commands")
 	}
-	mut rest := ['--no-interaction']
-	rest << args[1..]
-	mut c := console.parse(rest)
+	mut words := [args[0], '--no-interaction']
+	words << args[1..]
+	mut c := console.parse([])
 	c.capture()
 	// The command's span is the task's child, as the Go port's command
 	// continues the task's trace from TRACEPARENT.
-	code := h.app.run_command_in(args[0], mut c, tracing.carrier(ctx))
+	mut code := 0
+	h.app.call_line(program_name(), words, mut c, false, tracing.carrier(ctx)) or {
+		if printed := printed_error(err) {
+			c.error(printed.msg())
+		}
+		code = exit_code(err)
+	}
 	return schedule.CommandOutput{
 		code:   code
 		output: c.output() + c.error_output()
@@ -77,7 +83,7 @@ fn schedule_builtins() []Builtin {
 	return [
 		Builtin{'schedule:run', 'Run due scheduled tasks'},
 		Builtin{'schedule:work', 'Run the scheduler every minute'},
-		Builtin{'schedule:list', 'List scheduled tasks (--json)'},
+		Builtin{'schedule:list', 'List scheduled tasks'},
 		Builtin{'schedule:clear-cache', 'Clear scheduled task overlap locks'},
 		Builtin{'schedule:interrupt', 'Interrupt the current scheduler run'},
 	]
@@ -168,7 +174,7 @@ fn (a &Application) list_schedule(ctx context.Context, mut c console.Console) ! 
 	if locks && a.schedule_store_is('memory') {
 		c.warn('Cache store `${first_of(a.app.config.cache.store, 'memory')}` keeps its locks in one process, so `without_overlapping` and `on_one_runner` can\'t see the other runs of the scheduler. Set `CACHE_STORE=database`, or call `use_cache` with a shared store.')
 	}
-	if c.has_option('json') {
+	if c.flag_bool('json') {
 		c.line(schedule_json(tasks, now)!)
 		return
 	}
@@ -176,7 +182,7 @@ fn (a &Application) list_schedule(ctx context.Context, mut c console.Console) ! 
 		c.info('No scheduled tasks found.')
 		return
 	}
-	verbose := c.has_option('verbose') || c.has_option('v')
+	verbose := int(c.verbosity) >= int(console.Verbosity.verbose)
 	repeats := tasks.any(it.repeat > 0)
 	mut headers := ['Task']
 	if verbose {

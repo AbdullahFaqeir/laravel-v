@@ -56,7 +56,7 @@ fn (mut a Application) reverb_start(ctx context.Context, mut c console.Console) 
 	if path != '' {
 		path = '/' + path
 	}
-	debug := c.has_option('debug')
+	debug := c.flag_bool('debug')
 	log, activities := if debug { reverb.new_log() } else { reverb.ActivityLog{}, chan reverb.Activity{} }
 	mut named := listener
 	c.info('Reverb running at `${scheme}://${named.addr()}${path}`. Press Ctrl+C to stop.')

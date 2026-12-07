@@ -49,8 +49,8 @@ fn (a &Application) purge_features(ctx context.Context, mut c console.Console) !
 	mut stored := store.names(ctx)!
 	stored.sort()
 	stored = compact(stored)
-	except := c.option('except', '').split(',').map(it.trim_space()).filter(it != '')
-	except_defined := c.has_option('except-defined')
+	except := c.option_values('except')
+	except_defined := c.flag_bool('except-defined')
 
 	mut names := stored.clone()
 	if c.args.len > 0 {

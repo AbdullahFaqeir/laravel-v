@@ -44,6 +44,13 @@ fn (h Hello) description() string {
 	return 'Say hello'
 }
 
+fn (h Hello) arguments() []console.Argument {
+	return [console.Argument{
+		name:        'NAME'
+		description: 'Who to greet'
+	}]
+}
+
 fn (h Hello) run(ctx context.Context, mut c console.Console) ! {
 	who := if c.args.len > 0 { c.args[0] } else { 'world' }
 	if who == 'nobody' {
@@ -326,7 +333,7 @@ fn test_commands() {
 	c.command('hello Taylor').assert_successful().assert_output_contains('Hello, Taylor, from Demo')
 	c.command('hello "Taylor Otwell"').assert_successful().assert_output_contains('Hello, Taylor Otwell, from Demo')
 	c.command('hello nobody').assert_failed()
-	c.command('nope').assert_failed().assert_error_output_contains('Command "nope" is not defined.')
+	c.command('nope').assert_failed().assert_error_output_contains('unknown command `nope`')
 	c.command('list').assert_successful().assert_output_contains('route:list')
 	c.command('route:list').assert_successful().assert_output_contains('/api/version').assert_output_contains('posts.show')
 	c.command_args(['serve', '--port=99999']).assert_failed()

@@ -63,12 +63,12 @@ fn app_workflows(cfg &config.Config, settings db.Settings, definitions []workflo
 
 fn workflow_builtins() []Builtin {
 	return [
-		Builtin{'workflow:list', 'List workflow runs, newest first (--status, --name, --attribute=name=value, --limit=50, --json)'},
-		Builtin{'workflow:show', 'Show a workflow run with its steps (ID: the run\'s ID; --json)'},
-		Builtin{'workflow:retry', 'Continue failed workflow runs from the step that failed (ID...: the IDs of the failed runs)'},
-		Builtin{'workflow:cancel', 'Cancel workflow runs, by ID or by a filter (ID...; --status, --name, --attribute, --limit, --reason, --force)'},
+		Builtin{'workflow:list', 'List workflow runs, newest first'},
+		Builtin{'workflow:show', 'Show a workflow run with its steps'},
+		Builtin{'workflow:retry', 'Continue failed workflow runs from the step that failed'},
+		Builtin{'workflow:cancel', 'Cancel workflow runs, by ID or by a filter'},
 		Builtin{'workflow:recover', 'Wake overdue workflow runs'},
-		Builtin{'workflow:prune', 'Delete old workflow runs (--hours=24: delete runs that finished more than this many hours ago)'},
+		Builtin{'workflow:prune', 'Delete old workflow runs'},
 	]
 }
 
@@ -152,7 +152,7 @@ fn workflow_list(ctx context.Context, mut c console.Console) !int {
 	selection := workflow_selection(c)!
 	mut store := workflow.from(ctx).store()
 	runs := store.list(ctx, selection.filter())!
-	if c.has_option('json') {
+	if c.flag_bool('json') {
 		mut listed := []jinja.Value{}
 		for run in runs {
 			mut m := jinja.new_value_map()
@@ -198,7 +198,7 @@ fn workflow_show(ctx context.Context, mut c console.Console) !int {
 		return error(no_workflow_run(c.args[0]))
 	}
 	entries := store.entries(ctx, id)!
-	if c.has_option('json') {
+	if c.flag_bool('json') {
 		c.line(jinja.marshal(workflow.new_run_info(found.run, entries).json())!)
 		return 0
 	}
@@ -307,7 +307,7 @@ fn workflow_cancel(ctx context.Context, mut c console.Console) !int {
 			c.info('No unfinished workflow runs found.')
 			return 0
 		}
-		if !c.has_option('force') {
+		if !c.flag_bool('force') {
 			question := if ids.len == 1 {
 				'Cancel 1 workflow run?'
 			} else {

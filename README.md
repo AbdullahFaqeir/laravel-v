@@ -2179,6 +2179,34 @@ opens).
 Built-in commands print their listings as the Go port's do: columns
 without a border, all but the first wrapping to the terminal.
 
+## Phase 6 gate: commands
+
+The command line runs as the Go port's does. A command declares its
+options on `console.Flags` (`bool_var`, `string_var`, `int_var`,
+`float_var`, `duration_var`, `func_var`), its arguments through
+`WithArguments`, its aliases through `Aliased` and the signals it traps
+through `Trapping`, and reads its options with `flag_bool`,
+`flag_string`, `flag_int`, `flag_float` and `flag_duration`. Every
+command takes `-q`, `-v` (counted: `-vv`, `-vvv`, `--verbose=N`), `-n`
+and `-h`, before or after its name. A mistake on the command line, and
+`console.usage` from a command, exit with status 2 and print the
+mistake, the usage line and ``For more information, try `--help`.``;
+`console.exit(code)` chooses the status. `help`, `list` and
+`<command> --help` print Go's help, with each option's default.
+Commands that can't be added (a Laravel name, a duplicate, a name with
+a space, an alias that is another command's name, an option every
+command has) stop the application with Go's messages. A trapped signal
+reaches the command on `c.signals` in place of ending its context;
+another ends the context, and a second one ends the process. A panic in
+a command is reported as its error.
+
+`route:list` prints Go's table and JSON, with the health route first
+and `--method`, `--name`, `--path`, `--handler`, `--json` and
+`--middleware` (or `-v`). `laraveltest`'s `command` and `command_args`
+take `answer` and `signal`, and a recording client keeps the mistakes
+of the script (a question asked out of order, an answer left over, a
+signal not received). The Go port's command tests are ported.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2383,5 +2411,14 @@ A few things differ, because of what V allows:
   prompt's answers when it is asked (Go's take `any`). `select` is a V
   keyword, so Go's `Select` and `MultiSelect` are `select_one` and
   `multi_select`; a check returns an error with `!`.
+
+- A command declares its options on `console.Flags` and reads their
+  values with `c.flag_bool('admin')` and the like, where Go binds them
+  to the command's fields through a `flag.FlagSet`; `c.options` holds
+  only the options given. V can't name a function, so `route:list`
+  shows a handler as `Closure` unless the route is a view, a redirect
+  or an Inertia page, and middleware by its short type name (there is
+  no fuller name at `-vv`). A signal prints by Go's names through
+  `console.signal_name`.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

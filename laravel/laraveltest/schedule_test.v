@@ -50,6 +50,13 @@ fn (c SendEmails) description() string {
 	return 'Send the emails'
 }
 
+fn (c SendEmails) arguments() []console.Argument {
+	return [console.Argument{
+		name: 'USER'
+		many: true
+	}]
+}
+
 fn (c SendEmails) run(ctx context.Context, mut con console.Console) ! {
 	con.line('sent to ${con.args.join(' and ')}')
 }

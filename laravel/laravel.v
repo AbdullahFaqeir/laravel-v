@@ -685,8 +685,7 @@ pub fn new(opts Options) !&Application {
 		})
 	}
 
-	mut commands := registrar.commands.clone()
-	commands << opts.commands
+	commands, command_problems := check_commands(registrar.commands, opts.commands, builtin_commands())
 	mut migrations := registrar.migrations.clone()
 	migrations << opts.migrations
 	seeders := merge_seeders(registrar.seeders, opts.seeders)
@@ -717,14 +716,12 @@ pub fn new(opts Options) !&Application {
 	problems << check_ticks(ticks)
 	problems << db.check_migrations(migrations)
 	problems << check_seeders(seeders)
+	problems << command_problems
 	mut command_names := map[string]bool{}
 	for c in builtin_commands() {
 		command_names[c.name()] = true
 	}
 	for c in commands {
-		if c.name() in command_names {
-			problems << 'console: the command "${c.name()}" is defined twice'
-		}
 		command_names[c.name()] = true
 	}
 	mut command_list := command_names.keys()

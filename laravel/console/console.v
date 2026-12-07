@@ -85,6 +85,8 @@ pub mut:
 	// signals receives the signals the command traps, instead of their
 	// canceling its context. It is none when the command traps none.
 	signals ?chan os.Signal
+	// flags are the options the command declares, with their defaults.
+	flags &Flags = &Flags{}
 	// input is what prompts read answers from. Without it, such as with -n
 	// or when standard input isn't a terminal, prompts take their defaults
 	// or fail. An Answerer answers each prompt itself.

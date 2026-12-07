@@ -4,6 +4,8 @@
 module laraveltest
 
 import context
+import os
+import io
 import sync
 import time
 import json2
@@ -861,34 +863,149 @@ fn split_line(line string) ![]string {
 // captures what it prints:
 //
 //	client.command('migrate:status --database=reporting').assert_successful()
-pub fn (c &Client) command(line string) CommandResult {
-	words := split_line(line) or { panic(err.msg()) }
-	return c.command_args(words)
+//
+// Words are split on spaces, and quotes group them. answer scripts a
+// prompt's answer, and signal sends a trapped signal.
+pub fn (c &Client) command(line string, options ...CommandOption) CommandResult {
+	words := split_line(line) or { panic('the command line ${line}: ${err.msg()}') }
+	return c.command_args(words, ...options)
+}
+
+// CommandOption sets how command and command_args run a command, such as
+// a prompt's answer or a signal.
+pub type CommandOption = fn (mut run CommandRun)
+
+// CommandRun answers a command's prompts from the test's script.
+@[heap]
+pub struct CommandRun {
+mut:
+	answers []ScriptedAnswer
+	signals []os.Signal
+	// client fails the test for a question asked out of the script's
+	// order.
+	client &Client = unsafe { nil }
+}
+
+struct ScriptedAnswer {
+	question string
+	answer   string
+}
+
+// answer scripts the answer to a prompt. Give the answers in the order the
+// command asks; the test fails when a prompt asks another question, or an
+// answer is left unused:
+//
+//	client.command('user:create', laraveltest.answer("What is the user's name?", 'Taylor')).assert_successful()
+//
+// Without answers, every prompt takes its default.
+pub fn answer(question string, answer string) CommandOption {
+	return fn [question, answer] (mut run CommandRun) {
+		run.answers << ScriptedAnswer{question, answer}
+	}
+}
+
+// signal sends sig to a command that traps it, through its console's
+// signals. The test fails when the command ends without reading it.
+// Signals the command doesn't trap don't cancel its context in tests.
+pub fn signal(sig os.Signal) CommandOption {
+	return fn [sig] (mut run CommandRun) {
+		run.signals << sig
+	}
+}
+
+// answer returns the next scripted answer, which the console asks for in
+// place of reading the terminal.
+pub fn (mut r CommandRun) answer(question string) !string {
+	if r.answers.len == 0 {
+		r.client.fail('the command asked "${question}", which the test doesn\'t answer')
+		return error('the prompt `${question}` has no answer in the test')
+	}
+	next := r.answers[0]
+	if next.question != question {
+		r.client.fail('the command asked "${question}", but the test\'s next answer is to "${next.question}"')
+		return error('the prompt `${question}` isn\'t the one the test answers next')
+	}
+	r.answers.delete(0)
+	return next.answer
+}
+
+// read reads nothing: the console asks answer for each answer instead.
+pub fn (r &CommandRun) read(mut buf []u8) !int {
+	return io.Eof{}
 }
 
 // command_args runs a console command from its words: the name, then its
 // arguments and options.
-pub fn (c &Client) command_args(words []string) CommandResult {
+pub fn (c &Client) command_args(words []string, options ...CommandOption) CommandResult {
+	mut run := &CommandRun{
+		client: c
+	}
+	for option in options {
+		option(mut run)
+	}
 	mut app := c.app
-	name := if words.len > 0 { words[0] } else { 'list' }
-	mut con := console.parse(if words.len > 1 { words[1..] } else { []string{} })
+	mut con := console.parse([])
 	con.capture()
-	code := app.run_command(name, mut con)
+	if run.answers.len > 0 {
+		con.input = io.Reader(run)
+	}
+	signals := chan os.Signal{cap: run.signals.len + 1}
+	for sig in run.signals {
+		signals <- sig
+	}
+	if run.signals.len > 0 {
+		con.signals = signals
+	}
+	mut code := 0
+	mut failure := ?IError(none)
+	app.call_with(mut con, words) or {
+		// The error ends the command as it ends the process: Laravel
+		// prints it, or an exit's error when there is one, and exits with
+		// status 1 or the exit's code.
+		code = laravel.exit_code(err)
+		if printed := laravel.printed_error(err) {
+			con.error(printed.msg())
+		}
+		failure = err
+	}
+	for left in run.answers {
+		c.fail('the command didn\'t ask "${left.question}", which the test answers')
+	}
+	for _ in 0 .. signals.len {
+		sig := <-signals
+		c.fail("the command didn't receive the signal ${console.signal_name(sig)}, which the test sends")
+	}
 	return CommandResult{
 		code:   code
 		stdout: con.output()
 		stderr: con.error_output()
+		err:    failure
+		client: c
 	}
 }
 
 // CommandResult is what a command printed and how it ended.
 pub struct CommandResult {
+	// client ran the command, for its recording of failures.
+	client &Client = unsafe { nil }
 pub:
+	// err is how the command failed, or none when it succeeded.
+	err  ?IError
 	code int
 	// stdout holds the command's results: its lines and tables.
 	stdout string
 	// stderr holds the command's messages: what it did, and what failed.
 	stderr string
+}
+
+// fail fails the test with msg and what the command printed.
+fn (r CommandResult) fail(msg string) {
+	text := '${msg}\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}'
+	if !isnil(r.client) {
+		r.client.fail(text)
+		return
+	}
+	panic(text)
 }
 
 pub fn (r CommandResult) assert_successful() CommandResult {
@@ -897,61 +1014,69 @@ pub fn (r CommandResult) assert_successful() CommandResult {
 
 pub fn (r CommandResult) assert_failed() CommandResult {
 	if r.code == 0 {
-		panic('expected the command to fail, it succeeded\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}')
+		r.fail('the command succeeded, want it to fail')
 	}
 	return r
 }
 
 pub fn (r CommandResult) assert_exit_code(code int) CommandResult {
 	if r.code != code {
-		panic('expected the command to exit with ${code}, it exited with ${r.code}\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}')
+		r.fail('the command exited with status ${r.code}, want ${code}')
 	}
 	return r
 }
 
 // assert_output_contains checks the command's results on standard output.
-pub fn (r CommandResult) assert_output_contains(s string) CommandResult {
-	if !r.stdout.contains(s) {
-		panic('expected the command\'s output to contain "${s}", got:\n${r.stdout}')
+pub fn (r CommandResult) assert_output_contains(text string) CommandResult {
+	if !r.stdout.contains(text) {
+		mut hint := ''
+		if r.stderr.contains(text) {
+			hint = '\nthe text is in its messages, on standard error: check them with assert_error_output_contains'
+		}
+		r.fail('the command\'s output doesn\'t contain "${text}"${hint}')
 	}
 	return r
 }
 
-pub fn (r CommandResult) assert_output_missing(s string) CommandResult {
-	if r.stdout.contains(s) {
-		panic('expected the command\'s output not to contain "${s}", got:\n${r.stdout}')
+pub fn (r CommandResult) assert_output_missing(text string) CommandResult {
+	if r.stdout.contains(text) {
+		r.fail('the command\'s output contains "${text}"')
 	}
 	return r
 }
 
 // assert_error_output checks that the command's messages on standard error
-// are exactly s.
-pub fn (r CommandResult) assert_error_output(s string) CommandResult {
-	if r.stderr != s {
-		panic('expected the command\'s error output to be "${s}", got:\n${r.stderr}')
+// are exactly text.
+pub fn (r CommandResult) assert_error_output(text string) CommandResult {
+	if r.stderr != text {
+		r.fail('the command\'s messages are not "${text}"')
 	}
 	return r
 }
 
 // assert_error_output_contains checks the command's messages on standard
 // error, such as "2 migrations ran." or what failed.
-pub fn (r CommandResult) assert_error_output_contains(s string) CommandResult {
-	if !r.stderr.contains(s) {
-		panic('expected the command\'s error output to contain "${s}", got:\n${r.stderr}')
+pub fn (r CommandResult) assert_error_output_contains(text string) CommandResult {
+	if !r.stderr.contains(text) {
+		mut hint := ''
+		if r.stdout.contains(text) {
+			hint = '\nthe text is in its output, on standard output: check it with assert_output_contains'
+		}
+		r.fail('the command\'s messages don\'t contain "${text}"${hint}')
 	}
 	return r
 }
 
-pub fn (r CommandResult) assert_error_output_missing(s string) CommandResult {
-	if r.stderr.contains(s) {
-		panic('expected the command\'s error output not to contain "${s}", got:\n${r.stderr}')
+pub fn (r CommandResult) assert_error_output_missing(text string) CommandResult {
+	if r.stderr.contains(text) {
+		r.fail('the command\'s messages contain "${text}"')
 	}
 	return r
 }
 
 pub fn (r CommandResult) assert_no_output() CommandResult {
 	if r.stdout != '' || r.stderr != '' {
-		panic('expected the command to print nothing\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}')
+		r.fail('the command printed output, want none')
 	}
 	return r
 }

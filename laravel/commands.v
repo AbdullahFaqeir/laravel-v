@@ -18,24 +18,109 @@ import laravel.view
 import laravel.terminal
 import laravel.web
 
-// call runs the command named by words[0] (serve when empty) and returns
-// the process exit code.
+// call runs a command line, such as ['migrate', '--force'], or serve when
+// it names no command, and returns the process's exit status. It prints
+// the failure, as the Go port's Run does: an exit's error when it has one,
+// and nothing for an exit without one. SIGINT and SIGTERM end the
+// command's context, unless it traps them.
 pub fn (mut a Application) call(words []string) int {
-	name := if words.len > 0 && !words[0].starts_with('--') { words[0] } else { 'serve' }
-	rest := if words.len > 0 && !words[0].starts_with('--') { words[1..] } else { words }
-	mut c := console.parse(rest)
-	return a.run_command(name, mut c)
+	mut c := console.standard()
+	a.call_line(program_name(), words, mut c, true, map[string]string{}) or {
+		if printed := printed_error(err) {
+			c.error(printed.msg())
+		}
+		return exit_code(err)
+	}
+	return 0
 }
 
+// call_with runs a command line with c for its input and output, and
+// returns how it failed, as the Go port's App.Call does. It doesn't trap
+// signals, so the command stops only when it ends.
+pub fn (mut a Application) call_with(mut c console.Console, words []string) ! {
+	a.call_line(program_name(), words, mut c, false, map[string]string{})!
+}
+
+// run_command runs a command line given as its name and the console it
+// parsed, and returns its exit status, printing its failure.
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
-	return a.run_command_in(name, mut c, map[string]string{})
+	mut words := [name]
+	words << c.args
+	for option, values in c.repeated {
+		for value in values {
+			words << '--${option}=${value}'
+		}
+	}
+	a.call_line(program_name(), words, mut c, false, map[string]string{}) or {
+		if printed := printed_error(err) {
+			c.error(printed.msg())
+		}
+		return exit_code(err)
+	}
+	return 0
 }
 
-// run_command_in runs a command inside the trace that parent's
-// traceparent names, as a scheduled task runs its command; with an empty
-// parent, inside the trace TRACEPARENT names.
-fn (mut a Application) run_command_in(name string, mut c console.Console, parent map[string]string) int {
-	mut ctx := foundation.with_unit(feature.fresh(cache.with_memos(db.track_writes(a.context()))))
+// all_commands returns Laravel's commands and the application's own.
+fn (a &Application) all_commands() []console.Command {
+	mut all := builtin_commands()
+	all << a.commands
+	return all
+}
+
+// call_line runs a command line: it finds the command, reads its options
+// and arguments, and runs it inside the trace that parent's traceparent
+// names, as a scheduled task runs its command, or the one TRACEPARENT
+// names. With listen, SIGINT and SIGTERM end the command's context,
+// unless it traps them, and the signals it traps reach its console.
+fn (mut a Application) call_line(program string, words []string, mut c console.Console, listen bool, parent map[string]string) ! {
+	name, args := command_name(words)
+	commands := a.all_commands()
+	cmd := find_command(commands, name) or { return unknown_command(program, name) }
+	flags := declare(cmd)
+	parsed := parse(program, cmd, flags, args)!
+	if parsed.quiet && parsed.verbose > 0 {
+		return reject_arguments(program, cmd, "argument `--quiet` can't be used with `--verbose`")
+	}
+	if parsed.quiet {
+		c.verbosity = .quiet
+	} else if parsed.verbose > 0 {
+		c.verbosity = unsafe { console.Verbosity(if parsed.verbose > 3 { 3 } else { parsed.verbose }) }
+	}
+	if parsed.help {
+		if cmd.name() == 'help' {
+			// help -h lists the commands, as help with no command does.
+		}
+		write_help(mut c, command_help(program, cmd, flags, c.stdout_colors()))
+		return
+	}
+	if parsed.no_interaction {
+		c.input = none
+	}
+	c.args = parsed.args
+	c.options = parsed.options.clone()
+	c.repeated = parsed.repeated.clone()
+	c.flags = flags
+	a.run_found(program, cmd, mut c, listen, parent)!
+}
+
+fn write_help(mut c console.Console, text string) {
+	mut out := c.stdout_writer()
+	out.write((text + '\n').bytes()) or {}
+}
+
+// run_found runs a command whose line was read.
+fn (mut a Application) run_found(program string, cmd console.Command, mut c console.Console, listen bool, parent map[string]string) ! {
+	name := cmd.name()
+	mut base := foundation.with_unit(feature.fresh(cache.with_memos(db.track_writes(a.context()))))
+	mut parent_ctx := base
+	mut ctx := base
+	mut listening := Listening{}
+	if listen {
+		ctx, listening = listen_for_signals(ctx, cmd, mut c)
+	}
+	defer {
+		listening.stop()
+	}
 	// Every line a command logs records its name, but for a long-running
 	// one, such as serve or queue:work, whose requests and jobs tag their
 	// own lines.
@@ -56,8 +141,15 @@ fn (mut a Application) run_command_in(name string, mut c console.Console, parent
 	started := time.now()
 	traced, mut span := a.start_command_span(ctx, name, parent)
 	ctx = traced
-	ran := a.run_named(name, ctx, mut c)
-	code := ran.code
+	mut failure := a.run_one(program, cmd, ctx, mut c)
+	if err := failure {
+		if err is console.UsageError {
+			failure = reject_arguments(program, cmd, err.msg())
+		} else if listen && listening.signalled() && context_ended(ctx) && !context_ended(parent_ctx)
+			&& is_canceled(err) {
+			failure = interrupted_exit()
+		}
+	}
 	warn := fn [mut c] (msg string) {
 		c.warn(msg)
 	}
@@ -66,64 +158,67 @@ fn (mut a Application) run_command_in(name string, mut c console.Console, parent
 	} else {
 		a.wait_for_background(warn)
 	}
-	if code >= 0 {
-		a.finish_command(ctx, code, started)
-	}
-	status := if code < 0 { 1 } else { code }
+	code := if err := failure { exit_code(err) } else { 0 }
+	a.finish_command(ctx, cmd, failure, code, started)
 	if mut s := span {
-		end_command_span(mut s, status, ran.err)
+		end_command_span(mut s, code, failure)
 	}
-	return status
+	if err := failure {
+		return err
+	}
 }
 
-// Ran is how a command ended: its exit code, -1 for a command that isn't
-// defined, and its error.
-struct Ran {
-	code int
-	err  ?IError
+// interrupted_exit is a command that stopped because the process was told
+// to stop: it exits with status 130 and prints nothing more.
+fn interrupted_exit() IError {
+	return console.ExitError{
+		code: 130
+	}
 }
 
-// run_named runs a command, and returns how it ended. A command that
-// fails with a console.ExitError exits with its code, prints its error if
-// it has one, and isn't reported: it chose its status, as in the Go port.
-fn (mut a Application) run_named(name string, ctx context.Context, mut c console.Console) Ran {
-	for cmd in builtin_commands() {
-		if cmd.name() == name {
-			return Ran{
-				code: a.run_builtin(name, ctx, mut c)
+fn is_canceled(err IError) bool {
+	return err.msg() in ['context canceled', 'context deadline exceeded']
+}
+
+// run_one runs a command, and returns its failure. A built-in command
+// prints its own failure and returns its status.
+fn (mut a Application) run_one(program string, cmd console.Command, ctx context.Context, mut c console.Console) ?IError {
+	if cmd is Builtin {
+		if cmd.name == 'make:migration' && c.flag_string('create') != '' && c.flag_string('table') != '' {
+			return console.usage("argument `--create` can't be used with `--table`")
+		}
+		code := a.run_builtin(program, cmd.name, ctx, mut c)
+		if code != 0 {
+			return console.ExitError{
+				code: code
+			}
+		}
+		return none
+	}
+	mut out := CommandOutcome{}
+	run_command_recovered(cmd, ctx, mut c, mut out)
+	return out.err
+}
+
+struct CommandOutcome {
+mut:
+	err ?IError
+}
+
+// run_recovered runs a command, and makes its panic a web.PanicError, so
+// it's reported and exits with status 1, as a returned error does.
+// recover() only works directly in a defer block.
+fn run_command_recovered(cmd console.Command, ctx context.Context, mut c console.Console, mut out CommandOutcome) {
+	defer {
+		if msg := recover() {
+			out.err = web.PanicError{
+				message: '${msg}'
 			}
 		}
 	}
-	for cmd in a.commands {
-		if cmd.name() == name {
-			cmd.run(ctx, mut c) or {
-				if err is console.ExitError {
-					if inner := err.err {
-						c.error(inner.msg())
-					}
-					return Ran{
-						code: err.code
-						err:  err
-					}
-				}
-				c.error(err.msg())
-				// The console prints the error, so the report leaves the
-				// terminal's channels out and reaches the others.
-				web.report(context.with_value(ctx, printed_key, context.Any(true)), err)
-				return Ran{
-					code: 1
-					err:  err
-				}
-			}
-			return Ran{}
-		}
-	}
-	c.error('Command "${name}" is not defined. Run `list` to see the available commands.')
-	return Ran{
-		code: -1
-	}
+	mut command := cmd
+	command.run(ctx, mut c) or { out.err = err }
 }
-
 // long_running_builtins are the built-in commands that run until they're
 // stopped, as the Go port's commands with LongRunning.
 const long_running_builtins = ['serve', 'queue:work', 'schedule:work', 'reverb:start']
@@ -151,9 +246,20 @@ fn (a &Application) with_ticks(name string) bool {
 	return false
 }
 
-// finish_command logs that a command finished, with its exit code and
-// duration, at the debug level.
-fn (a &Application) finish_command(ctx context.Context, code int, started time.Time) {
+// finish_command reports the command's failure and logs that it
+// finished, with its exit code and duration, at the debug level. A command
+// that chose its status with a console.ExitError, or that stopped because
+// its context ended, didn't fail, so it isn't reported.
+fn (a &Application) finish_command(ctx context.Context, cmd console.Command, failure ?IError, code int, started time.Time) {
+	if err := failure {
+		chose := err is console.ExitError
+		stopped := context_ended(ctx) && is_canceled(err)
+		if !chose && !stopped {
+			// The console prints the error, so the report leaves the
+			// terminal's channels out and reaches the others.
+			web.report(context.with_value(ctx, printed_key, context.Any(true)), err)
+		}
+	}
 	cache.wait(ctx)
 	a.logger.in_package('laravel').debug(ctx, 'command finished', log.attr('exit_code', code), log.attr('duration_ms',
 		f64(time.since(started).microseconds()) / 1000))
@@ -176,26 +282,27 @@ fn (b Builtin) run(_ context.Context, mut _ console.Console) ! {}
 
 fn builtin_commands() []console.Command {
 	mut all := [
-		console.Command(Builtin{'serve', 'Serve the application (--host, --port)'}),
+		console.Command(Builtin{'help', 'Display help for a command'}),
 		Builtin{'list', 'List the available commands'},
-		Builtin{'route:list', 'List the registered routes'},
+		Builtin{'serve', 'Serve the application'},
+		Builtin{'reverb:start', 'Start the Reverb server'},
+		Builtin{'route:list', 'List registered routes'},
 		Builtin{'about', 'Display basic information about the application'},
-		Builtin{'migrate', 'Run the pending migrations (--seed, --seeder, --database, --force, --schema-path, --schema-only)'},
-		Builtin{'migrate:status', 'Show which migrations have run'},
-		Builtin{'migrate:fresh', 'Drop all tables and run every migration (--seed, --seeder, --database, --force, --schema-path, --schema-only)'},
-		Builtin{'schema:dump', 'Dump the database schema to a file (--database, --path, --prune, --without-migration-data)'},
-		Builtin{'db:seed', 'Run the seeders, or the one you name'},
+		Builtin{'key:generate', 'Generate an application key'},
+		Builtin{'cache:clear', 'Clear the application cache'},
+		Builtin{'cache:prune', 'Prune expired cache entries'},
+		Builtin{'migrate', 'Run the pending migrations'},
+		Builtin{'migrate:fresh', 'Drop all tables and run every migration'},
+		Builtin{'migrate:status', 'List migrations and their status'},
+		Builtin{'schema:dump', 'Dump the database schema to a file'},
+		Builtin{'db:seed', 'Seed the database'},
 		Builtin{'db:wipe', 'Drop all tables'},
-		Builtin{'make:migration', 'Create a migration (--create=table, --table=table)'},
-		Builtin{'key:generate', 'Generate an application key (--show, --force)'},
-		Builtin{'cache:clear', 'Clear the application cache (STORE: the store to clear, or CACHE_STORE\'s)'},
-		Builtin{'cache:prune', 'Prune expired cache entries (STORE: the store to prune, or CACHE_STORE\'s)'},
-		Builtin{'feature:purge', 'Delete stored feature values (FEATURES: the features to purge, or every one; --except=a,b, --except-defined)'},
-		Builtin{'reverb:start', 'Start the Reverb server (--host, --port, --path, --debug)'},
-		Builtin{'search:import', "Import a searchable model's rows into its index (MODEL: the model, such as Post; --fresh: remove every document first)"},
-		Builtin{'search:flush', "Remove all documents from a model's search index (MODEL: the model, such as Post)"},
-		Builtin{'search:index', "Create each searchable model's index and update its settings (MODEL...: the models, or every one)"},
-		Builtin{'search:delete-index', 'Delete a search index (NAME: the model, such as Post, or the index, such as posts)'},
+		Builtin{'make:migration', 'Create a migration'},
+		Builtin{'feature:purge', 'Delete stored feature values'},
+		Builtin{'search:import', "Import a searchable model's rows into its index"},
+		Builtin{'search:flush', "Remove all documents from a model's search index"},
+		Builtin{'search:index', "Create each searchable model's index and update its settings"},
+		Builtin{'search:delete-index', 'Delete a search index'},
 	]
 	for b in queue_builtins() {
 		all << console.Command(b)
@@ -209,13 +316,13 @@ fn builtin_commands() []console.Command {
 	for b in maintenance_builtins() {
 		all << console.Command(b)
 	}
-	all << console.Command(Builtin{'make:command', 'Create a command (NAME: its type, such as PrunePosts, or its name, such as posts:prune)'})
-	all << console.Command(Builtin{'make:job', 'Create a queued job (NAME: its type, such as ProcessPodcast, or orders.Fulfill for a job in the orders module)'})
-	all << console.Command(Builtin{'vendor:publish', 'Publish Laravel or package views (NAMESPACE: the views\' namespace, such as laravel; VIEW...: the views to copy, or every one)'})
+	all << console.Command(Builtin{'make:command', 'Create a command'})
+	all << console.Command(Builtin{'make:job', 'Create a queued job'})
+	all << console.Command(Builtin{'vendor:publish', 'Publish Laravel or package views'})
 	return all
 }
 
-fn (mut a Application) run_builtin(name string, ctx context.Context, mut c console.Console) int {
+fn (mut a Application) run_builtin(program string, name string, ctx context.Context, mut c console.Console) int {
 	if name.starts_with('migrate') || name.starts_with('db:') || name in ['make:migration', 'schema:dump'] {
 		return a.database_command(name, ctx, mut c)
 	}
@@ -242,26 +349,36 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 		return a.workflow_command(name, ctx, mut c)
 	}
 	match name {
-		'list' {
-			mut rows := [][]string{}
-			mut all := builtin_commands()
-			all << a.commands
-			all.sort(a.name() < b.name())
-			for cmd in all {
-				rows << [cmd.name(), cmd.description()]
+		'help' {
+			commands := a.all_commands()
+			if c.args.len == 0 {
+				c.line(listing(program, commands, c.stdout_colors()))
+				return 0
 			}
-			c.line('Laravel for V ${version}\n')
-			builtin_table(mut c, ['Command', 'Description'], rows)
+			cmd := find_command(commands, c.args[0]) or {
+				err := unknown_command(program, c.args[0])
+				if printed := printed_error(err) {
+					c.error(printed.msg())
+				}
+				return exit_code(err)
+			}
+			c.line(command_help(program, cmd, declare(cmd), c.stdout_colors()))
+		}
+		'list' {
+			c.line(listing(program, a.all_commands(), c.stdout_colors()))
 		}
 		'route:list' {
-			mut rows := [][]string{}
-			for route in a.table.routes {
-				info := route.info()
-				methods := if route.methods.len == 0 { 'ANY' } else { info.methods.join('|') }
-				rows << [methods, info.uri, info.name, route.group_name()]
+			filter := RouteFilter{
+				path:    c.flag_string('path')
+				method:  c.flag_string('method')
+				name:    c.flag_string('name')
+				handler: c.flag_string('handler')
 			}
-			builtin_table(mut c, ['Method', 'URI', 'Name', 'Group'], rows)
-			c.line('\n  Showing [${rows.len}] routes')
+			a.list_routes(mut c, filter, c.flag_bool('json'), c.flag_bool('middleware')
+				|| int(c.verbosity) >= int(console.Verbosity.verbose)) or {
+				c.error(err.msg())
+				return 1
+			}
 		}
 		'about' {
 			cfg := a.app.config
@@ -311,13 +428,9 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 			}
 		}
 		'serve' {
-			host := c.option('host', a.app.config.server.host)
-			port_text := c.option('port', a.app.config.server.port.str())
-			port := port_text.int()
-			if port.str() != port_text || port < 1 || port > 65535 {
-				c.error('The port "${port_text}" isn\'t a port between 1 and 65535.')
-				return 1
-			}
+			server := a.app.config.server
+			host := if c.flag_string('host') != '' { c.flag_string('host') } else { server.host }
+			port := if c.has_option('port') { c.option('port', '').int() } else { server.port }
 			a.serve(host, port) or {
 				c.error(err.msg())
 				return 1
@@ -344,11 +457,11 @@ fn builtin_table(mut c console.Console, headers []string, rows [][]string) {
 fn (a &Application) generate_key(mut c console.Console) ! {
 	app := a.app.config.app
 	key := crypt.generate_key(app.cipher)
-	if c.has_option('show') {
+	if c.flag_bool('show') {
 		c.line(key)
 		return
 	}
-	if app.key != '' && !c.has_option('force') {
+	if app.key != '' && !c.flag_bool('force') {
 		return error('an application key is already set; pass `--force` to replace it, which signs out every visitor and makes existing encrypted data unreadable unless the old key is in `APP_PREVIOUS_KEYS`')
 	}
 	path := os.join_path(a.app.root, '.env')

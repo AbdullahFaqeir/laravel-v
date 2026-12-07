@@ -25,6 +25,9 @@ pub:
 	// fields are the columns that route parameters name after a colon, as
 	// /posts/{post:slug} maps post to slug, for finding models.
 	fields map[string]string
+	// handler describes the handler, as route:list shows it: view,
+	// redirect to /there, inertia Pricing, or Closure for a function.
+	handler string
 }
 
 // no_limit removes a limit, for a route that reads a large body itself.

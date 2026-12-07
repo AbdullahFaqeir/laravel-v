@@ -204,24 +204,29 @@ fn (mut rt Router) redirect_with(from string, to string, status int) &Route {
 		return web.redirect(destination(to, r)).with_status(status)
 	})
 	route.redirect_to = to
+	route.action = 'redirect to ' + to
 	return route
 }
 
 // view answers GET requests with a view and its data, for a page that
 // needs no handler of its own: route.view('/about', 'about', web.nothing).
 pub fn (mut rt Router) view[T](uri string, name string, data T) &Route {
-	return rt.get(uri, fn [name, data] [T](mut r web.Request) web.Response {
+	mut route := rt.get(uri, fn [name, data] [T](mut r web.Request) web.Response {
 		return web.view(name, data)
 	})
+	route.action = 'view'
+	return route
 }
 
 // inertia answers GET requests with an Inertia page component and no
 // props, for a page that needs no handler of its own:
 // route.inertia('/about', 'About'). The route needs inertia.Middleware.
 pub fn (mut rt Router) inertia(uri string, component string) &Route {
-	return rt.get(uri, fn [component] (mut r web.Request) web.Response {
+	mut route := rt.get(uri, fn [component] (mut r web.Request) web.Response {
 		return inertia.render(component)
 	})
+	route.action = 'inertia ' + component
+	return route
 }
 
 // fallback answers requests under this router's prefix that no route and
@@ -250,6 +255,9 @@ mut:
 	route_name  string
 	own         []string // parameters this route's own where calls restrict
 	redirect_to string
+	// action describes the handler for route:list, such as view or
+	// inertia Pricing; empty for a function, which V can't name.
+	action      string
 	is_fallback bool
 	raw         bool
 	pipeline    web.Handler = unsafe { nil }
@@ -328,6 +336,7 @@ pub fn (route &Route) info() web.Route {
 		middleware: route.stack().map(web.type_name_of(it))
 		json:       route.scope.json
 		fields:     fields_of(route.uri)
+		handler:    if route.action != '' { route.action } else { 'Closure' }
 	}
 }
 

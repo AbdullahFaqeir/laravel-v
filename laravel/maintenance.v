@@ -30,7 +30,7 @@ fn down_file(app &foundation.App) string {
 
 fn maintenance_builtins() []Builtin {
 	return [
-		Builtin{'down', 'Put the application into maintenance mode (--redirect, --render, --retry, --refresh, --secret, --with-secret, --status=503)'},
+		Builtin{'down', 'Put the application into maintenance mode'},
 		Builtin{'up', 'Bring the application out of maintenance mode'},
 	]
 }
@@ -64,7 +64,7 @@ fn (a &Application) down(ctx context.Context, mut c console.Console) ! {
 		secret:   c.option('secret', '')
 		status:   int_option(c, 'status', 503)!
 	}
-	if c.has_option('with-secret') && mode.secret == '' {
+	if c.flag_bool('with-secret') && mode.secret == '' {
 		mode.secret = rand_text()
 	}
 	render := c.option('render', '')
