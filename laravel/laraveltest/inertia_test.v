@@ -290,7 +290,7 @@ fn test_flash_data_lasts_until_a_page_shows_it() {
 				return web.redirect('/posts')
 			})
 		}
-	})
+	}).without_redirects()
 
 	c.post('/posts', {}).assert_redirect('/posts')
 
@@ -321,7 +321,7 @@ fn test_inertia_visits_redirect_as_the_client_needs() {
 				return inertia.location('https://billing.example.com/portal')
 			})
 		}
-	})
+	}).without_redirects()
 	inertia_client := visit(c)
 
 	inertia_client.put('/posts/1', {}).assert_status(303).assert_header('Location', '/posts')
@@ -500,7 +500,7 @@ fn test_a_root_view_receives_its_own_data_and_a_page_may_keep_the_fragment() {
 	c.get('/plain').assert_ok().assert_see('<html class="">')
 	visit(c).get('/plain').assert_dont_see('preserveFragment')
 
-	c.post('/comments', {}).assert_redirect('/plain')
+	c.without_redirects().post('/comments', {}).assert_redirect('/plain')
 	visit(c).get('/plain').assert_json_path('preserveFragment', true)
 	visit(c).get('/plain').assert_dont_see('preserveFragment')
 }
@@ -621,7 +621,7 @@ fn test_validation_errors_reach_the_page_that_sent_the_form() {
 				return web.redirect('/')
 			})
 		}
-	})
+	}).without_redirects()
 	form := visit(c).with_header('Referer', 'http://localhost/posts/create')
 
 	form.post('/posts', {
@@ -806,7 +806,7 @@ fn test_history_encryption_and_clearing() {
 			})
 			route.inertia('/', 'Welcome')
 		}
-	})
+	}).without_redirects()
 
 	visit(c).get('/account').assert_json_path('encryptHistory', true)
 	c.post('/logout', {}).assert_redirect('/')
@@ -977,7 +977,7 @@ fn test_all_errors_sends_every_message_of_a_field() {
 					return web.redirect('/posts')
 				})
 			}
-		})
+		}).without_redirects()
 
 		visit(c).with_header('Referer', 'http://localhost/posts/create').post('/posts', {
 			'slug': 'go'
@@ -1439,7 +1439,7 @@ fn test_an_expired_inertia_form_goes_back_with_the_respond_hooks_flash() {
 			}
 		}
 	})
-	cross_site := c.with_header('Sec-Fetch-Site', 'cross-site')
+	cross_site := c.without_redirects().with_header('Sec-Fetch-Site', 'cross-site')
 
 	visit(cross_site).with_header('Referer', '/profile').patch('/profile', {
 		'_token': 'stale'

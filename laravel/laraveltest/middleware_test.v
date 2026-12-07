@@ -296,7 +296,7 @@ fn test_only_successful_reads_are_cached() {
 				return web.text('account').with_header('Cache-Control', 'private')
 			})
 		})
-	}, [])
+	}, []).without_redirects()
 
 	client.head('/pricing').assert_header('Cache-Control', 'public, max-age=3600')
 	client.post('/pricing', {}).assert_ok().assert_header_missing('Cache-Control').assert_header_missing('ETag')

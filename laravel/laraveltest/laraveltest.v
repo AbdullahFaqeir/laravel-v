@@ -20,6 +20,8 @@ import laravel.date
 import laravel.db
 import laravel.model
 import laravel.factory
+import laravel.config
+import laravel.lottery
 import laravel.hash
 import laravel.web
 
@@ -79,6 +81,13 @@ pub:
 	// temporary URLs. It runs after Options.configure, so it fakes the
 	// disks configure adds, and a name that isn't a disk fails the test.
 	fake_disks ?[]string
+	// queue names the default queue connection in place of sync, so
+	// dispatched jobs wait until a worker runs them; it replaces the
+	// default configure sets.
+	queue string
+	// lottery decides the application's lottery draws, such as the one
+	// that prunes expired sessions: lottery.always_win.
+	lottery ?lottery.Results
 }
 
 @[heap]
@@ -98,6 +107,15 @@ mut:
 	headers map[string]string
 	// contexts change every request's context, as acting_as does.
 	contexts []fn (context.Context) context.Context
+	// reported records the errors the application reports.
+	reported &Reports = unsafe { nil }
+	// stay keeps the client from following redirects.
+	stay bool
+	// failures, when set, keeps the assertions' failures instead of
+	// failing the test, for the tests of the assertions themselves.
+	failures &AssertionFailures = unsafe { nil }
+	// ip is the address requests come from, or '' for 127.0.0.1.
+	ip string
 	// disk_dirs are the directories of the disks fake_disks made.
 	disk_dirs []string
 }
@@ -296,10 +314,39 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 	if names := setup.fake_disks {
 		configured_opts = fake_disks(opts, names, faked)
 	}
+	// The client records every error the application reports, in a
+	// request or outside one, as the Go port's laraveltest does.
+	reported := &Reports{}
+	hook := configured_opts.errors.report
+	mut errors := configured_opts.errors
+	errors = web.Errors{
+		...errors
+		report: fn [reported, hook] (ctx context.Context, err IError) {
+			mut r := reported
+			r.add(err)
+			if hook != unsafe { nil } {
+				hook(ctx, err)
+			}
+		}
+	}
+	queue_name := setup.queue
+	configure := configured_opts.configure
 	mut app := laravel.new(laravel.Options{
 		...configured_opts
-		env:     env
-		testing: true
+		env:       env
+		testing:   true
+		errors:    errors
+		lottery:   setup.lottery
+		configure: fn [configure, queue_name] (mut cfg config.Config, mut env config.Env) {
+			if configure != unsafe { nil } {
+				configure(mut cfg, mut env)
+			}
+			// A queue the test names replaces the default the application
+			// configures.
+			if queue_name != '' {
+				cfg.queue.default = queue_name
+			}
+		}
 	}) or {
 		remove_faked_disks(faked.dirs)
 		return err
@@ -318,6 +365,7 @@ pub fn try_new(opts laravel.Options, setup Setup) !&Client {
 			'Sec-Fetch-Site': 'same-origin'
 		}
 		app:       app
+		reported:  reported
 		disk_dirs: faked.dirs.clone()
 		faker: base.with(fn [app_ctx] () time.Time {
 			return date.now(app_ctx)
@@ -367,7 +415,14 @@ pub fn (mut c Client) close() {
 // context returns the application's context, with the client's faker for
 // the factories it runs.
 pub fn (c &Client) context() context.Context {
-	return factory.with_faker(foundation.with_unit(feature.fresh(cache.with_memos(c.app.context()))), c.faker)
+	mut ctx := factory.with_faker(foundation.with_unit(feature.fresh(cache.with_memos(c.app.context()))),
+		c.faker)
+	// A client's contexts change it as they change its requests', as
+	// acting_as's user and on_connection's connection.
+	for change in c.contexts {
+		ctx = change(ctx)
+	}
+	return ctx
 }
 
 // swap registers a service in place of the application's T, and returns
@@ -405,7 +460,55 @@ pub:
 	ip string
 }
 
-pub fn (c &Client) request(method string, target_in string, opts RequestOptions) TestResponse {
+// request sends a request to the application and returns its response.
+// Unless the client was made with without_redirects, it follows redirects
+// to the same host, up to 10, as the Go port's test client does, and
+// returns the last response with the ones before it in its redirects: a
+// 301, 302 or 303 is followed with a GET (a HEAD stays a HEAD) without the
+// body, and a 307 or 308 only for a GET or HEAD.
+pub fn (c &Client) request(method string, target string, opts RequestOptions) TestResponse {
+	mut res := c.send_one(method, target, opts)
+	mut current_method := method.to_upper()
+	mut current_opts := opts
+	mut hops := 0
+	for !c.stay {
+		next_method, next_target := res.redirect_to(current_method) or { break }
+		if hops == max_redirects {
+			res.fail('the client followed ${max_redirects} redirects without reaching a page')
+			break
+		}
+		hops++
+		mut headers := current_opts.headers.clone()
+		for key in headers.keys() {
+			if key.to_lower() in ['content-type', 'content-length', 'cookie'] {
+				headers.delete(key)
+			}
+		}
+		current_opts = RequestOptions{
+			headers: headers
+			ip:      current_opts.ip
+		}
+		mut followed := c.send_one(next_method, next_target, current_opts)
+		mut chain := res.redirects.clone()
+		chain << TestResponse{
+			...res
+			redirects: []TestResponse{}
+		}
+		followed = TestResponse{
+			...followed
+			redirects: chain
+		}
+		res = followed
+		current_method = next_method
+	}
+	return res
+}
+
+// max_redirects is the most redirects a client follows for one request.
+const max_redirects = 10
+
+// send_one sends one request, without following a redirect.
+fn (c &Client) send_one(method string, target_in string, opts RequestOptions) TestResponse {
 	// A full URL, such as a temporary URL, is sent to its host, as Go's
 	// httptest.NewRequest does.
 	mut target := target_in
@@ -434,7 +537,15 @@ pub fn (c &Client) request(method string, target_in string, opts RequestOptions)
 		}
 	}
 	r.body = opts.body
-	r.ip = if opts.ip != '' { opts.ip } else { '127.0.0.1' }
+	r.ip = if opts.ip != '' {
+		opts.ip
+	} else if c.ip != '' {
+		c.ip
+	} else {
+		'127.0.0.1'
+	}
+	mut captured := &web.Captured{}
+	r.captured = captured
 	mut jar := c.jar
 	mut sent := jar.all()
 	for name, value in c.plain {
@@ -460,6 +571,7 @@ pub fn (c &Client) request(method string, target_in string, opts RequestOptions)
 	r.set_plain_cookies(plain)
 	r.context_changes = c.contexts.clone()
 	mut res := c.app.handle(mut r)
+	captured.answer()
 	if method.to_upper() == 'HEAD' {
 		res.body = ''
 	}
@@ -470,15 +582,29 @@ pub fn (c &Client) request(method string, target_in string, opts RequestOptions)
 		}
 	}
 	jar.keep(set)
+	sent_host := if host != '' { host } else { r.header.get(.host) or { c.app_host() } }
 	return TestResponse{
-		res:     res
-		method:  method
-		target:  target
-		cookies: set
-		ctx:     r.ctx
-		request: r
-		client:  c
+		res:      res
+		method:   method
+		target:   target
+		cookies:  set
+		ctx:      r.ctx
+		request:  r
+		client:   c
+		url:      '${if scheme != '' { scheme } else { r.scheme }}://${sent_host}${target}'
+		referer:  r.header.get(.referer) or { '' }
+		reported: captured.reported()
 	}
+}
+
+// app_host is the host of APP_URL, where a request without a Host header
+// starts its URLs.
+fn (c &Client) app_host() string {
+	if isnil(c.app) || isnil(c.app.app) {
+		return 'localhost'
+	}
+	url := c.app.app.config.app.url
+	return url.all_after('://').all_before('/')
 }
 
 pub fn (c &Client) get(target string, opts RequestOptions) TestResponse {
@@ -800,11 +926,34 @@ pub:
 	request web.Request
 	// client made the request, for reloads.
 	client &Client = unsafe { nil }
+	// redirects are the responses the client followed to reach this one,
+	// in order, starting with the response to the request the test sent.
+	redirects []TestResponse
+	// reported are the errors the request reported, in order, such as a
+	// server error or one passed to web.report.
+	reported []IError
+	// url is the URL the request was sent to, and referer the page it
+	// said it came from.
+	url     string
+	referer string
 }
 
-// cookie returns the last cookie the response set under name, its value
+// cookie returns the last cookie the response, or a redirect followed to
+// reach it, set under name, its value
 // unescaped and, when the route encrypts cookies, decrypted.
 pub fn (t TestResponse) cookie(name string) ?cookie.Cookie {
+	chain := t.chain()
+	for i := chain.len - 1; i >= 0; i-- {
+		if set := chain[i].own_cookie(name) {
+			return set
+		}
+	}
+	return none
+}
+
+// own_cookie is the last cookie this response, without the redirects
+// before it, set under name.
+fn (t TestResponse) own_cookie(name string) ?cookie.Cookie {
 	for i := t.cookies.len - 1; i >= 0; i-- {
 		set := t.cookies[i]
 		if set.name != name {
@@ -870,10 +1019,6 @@ pub fn (t TestResponse) assert_cookie_missing(name string) TestResponse {
 	return t
 }
 
-fn (t TestResponse) fail(msg string) {
-	panic('${t.method} ${t.target}: ${msg}\nbody: ${t.res.body.limit(500)}')
-}
-
 pub fn (t TestResponse) status() int {
 	return t.res.status
 }
@@ -884,194 +1029,6 @@ pub fn (t TestResponse) body() string {
 
 pub fn (t TestResponse) header(name string) string {
 	return t.res.header.get_custom(name) or { '' }
-}
-
-pub fn (t TestResponse) assert_status(code int) TestResponse {
-	if t.res.status != code {
-		t.fail('expected status ${code}, got ${t.res.status}')
-	}
-	return t
-}
-
-// assert_no_content checks for a 204 No Content with an empty body.
-pub fn (t TestResponse) assert_no_content() TestResponse {
-	if t.res.status != 204 || t.res.body != '' {
-		t.fail('want status 204 No Content with an empty body, got ${t.res.status}')
-	}
-	return t
-}
-
-pub fn (t TestResponse) assert_ok() TestResponse {
-	return t.assert_status(200)
-}
-
-pub fn (t TestResponse) assert_not_found() TestResponse {
-	return t.assert_status(404)
-}
-
-pub fn (t TestResponse) assert_redirect(to string) TestResponse {
-	if t.res.status < 300 || t.res.status >= 400 {
-		t.fail('expected a redirect, got status ${t.res.status}')
-	}
-	got := t.header('Location')
-	if to != '' && got != to && path_of(got) != to {
-		t.fail('expected a redirect to ${to}, got ${got}')
-	}
-	return t
-}
-
-// path_of returns a location without its scheme and host, as the Go port's
-// test client compares redirects: http://localhost/login is /login.
-fn path_of(location string) string {
-	scheme_end := location.index('://') or { return location }
-	rest := location[scheme_end + 3..]
-	slash := rest.index_any('/?#')
-	if slash < 0 {
-		return '/'
-	}
-	path := rest[slash..]
-	return if path.starts_with('/') { path } else { '/' + path }
-}
-
-pub fn (t TestResponse) assert_see(text string) TestResponse {
-	if !t.res.body.contains(text) {
-		t.fail('expected the body to contain "${text}"')
-	}
-	return t
-}
-
-pub fn (t TestResponse) assert_dont_see(text string) TestResponse {
-	if t.res.body.contains(text) {
-		t.fail('expected the body not to contain "${text}"')
-	}
-	return t
-}
-
-pub fn (t TestResponse) assert_header(name string, value string) TestResponse {
-	if t.header(name) != value {
-		t.fail('expected header ${name} to be "${value}", got "${t.header(name)}"')
-	}
-	return t
-}
-
-// assert_header_missing fails if the response has the header.
-pub fn (t TestResponse) assert_header_missing(name string) TestResponse {
-	values := t.res.header.custom_values(name)
-	if values.len > 0 {
-		t.fail('expected no ${name} header, got "${values.join(', ')}"')
-	}
-	return t
-}
-
-// assert_json fails unless the body is JSON that contains want, as the
-// Go port's AssertJSON: an object may have keys want doesn't name, and a
-// list items after want's. Key order and number formatting don't count.
-pub fn (t TestResponse) assert_json[T](want T) TestResponse {
-	return t.assert_json_as(want, false)
-}
-
-// assert_exact_json fails unless the body is JSON equal to want, with no
-// more keys or items, as the Go port's AssertExactJSON.
-pub fn (t TestResponse) assert_exact_json[T](want T) TestResponse {
-	return t.assert_json_as(want, true)
-}
-
-fn (t TestResponse) assert_json_as[T](want T, exact bool) TestResponse {
-	expected := json2.decode[json2.Any](json2.encode(want)) or {
-		t.fail('cannot encode the expected value: ${err}')
-		return t
-	}
-	got := json2.decode[json2.Any](t.res.body) or {
-		t.fail('the body is not valid JSON: ${err}')
-		return t
-	}
-	diff := json_difference(got, expected, '', exact)
-	if diff != '' {
-		how := if exact { 'be exactly' } else { 'contain' }
-		t.fail('want the JSON body to ${how} ${canonical(expected)}, but ${diff}')
-	}
-	return t
-}
-
-// json_difference returns how got differs from want, or '': as Go's
-// difference, keys in sorted order.
-fn json_difference(got json2.Any, want json2.Any, path string, exact bool) string {
-	if want is map[string]json2.Any {
-		if got is map[string]json2.Any {
-			mut keys := want.keys()
-			keys.sort()
-			for key in keys {
-				value := got[key] or { return '"${json_join(path, key)}" is missing' }
-				diff := json_difference(value, want[key] or { json2.Any(json2.null) }, json_join(path,
-					key), exact)
-				if diff != '' {
-					return diff
-				}
-			}
-			if !exact {
-				return ''
-			}
-			mut own := got.keys()
-			own.sort()
-			for key in own {
-				if key !in want {
-					return 'it has "${json_join(path, key)}" too'
-				}
-			}
-			return ''
-		}
-	} else if want is []json2.Any {
-		if got is []json2.Any {
-			for i, item in want {
-				if i >= got.len {
-					return '"${json_join(path, i.str())}" is missing'
-				}
-				diff := json_difference(got[i], item, json_join(path, i.str()), exact)
-				if diff != '' {
-					return diff
-				}
-			}
-			if exact && got.len > want.len {
-				return '${json_subject(path)} has ${got.len} items, not ${want.len}'
-			}
-			return ''
-		}
-	}
-	if canonical(got) == canonical(want) {
-		return ''
-	}
-	return '${json_subject(path)} is ${canonical(got)}'
-}
-
-fn json_join(path string, key string) string {
-	if path == '' {
-		return key
-	}
-	if key == '' {
-		return path
-	}
-	return path + '.' + key
-}
-
-fn json_subject(path string) string {
-	return if path == '' { 'the JSON' } else { '"${path}"' }
-}
-
-// canonical renders JSON with sorted keys so equal documents compare equal.
-fn canonical(v json2.Any) string {
-	match v {
-		map[string]json2.Any {
-			mut keys := v.keys()
-			keys.sort()
-			return '{' + keys.map(json2.encode(it) + ':' + canonical(v[it] or { json2.Any('') })).join(',') + '}'
-		}
-		[]json2.Any {
-			return '[' + v.map(canonical(it)).join(',') + ']'
-		}
-		else {
-			return json2.encode(v)
-		}
-	}
 }
 
 // faker returns the client's faker, which context carries for the
@@ -1141,28 +1098,6 @@ fn (c &Client) model_exists[M](m M) bool {
 	return true
 }
 
-// validation_errors returns a response's validation errors by field: a
-// 422's JSON errors, or the errors a redirect flashed to a bag of its
-// session.
-fn (t TestResponse) validation_errors(bag string) map[string][]string {
-	mut out := map[string][]string{}
-	if t.res.status == 422 {
-		data := json2.decode[json2.Any](t.res.body) or { return out }
-		errs := data.as_map()['errors'] or { return out }
-		for field, list in errs.as_map() {
-			out[field] = list.as_array().map(it.str())
-		}
-		return out
-	}
-	if t.res.status >= 300 && t.res.status < 400 && t.request.has_session() {
-		mut s := t.request.session()
-		for e in s.errors(bag) {
-			out[e.field] = e.messages
-		}
-	}
-	return out
-}
-
 // assert_invalid fails unless validation failed with an error for each of
 // fields, in a 422's JSON or the default bag a redirect flashed.
 pub fn (t TestResponse) assert_invalid(fields ...string) TestResponse {
@@ -1177,47 +1112,6 @@ pub fn (t TestResponse) assert_invalid_in(bag string, fields ...string) TestResp
 		t.fail("validation didn't fail")
 	} else if missing.len > 0 {
 		t.fail('validation has no error for ${missing}')
-	}
-	return t
-}
-
-// assert_json_path fails unless the JSON value at a dot path (such as
-// "data.0.name") equals want.
-pub fn (t TestResponse) assert_json_path[T](path string, want T) TestResponse {
-	expected := json2.decode[json2.Any](json2.encode(want)) or {
-		t.fail('cannot encode the expected value: ${err}')
-		return t
-	}
-	mut got := json2.decode[json2.Any](t.res.body) or {
-		t.fail('the body is not valid JSON: ${err}')
-		return t
-	}
-	if path != '' {
-		for key in path.split('.') {
-			got = match got {
-				map[string]json2.Any {
-					got[key] or {
-						t.fail('the JSON body has nothing at "${path}"')
-						return t
-					}
-				}
-				[]json2.Any {
-					i := key.int()
-					if key != i.str() || i < 0 || i >= got.len {
-						t.fail('the JSON body has nothing at "${path}"')
-						return t
-					}
-					got[i]
-				}
-				else {
-					t.fail('the JSON body has nothing at "${path}"')
-					return t
-				}
-			}
-		}
-	}
-	if canonical(got) != canonical(expected) {
-		t.fail('want "${path}" to be ${canonical(expected)}, got ${canonical(got)}')
 	}
 	return t
 }
@@ -1237,30 +1131,3 @@ pub fn (t TestResponse) assert_invalid_message_in(bag string, field string, text
 	return t
 }
 
-// assert_valid fails when validation reported errors in the default bag,
-// or, with fields, for any of them.
-pub fn (t TestResponse) assert_valid(fields ...string) TestResponse {
-	errs := t.validation_errors('')
-	if t.res.status == 422 && errs.len == 0 {
-		t.fail('validation failed with a 422 that has no JSON errors')
-	}
-	if fields.len == 0 && errs.len > 0 {
-		t.fail('want validation to pass, got ${errs}')
-	}
-	for f in fields {
-		if (errs[f] or { []string{} }).len > 0 {
-			t.fail('want ${f} to be valid, got ${errs[f]}')
-		}
-	}
-	return t
-}
-
-// assert_unauthorized fails unless the status is 401.
-pub fn (t TestResponse) assert_unauthorized() TestResponse {
-	return t.assert_status(401)
-}
-
-// assert_forbidden fails unless the status is 403.
-pub fn (t TestResponse) assert_forbidden() TestResponse {
-	return t.assert_status(403)
-}

@@ -40,7 +40,8 @@ pub fn (m EncryptCookies) handle(mut r web.Request, next web.Next) web.Response 
 	return res
 }
 
-fn (m EncryptCookies) encrypts(name string) bool {
+// encrypts reports whether the middleware encrypts the cookie name.
+pub fn (m EncryptCookies) encrypts(name string) bool {
 	return name !in m.except
 }
 

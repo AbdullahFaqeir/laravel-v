@@ -50,8 +50,12 @@ fn (mut l Lines) text() string {
 }
 
 fn logged_options(logs &Lines) laravel.Options {
+	// Outside debug mode, as the Go port's kernel tests run.
 	return laravel.Options{
 		root:   '/nonexistent-laravel-root'
+		env:    {
+			'APP_DEBUG': 'false'
+		}
 		logger: log.new(log.new_context_handler(log.new_text_handler(logs)))
 	}
 }
@@ -173,7 +177,7 @@ fn old_input_options(dont_flash []string) laravel.Options {
 
 fn test_dont_flash_keeps_fields_out_of_old_input() {
 	for path in ['/invalid', '/with-input'] {
-		c := new(old_input_options(['card.number']), Setup{})
+		c := new(old_input_options(['card.number']), Setup{}).without_redirects()
 		c.with_header('Sec-Fetch-Site', 'same-origin').post(path, {
 			'name':         'Taylor'
 			'card[number]': '4242'
@@ -186,7 +190,7 @@ fn test_dont_flash_keeps_fields_out_of_old_input() {
 
 fn test_dont_flash_handles_lists_wildcards_and_nested_passwords() {
 	for path in ['/invalid', '/with-input'] {
-		c := new(old_input_options(['cards.0.number', 'cards.*.cvv', 'tokens.*']), Setup{})
+		c := new(old_input_options(['cards.0.number', 'cards.*.cvv', 'tokens.*']), Setup{}).without_redirects()
 		c.with_header('Sec-Fetch-Site', 'same-origin').post(path, {
 			'user[email]':                 'taylor@laravel.com'
 			'user[password]':              'secret-nested'

@@ -258,7 +258,12 @@ fn test_method_spoofing() {
 }
 
 fn test_errors_hide_details_unless_debug() {
-	c := new(options())
+	c := new(laravel.Options{
+		...options()
+		env: {
+			'APP_DEBUG': 'false'
+		}
+	})
 	c.get('/boom').assert_status(500).assert_see('Server Error').assert_dont_see('index')
 	c.get_json('/broken').assert_status(500).assert_exact_json({
 		'message': 'Server Error'

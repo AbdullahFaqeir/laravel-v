@@ -134,6 +134,14 @@ fn report_request(r &Request, err IError) {
 // write_report logs err, and passes it to the application's report hook,
 // unless the application ignores it.
 fn write_report(ctx context.Context, err IError, request_attrs []log.Attr, attrs []log.Attr) {
+	// A test's request records what it reports, unless the application
+	// ignores it, as the Go port's Kernel.report.
+	if ctx is &Request {
+		if !isnil(ctx.captured) && log.reports(ctx, err) {
+			mut captured := ctx.captured
+			captured.record(err)
+		}
+	}
 	mut all := request_attrs.clone()
 	all << attrs
 	all << log.attr('type', err.type_name())

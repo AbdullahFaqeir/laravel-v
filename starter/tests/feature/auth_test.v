@@ -131,8 +131,7 @@ fn test_a_reset_password_link_can_be_requested() {
 	client.get('/forgot-password').assert_ok()
 	client.post('/forgot-password', {
 		'email': user.email
-	}).assert_redirect('/forgot-password')
-	client.get('/forgot-password').assert_prop('status', 'A reset link will be sent if the account exists.')
+	}).assert_redirect('/forgot-password').assert_prop('status', 'A reset link will be sent if the account exists.')
 
 	sent := fake.queued[auth.ResetPasswordEmail]()
 	assert sent.len == 1
@@ -157,8 +156,7 @@ fn test_the_password_can_be_reset_with_a_valid_token() {
 		'email':                 user.email
 		'password':              'new-password'
 		'password_confirmation': 'new-password'
-	}).assert_redirect('/login')
-	client.get('/login').assert_prop('status', 'Your password has been reset.')
+	}).assert_redirect('/login').assert_prop('status', 'Your password has been reset.')
 
 	client.post('/login', {
 		'email':    user.email
@@ -188,7 +186,9 @@ fn test_the_email_verification_screen_renders() {
 fn test_an_email_can_be_verified() {
 	client := tests.new(laraveltest.Setup{})
 	fake := mailtest.new(client.context())
-	client.post('/register', {
+	// Without following the redirect, so the dashboard keeps no intended
+	// URL and verifying redirects to the dashboard with ?verified=1.
+	client.without_redirects().post('/register', {
 		'name':                  'Test User'
 		'email':                 'test@example.com'
 		'password':              'password'
@@ -226,8 +226,8 @@ fn test_a_new_verification_link_can_be_sent() {
 	browser := client.acting_as(user)
 
 	browser.get('/verify-email').assert_ok()
-	browser.post('/email/verification-notification', {}).assert_redirect('/verify-email')
-	browser.get('/verify-email').assert_prop('status', 'verification-link-sent')
+	browser.post('/email/verification-notification', {}).assert_redirect('/verify-email').assert_prop('status',
+		'verification-link-sent')
 	assert fake.queued[auth.VerificationEmail]().len == 1
 }
 

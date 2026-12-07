@@ -18,6 +18,7 @@ import laravel.event
 import laravel.feature
 import laravel.head
 import laravel.log
+import laravel.lottery
 import laravel.httpclient
 import laravel.mail
 import laravel.notification
@@ -261,6 +262,10 @@ pub:
 	// store, for SESSION_DRIVER to name; one with the name of a built-in
 	// driver, such as file, replaces it.
 	session_stores map[string]session.Store
+	// lottery decides the application's lottery draws, such as the one
+	// that prunes expired sessions, in place of chance: tests pass
+	// lottery.always_win or lottery.fix(true, false).
+	lottery ?lottery.Results
 	// errors customizes how the application reports and renders errors:
 	// hooks that ignore some, send them to an error tracker, render a
 	// response of their own or change every error response, and input
@@ -299,6 +304,9 @@ pub mut:
 	// searcher holds the searchable models, when the application could
 	// build it.
 	searcher ?&search.Searcher
+	// web_middleware is the web group's middleware, which a test client
+	// reads to seed a session.
+	web_middleware []web.Middleware
 	// view_namespaces are the namespaces of views that vendor:publish
 	// copies from.
 	view_namespaces map[string]view.Source
@@ -349,6 +357,23 @@ pub fn find_root() string {
 	return start
 }
 
+// test_fallbacks are the variables a test's application gets when neither
+// the environment nor the test sets them, as the Go port's testFallbacks.
+const test_fallbacks = {
+	'APP_DEBUG':            'true'
+	'BCRYPT_ROUNDS':        '4'
+	'BROADCAST_CONNECTION': 'discard'
+	'CACHE_STORE':          'memory'
+	'FEATURE_STORE':        'memory'
+	'INERTIA_SSR':          'false'
+	'MAIL_MAILER':          'log'
+	'OTEL_SDK_DISABLED':    'true'
+	'QUEUE_CONNECTION':     'sync'
+	'SESSION_DRIVER':       'memory'
+	'SMS_SENDER':           'log'
+	'WORKFLOW_STORE':       'memory'
+}
+
 // new builds the application and checks it. Problems such as invalid
 // environment variables or conflicting routes are all reported together.
 //
@@ -367,12 +392,18 @@ pub fn new(opts Options) !&Application {
 			'APP_KEY': crypt.generate_key(.aes_256_cbc)
 		})
 	}
-	if opts.testing && env.lookup('BCRYPT_ROUNDS') == none {
-		// Hashing is slow on purpose; tests hash with bcrypt's fewest
-		// rounds, as the Go port's do.
-		env.with({
-			'BCRYPT_ROUNDS': '4'
-		})
+	if opts.testing {
+		// A test gets fast, in-memory stores and the log mailer and texter
+		// for what neither the environment nor the test sets, as the Go
+		// port's laraveltest does; hashing, slow on purpose, uses bcrypt's
+		// fewest rounds.
+		for name, value in test_fallbacks {
+			if env.lookup(name) == none {
+				env.with({
+					name: value
+				})
+			}
+		}
 	}
 	mut cfg := config.from_env(mut env)
 	for provider in opts.providers {
@@ -740,6 +771,9 @@ pub fn new(opts Options) !&Application {
 		ignore: error_hooks.ignore
 		report: error_hooks.report
 	})
+	if results := opts.lottery {
+		bg = lottery.with_results(bg, results)
+	}
 	bg = cache.with_caches(bg, caches)
 	bg = mail.with_mailers(bg, mailers)
 	bg = notification.with_notifier(bg, notifier)
@@ -820,6 +854,7 @@ pub fn new(opts Options) !&Application {
 		redis:      redis_connections
 		searcher:   searcher
 		view_namespaces: view_namespaces
+		web_middleware:  m.web.clone()
 	}
 	holder.app = application
 	return application

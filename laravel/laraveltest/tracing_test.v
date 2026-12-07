@@ -484,6 +484,7 @@ fn test_the_otlp_exporter_sends_sampled_spans_when_the_app_closes() {
 		root:   '/nonexistent-laravel-root'
 		env:    {
 			'APP_NAME':                          'Storefront'
+			'OTEL_SDK_DISABLED':                 'false'
 			'OTEL_EXPORTER_OTLP_ENDPOINT':       'http://127.0.0.1:${port}/'
 			'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=secret'
 			'OTEL_RESOURCE_ATTRIBUTES':          'deployment.environment.name=production'

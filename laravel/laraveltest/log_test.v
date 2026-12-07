@@ -177,14 +177,14 @@ fn without_keys(v json2.Any, keys ...string) string {
 	for k in keys {
 		m.delete(k)
 	}
-	return sorted_json(json2.Any(m))
+	return log_sorted_json(json2.Any(m))
 }
 
-fn sorted_json(v json2.Any) string {
+fn log_sorted_json(v json2.Any) string {
 	if v is map[string]json2.Any {
 		mut keys := v.keys()
 		keys.sort()
-		return '{' + keys.map('"${it}":${sorted_json(v[it] or { json2.Any(json2.null) })}').join(',') + '}'
+		return '{' + keys.map('"${it}":${log_sorted_json(v[it] or { json2.Any(json2.null) })}').join(',') + '}'
 	}
 	return v.json_str()
 }

@@ -75,6 +75,8 @@ pub mut:
 	header   http.Header
 	body     string
 	ip       string
+	// captured records the errors the request reports, for a test client.
+	captured &Captured = unsafe { nil }
 mut:
 	params     map[string]string
 	route_info Route

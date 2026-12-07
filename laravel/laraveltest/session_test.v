@@ -17,9 +17,12 @@ struct CartBody {
 }
 
 fn cart_options(stack []web.Middleware, env map[string]string) laravel.Options {
+	// The stacks keep sessions in the cookie unless the test names a
+	// driver.
 	mut all := {
-		'APP_KEY': session_test_key
-		'APP_ENV': 'testing'
+		'APP_KEY':        session_test_key
+		'APP_ENV':        'testing'
+		'SESSION_DRIVER': 'cookie'
 	}
 	for k, v in env {
 		all[k] = v
@@ -87,7 +90,7 @@ fn test_sessions_last_across_requests_on_every_driver() {
 	for name, store in drivers {
 		c := new(cart_options([web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{
 			store: store
-		}], {}))
+		}], {})).without_redirects()
 		first := c.post('/api/cart', {
 			'items': '3'
 		}).assert_redirect('/cart')
@@ -198,12 +201,13 @@ fn test_a_session_too_large_for_a_cookie_fails() {
 	new(cart_options([web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{}], {})).post('/api/cart',
 		large).assert_status(500)
 	new(cart_options([web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{}], {
-		'APP_ENV': 'production'
+		'APP_ENV':   'production'
+		'APP_DEBUG': 'false'
 	})).with_header('Host', 'localhost').post('/api/cart', large).assert_redirect('/cart')
 }
 
 fn test_old_input_never_keeps_passwords() {
-	c := new(cart_options([web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{}], {}))
+	c := new(cart_options([web.Middleware(middleware.EncryptCookies{}), middleware.StartSession{}], {})).without_redirects()
 	c.post('/api/register', {
 		'email':                 'taylor@example.com'
 		'password':              'secret'

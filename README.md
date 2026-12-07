@@ -2063,6 +2063,53 @@ rather than bytes. `laravel.date` has the calendar helpers: `is_past`,
 `add_years`, `today_in` and `duration_for_humans`. The Go port's
 str_test.go and calendar tests are ported.
 
+## Phase 6 gate: the test client
+
+The test client follows redirects to the same host, as the Go port's
+does: up to 10, a 301, 302 or 303 with a GET and a 307 or 308 only for a
+GET or HEAD, keeping the responses it passed in `redirects`.
+`assert_redirect`, `assert_redirect_contains`, `assert_redirect_to_route`,
+`assert_redirect_to_signed_route` and `assert_redirect_back` (with
+`client.from(page)`) check the response to the request the test sent,
+and the assertions after them check the page it reached;
+`client.without_redirects()` returns redirects as they are. A status
+assertion on a followed redirect says so.
+
+Responses gained the Go port's other assertions: every status
+(`assert_created`, `assert_unprocessable`, `assert_too_many_requests`,
+`assert_successful`, `assert_client_error`...), `assert_header_present`,
+`assert_header_contains`, `assert_download`, `assert_see_in_order`,
+`assert_see_html`, the session's (`assert_session_has`,
+`assert_session_where`, `assert_session_has_input`...), who is logged in
+(`assert_authenticated`, `assert_authenticated_as`, `assert_guest`), the
+error a response was rendered from and the errors a request reported
+(`assert_error`, `assert_error_where`, `assert_reported`,
+`assert_reported_where`, `assert_nothing_reported`), `assert_renders`,
+`assert_inertia_matches`, `prop[T]`, `flash[T]` and `json[T]`. JSON has
+`assert_similar_json`, `assert_json_path_where`,
+`assert_json_missing_path`, `assert_json_count`, `assert_json_fragment`,
+`assert_json_missing`, `assert_json_structure` and
+`assert_exact_json_structure`, and `assert_json_matches` checks a body
+with fluent assertions (`has`, `missing`, `equals`, `where`, `contains`,
+`count`, `scope`, `first`, `each`, `etc`) that must check every key. A
+failed assertion says what the response was: the redirects followed, its
+status, its body, its validation errors and the error it was rendered
+from.
+
+The client gained `with_ip`, `with_session`, `put_json`, `patch_json`,
+`delete_json`, `post_body`, `put_body`, `patch_body`, `route`,
+`signed_route`, `temporary_signed_route`, `tick`, `attempt`,
+`on_connection`, and `assert_reported` and `assert_nothing_reported` for
+what the application reported anywhere in the test; `fake_file` and
+`fake_image` make uploads, and `Setup.queue` and `Setup.lottery` name the
+default queue and decide lottery draws (`Options.lottery`). A test's
+application gets the Go port's test defaults for what the environment
+doesn't set: debug on, memory cache, sessions, feature flags and
+workflows, the sync queue, the log mailer and texter, no broadcasting,
+no tracing export and bcrypt's fewest rounds. The Go port's webtest
+tests and its laraveltest session, tick and queue tests are ported to
+`laraveltest/webtest_test.v`.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2246,5 +2293,13 @@ A few things differ, because of what V allows:
   location; `date.zoned(t, loc).wall` gives a zone's wall clock to work
   on, and `date.to_utc` turns the result back. `excerpt` returns none
   for Go's false.
+- A failed test assertion panics, as V's tests stop at a failure, where
+  Go's reports it and goes on. Expected JSON is written as V values
+  compared as their JSON; a structure for `assert_json_structure` is
+  written as JSON (`'{"data": {"*": ["id"]}}'`), since a V list can't
+  mix names and maps. `assert_error` and `assert_reported` match an
+  error of the target's type with its message, through the errors it
+  wraps, for Go's errors.Is; `with_session` takes `json2.Any` values.
+  Route parameters are a map (`{'order': '42'}`).
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

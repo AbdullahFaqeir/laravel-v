@@ -4,6 +4,7 @@ import laravel.foundation
 import laravel.head
 import laravel.jinja
 import laravel.log
+import laravel.session
 import laravel.validation
 
 // ViewState is what a view response renders: the view, its data, the
@@ -26,6 +27,11 @@ pub:
 	name      string
 	data      jinja.Value
 	fragments []string
+mut:
+	// state is how the view rendered, and session a copy of the session
+	// when it did, for a test that renders it again.
+	state   &ViewState = unsafe { nil }
+	session ?string
 }
 
 // nothing is the data of a view that needs none: web.view('about', web.nothing).
@@ -49,10 +55,19 @@ pub fn view[T](name string, data T) Response {
 	mut res := html('')
 	res.view = state
 	return res.then(fn [state] (mut r Request, mut res Response) ! {
+		mut copy := ?string(none)
+		// A test renders the view again after the session has dropped its
+		// flash data, so it renders with the session as it is now.
+		if !isnil(r.captured) && r.has_session() {
+			mut current := r.sess
+			copy = current.id() + '\n' + current.encode()
+		}
 		r.rendered = RenderedView{
 			name:      state.name
 			data:      state.data
 			fragments: state.fragments.clone()
+			state:     state
+			session:   copy
 		}
 		res.body = r.render_view(state)!
 	})
@@ -169,6 +184,32 @@ fn (mut r Request) render_view(state &ViewState) !string {
 		errors:     errors
 		errors_bag: bag
 	})
+}
+
+// no_view is the error of rerender for a request that rendered no view.
+pub const no_view = error('web: the request rendered no view')
+
+// rerender renders the named view with data as the request rendered its
+// view: with its fragments, its markup and errors, and its session as it
+// was, for a test's assert_renders, as the Go port's Request.Rerender.
+pub fn (mut r Request) rerender[T](name string, data T) !string {
+	rendered := r.rendered or { return no_view }
+	if isnil(rendered.state) {
+		return no_view
+	}
+	mut state := &ViewState{
+		...*rendered.state
+		name: name
+		data: jinja.to_value(data)
+	}
+	saved := r.sess
+	if copy := rendered.session {
+		r.sess = session.new(copy.all_before('\n'), copy.all_after('\n'))
+	}
+	defer {
+		r.sess = saved
+	}
+	return r.render_view(state)
 }
 
 // render_view_named renders a view for the request with data, as a

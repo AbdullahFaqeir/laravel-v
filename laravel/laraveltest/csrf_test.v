@@ -16,8 +16,11 @@ const csrf_test_key = 'base64:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE='
 fn csrf_options(stack []web.Middleware, key string) laravel.Options {
 	return laravel.Options{
 		root:      os.temp_dir()
+		// The stacks start sessions that the cookie keeps.
 		env:       {
-			'APP_ENV': 'testing'
+			'APP_ENV':        'testing'
+			'APP_DEBUG':      'false'
+			'SESSION_DRIVER': 'cookie'
 		}
 		configure:  fn [key] (mut cfg config.Config, mut _ config.Env) {
 			cfg.app.key = key

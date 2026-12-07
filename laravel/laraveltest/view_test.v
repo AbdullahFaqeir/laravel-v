@@ -189,8 +189,8 @@ fn test_errors_and_form_errors_work_without_guards_when_empty_or_partial() {
 		}
 	}, Setup{})
 	c.get('/account').assert_ok().assert_see('e=0|fe=0|fl=0|fr=0|el=|en=|ei=|fle=|flp=|fre=|fli=|len=0/0/0|fn=/')
-	c.post('/login', {}).assert_redirect('/account')
-	c.get('/account').assert_ok().assert_see('e=0|fe=1|fl=1|fr=0|el=|en=|ei=|fle=Wrong password.;|flp=|fre=|fli=email=1;|len=0/1/1|fn=Wrong password./')
+	// The client follows the redirect to the page, which reads them.
+	c.post('/login', {}).assert_redirect('/account').assert_ok().assert_see('e=0|fe=1|fl=1|fr=0|el=|en=|ei=|fle=Wrong password.;|flp=|fre=|fli=email=1;|len=0/1/1|fn=Wrong password./')
 }
 
 struct NamedUser {
@@ -454,8 +454,8 @@ fn test_views_read_the_session() {
 			}
 		}
 	}, Setup{})
-	c.post('/save', {}).assert_redirect('/status')
-	assert c.get('/status').body() == '[Saved!]'
+	// The client follows the redirect to the page that shows the flash.
+	assert c.post('/save', {}).assert_redirect('/status').body() == '[Saved!]'
 	assert c.get('/status').body() == ''
 }
 
@@ -558,6 +558,10 @@ fn test_error_pages_are_the_applications_views_when_it_has_them() {
 	defer { os.rmdir_all(root) or {} }
 	c := new(laravel.Options{
 		root:   root
+		// Outside debug mode, where errors render the application's views.
+		env:    {
+			'APP_DEBUG': 'false'
+		}
 		routes: laravel.Routes{
 			web: fn (mut route routing.Router, _ &config.Config) {
 				route.get('/missing', fn (mut r web.Request) web.Response {
@@ -754,8 +758,8 @@ fn test_old_input_fills_forms_again_without_passwords() {
 		'email':    'taylor@example.com'
 		'password': ''
 	})
-	res.assert_redirect('/profile')
-	assert c.get('/profile').body() == '[taylor@example.com][][x][The password field is required.]'
+	// The client follows the redirect back to the form, which reads the old input.
+	assert res.assert_redirect('/profile').body() == '[taylor@example.com][][x][The password field is required.]'
 }
 
 const button_component = '{% macro button(variant="primary", attrs={}) -%}<button {{ attributes(attrs).merge(type="button", class=["btn", {"btn-primary": variant == "primary", "btn-ghost": variant == "ghost"}]) }}>{{ caller() }}</button>{%- endmacro %}'

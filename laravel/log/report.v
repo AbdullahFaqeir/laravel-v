@@ -37,6 +37,12 @@ pub fn reporter_from(ctx context.Context) ?&Reporter {
 
 // reports reports whether err is reported: a fault the application
 // doesn't ignore.
+// reports reports whether ctx's reporter reports err: always, without one.
+pub fn reports(ctx context.Context, err IError) bool {
+	reporter := reporter_from(ctx) or { return true }
+	return reporter.reports(err)
+}
+
 pub fn (r &Reporter) reports(err IError) bool {
 	if r.fault != unsafe { nil } && !r.fault(err) {
 		return false
