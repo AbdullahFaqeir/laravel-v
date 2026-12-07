@@ -569,7 +569,21 @@ fn fill_join[T](mut m T, row db.Row) ! {
 }
 
 // join_value reads a join row from the columns a query named for it.
+//
+// V instantiates it for each struct-like field type that fill_join's
+// comptime loop meets, an option of a model in another module among them
+// (a relationship such as `user ?&models.User`), where it is never called.
+// Such a J has no zero value to fill, so it fails instead of compiling
+// db.fill for it.
 fn join_value[J](_ J, row db.Row) !J {
+	$if J is $option {
+		return error('model: a join row can\'t be an option')
+	} $else {
+		return join_row[J](row)
+	}
+}
+
+fn join_row[J](row db.Row) !J {
 	mut columns := []string{}
 	mut values := []db.Value{}
 	for i, column in row.columns {

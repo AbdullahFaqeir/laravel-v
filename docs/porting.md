@@ -15,7 +15,7 @@ application, the application travels in a `context.Context`, and commands,
 migrations and seeders are explicit lists. It has Laravel's service
 container and service providers, built the way the Rust port
 ([laravel/rust-framework](https://github.com/laravel/rust-framework))
-builds them; see "The service container" below.
+builds them; see [Service Container](container.md).
 
 The guides in this directory describe how to use the framework. This
 page is the record of how it was built: what each phase brought, what
