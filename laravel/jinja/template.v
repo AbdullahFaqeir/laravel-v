@@ -10,10 +10,12 @@ pub:
 	blocks              map[string]&Instructions
 	buffer_size_hint    int
 	initial_auto_escape AutoEscape
+	syntax              SyntaxConfig
+	unicode             bool
 }
 
-fn new_compiled_template(name string, source string, ws WhitespaceConfig, auto_escape AutoEscapeFn) !&CompiledTemplate {
-	ast := parse(source, name, ws) or {
+fn new_compiled_template(name string, source string, cfg ParseConfig, auto_escape AutoEscapeFn) !&CompiledTemplate {
+	ast := parse_with(source, name, cfg) or {
 		mut e := as_template_error(err)
 		if e.debug_info == none {
 			e.debug_info = &DebugInfo{
@@ -31,6 +33,8 @@ fn new_compiled_template(name string, source string, ws WhitespaceConfig, auto_e
 		blocks:              blocks
 		buffer_size_hint:    hint
 		initial_auto_escape: auto_escape(name)
+		syntax:              cfg.syntax
+		unicode:             cfg.unicode
 	}
 }
 
@@ -72,7 +76,10 @@ fn (t &Template) eval(ctx Value, mut out Output) !(Value, &State) {
 // undeclared_variables lists the variables the template reads that it
 // doesn't set.
 pub fn (t &Template) undeclared_variables(nested bool) []string {
-	ast := parse(t.source(), t.name(), WhitespaceConfig{}) or { return [] }
+	ast := parse_with(t.source(), t.name(), ParseConfig{
+		syntax:  t.compiled.syntax
+		unicode: t.compiled.unicode
+	}) or { return [] }
 	return find_undeclared(ast, nested)
 }
 

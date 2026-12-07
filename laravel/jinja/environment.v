@@ -27,13 +27,22 @@ pub mut:
 	debug                   bool = true
 	recursion_limit         int  = max_recursion_depth
 	ws_config               WhitespaceConfig
+	// syntax is the templates' syntax; see set_syntax.
+	syntax SyntaxConfig
+	// unicode lets identifiers be Unicode (XID_Start then XID_Continue)
+	// and compares strings with case ignored by Unicode's case folding, as
+	// MiniJinja's unicode feature. Off by default, as in MiniJinja.
+	unicode bool
 	default_auto_escape     AutoEscapeFn = default_auto_escape_callback
 	formatter               FormatterFn  = unsafe { nil }
 	unknown_method_callback ?UnknownMethodFn
 	path_join_callback      ?PathJoinFn
 	loader                  ?LoaderFn
 mut:
-	templates map[string]&CompiledTemplate
+	// fuel_limit limits how many instructions a render may run; see
+	// set_fuel.
+	fuel_limit ?u64
+	templates  map[string]&CompiledTemplate
 	// mu guards templates, so one environment may render for several
 	// threads, each loading the templates it needs.
 	mu &sync.RwMutex = sync.new_rwmutex()
@@ -70,7 +79,7 @@ pub fn default_auto_escape_callback(name string) AutoEscape {
 
 // add_template compiles a template and keeps it under a name.
 pub fn (mut e Environment) add_template(name string, source string) ! {
-	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	t := new_compiled_template(name, source, e.parse_config(), e.default_auto_escape)!
 	e.mu.lock()
 	e.templates[name] = t
 	e.mu.unlock()
@@ -125,7 +134,7 @@ pub fn (mut e Environment) get_template(name string) !&Template {
 	if !found {
 		return new_not_found(name)
 	}
-	compiled := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	compiled := new_compiled_template(name, source, e.parse_config(), e.default_auto_escape)!
 	// Another thread may have loaded it meanwhile; the first one stays.
 	e.mu.lock()
 	t := e.templates[name] or {
@@ -141,7 +150,7 @@ pub fn (mut e Environment) get_template(name string) !&Template {
 
 // template_from_named_str compiles a template that isn't kept.
 pub fn (e &Environment) template_from_named_str(name string, source string) !&Template {
-	t := new_compiled_template(name, source, e.ws_config, e.default_auto_escape)!
+	t := new_compiled_template(name, source, e.parse_config(), e.default_auto_escape)!
 	return &Template{
 		env:      unsafe { e }
 		compiled: t
@@ -194,9 +203,33 @@ fn (e &Environment) join_template_path(name string, parent string) string {
 	return name
 }
 
+fn (e &Environment) parse_config() ParseConfig {
+	return ParseConfig{
+		syntax:  e.syntax
+		ws:      e.ws_config
+		unicode: e.unicode
+	}
+}
+
+// set_syntax sets the syntax of templates added or loaded from now on.
+pub fn (mut e Environment) set_syntax(syntax SyntaxConfig) {
+	e.syntax = syntax
+}
+
+// set_fuel limits how many instructions each render may run, none for no
+// limit, as MiniJinja's. A render that runs out fails with out_of_fuel.
+pub fn (mut e Environment) set_fuel(fuel ?u64) {
+	e.fuel_limit = fuel
+}
+
+// fuel is the fuel each render gets, if limited.
+pub fn (e &Environment) fuel() ?u64 {
+	return e.fuel_limit
+}
+
 // compile_expression compiles an expression, such as `user.age > 18`.
 pub fn (e &Environment) compile_expression(expr string) !&Expression {
-	ast := parse_expr(expr) or {
+	ast := parse_expr_with(expr, e.unicode) or {
 		mut te := as_template_error(err)
 		te.debug_info = &DebugInfo{
 			template_source: expr
@@ -292,7 +325,7 @@ pub fn (e &Environment) empty_state() &State {
 // undeclared_variables lists the variables the expression reads, with
 // their attribute paths when nested.
 pub fn (x &Expression) undeclared_variables(nested bool) []string {
-	expr := parse_expr(x.instructions.source) or { return [] }
+	expr := parse_expr_with(x.instructions.source, x.env.unicode) or { return [] }
 	return find_undeclared(EmitExprStmt{
 		expr: expr
 	}, nested)
@@ -309,6 +342,9 @@ pub fn (e &Environment) clone() &Environment {
 		debug:                   e.debug
 		recursion_limit:         e.recursion_limit
 		ws_config:               e.ws_config
+		syntax:                  e.syntax
+		unicode:                 e.unicode
+		fuel_limit:              e.fuel_limit
 		default_auto_escape:     e.default_auto_escape
 		formatter:               e.formatter
 		unknown_method_callback: e.unknown_method_callback

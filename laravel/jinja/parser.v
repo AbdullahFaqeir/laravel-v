@@ -42,9 +42,11 @@ mut:
 	last_span Span
 }
 
-fn new_token_stream(source string, filename string, in_expr bool, ws WhitespaceConfig) TokenStream {
+fn new_token_stream(source string, filename string, in_expr bool, cfg ParseConfig) TokenStream {
+	mut tokenizer := new_tokenizer(source, filename, in_expr, cfg.syntax, cfg.ws)
+	tokenizer.unicode = cfg.unicode
 	mut s := TokenStream{
-		tokenizer: new_tokenizer(source, filename, in_expr, ws)
+		tokenizer: tokenizer
 	}
 	s.advance()
 	return s
@@ -112,9 +114,9 @@ mut:
 	depth    int
 }
 
-fn new_parser(source string, filename string, in_expr bool, ws WhitespaceConfig) Parser {
+fn new_parser(source string, filename string, in_expr bool, cfg ParseConfig) Parser {
 	return Parser{
-		stream: new_token_stream(source, filename, in_expr, ws)
+		stream: new_token_stream(source, filename, in_expr, cfg)
 	}
 }
 
@@ -1495,13 +1497,34 @@ fn (mut p Parser) subparse(end_check fn (t Token) bool) ![]Stmt {
 }
 
 // parse parses a template.
-pub fn parse(source string, filename string, ws WhitespaceConfig) !Stmt {
-	mut p := new_parser(source, filename, false, ws)
+pub fn parse(source string, filename string, syntax SyntaxConfig, ws WhitespaceConfig) !Stmt {
+	return parse_with(source, filename, ParseConfig{
+		syntax: syntax
+		ws:     ws
+	})
+}
+
+// ParseConfig is how templates are read: their syntax, whitespace, and
+// whether identifiers may be Unicode.
+struct ParseConfig {
+	syntax  SyntaxConfig
+	ws      WhitespaceConfig
+	unicode bool
+}
+
+fn parse_with(source string, filename string, cfg ParseConfig) !Stmt {
+	mut p := new_parser(source, filename, false, cfg)
 	return p.parse()
 }
 
 // parse_expr parses an expression on its own.
 pub fn parse_expr(source string) !Expr {
-	mut p := new_parser(source, '<expression>', true, WhitespaceConfig{})
+	return parse_expr_with(source, false)
+}
+
+fn parse_expr_with(source string, unicode bool) !Expr {
+	mut p := new_parser(source, '<expression>', true, ParseConfig{
+		unicode: unicode
+	})
 	return p.parse_standalone_expr()
 }

@@ -339,12 +339,17 @@ fn filter_replace(mut state State, args []Value) !Value {
 
 // cmp_helper compares for sorting, case-insensitively for strings unless
 // case_sensitive.
-fn cmp_helper(a Value, b Value, case_sensitive bool, reverse bool) int {
+fn cmp_helper(a Value, b Value, case_sensitive bool, reverse bool, fold bool) int {
 	mut ordering := 0
 	if !case_sensitive {
 		if sa := a.as_str() {
 			if sb := b.as_str() {
-				ordering = cmp_strings(sa.to_lower_ascii(), sb.to_lower_ascii())
+				// With unicode on, by Unicode's case folding, as unicase.
+				ordering = if fold {
+					compare_folded(sa, sb)
+				} else {
+					cmp_strings(sa.to_lower_ascii(), sb.to_lower_ascii())
+				}
 				return if reverse { -ordering } else { ordering }
 			}
 		}
@@ -391,6 +396,7 @@ fn stable_sort[T](mut items []T, cmp fn (a T, b T) int) {
 }
 
 fn filter_dictsort(mut state State, args []Value) !Value {
+	fold_unicode := state.env.unicode
 	mut a := new_args(args, true)
 	v := a.value()!
 	a.done()!
@@ -404,11 +410,11 @@ fn filter_dictsort(mut state State, args []Value) !Value {
 	reverse := kwargs.get_bool_or('reverse', false)!
 	o := v.as_object() or { return error_of(.invalid_operation) }
 	mut pairs := object_try_iter_pairs(o) or { []Pair{} }
-	stable_sort(mut pairs, fn [by_value, case_sensitive, reverse] (x Pair, y Pair) int {
+	stable_sort(mut pairs, fn [by_value, case_sensitive, reverse, fold_unicode] (x Pair, y Pair) int {
 		return if by_value {
-			cmp_helper(x.value, y.value, case_sensitive, reverse)
+			cmp_helper(x.value, y.value, case_sensitive, reverse, fold_unicode)
 		} else {
-			cmp_helper(x.key, y.key, case_sensitive, reverse)
+			cmp_helper(x.key, y.key, case_sensitive, reverse, fold_unicode)
 		}
 	})
 	kwargs.assert_all_used()!
@@ -820,6 +826,7 @@ fn min_max(mut state State, args []Value, dir int) !Value {
 }
 
 fn filter_sort(mut state State, args []Value) !Value {
+	fold_unicode := state.env.unicode
 	mut a := new_args(args, true)
 	value := a.value()!
 	a.done()!
@@ -839,22 +846,22 @@ fn filter_sort(mut state State, args []Value) !Value {
 			}
 		}
 		if keys.len > 1 {
-			stable_sort(mut items, fn [keys, case_sensitive, reverse] (x Value, y Value) int {
+			stable_sort(mut items, fn [keys, case_sensitive, reverse, fold_unicode] (x Value, y Value) int {
 				ka := from_seq(keys.map(x.get_path_or_default(it, undefined)))
 				kb := from_seq(keys.map(y.get_path_or_default(it, undefined)))
-				return cmp_helper(ka, kb, case_sensitive, reverse)
+				return cmp_helper(ka, kb, case_sensitive, reverse, fold_unicode)
 			})
 		} else {
 			key := if keys.len > 0 { keys[0] } else { attr }
-			stable_sort(mut items, fn [key, case_sensitive, reverse] (x Value, y Value) int {
+			stable_sort(mut items, fn [key, case_sensitive, reverse, fold_unicode] (x Value, y Value) int {
 				pa := x.get_path(key) or { return 0 }
 				pb := y.get_path(key) or { return 0 }
-				return cmp_helper(pa, pb, case_sensitive, reverse)
+				return cmp_helper(pa, pb, case_sensitive, reverse, fold_unicode)
 			})
 		}
 	} else {
-		stable_sort(mut items, fn [case_sensitive, reverse] (x Value, y Value) int {
-			return cmp_helper(x, y, case_sensitive, reverse)
+		stable_sort(mut items, fn [case_sensitive, reverse, fold_unicode] (x Value, y Value) int {
+			return cmp_helper(x, y, case_sensitive, reverse, fold_unicode)
 		})
 	}
 	kwargs.assert_all_used()!
@@ -1170,6 +1177,7 @@ pub fn (g &GroupTuple) object_name() string {
 }
 
 fn filter_groupby(mut state State, args []Value) !Value {
+	fold_unicode := state.env.unicode
 	mut a := new_args(args, true)
 	value := a.value()!
 	attribute := if v := a.opt() { ?string(arg_str(v)!) } else { ?string(none) }
@@ -1183,9 +1191,9 @@ fn filter_groupby(mut state State, args []Value) !Value {
 	}
 	mut it := value.try_iter()!
 	mut items := it.collect()
-	stable_sort(mut items, fn [attr, default, case_sensitive] (x Value, y Value) int {
+	stable_sort(mut items, fn [attr, default, case_sensitive, fold_unicode] (x Value, y Value) int {
 		return cmp_helper(x.get_path_or_default(attr, default), y.get_path_or_default(attr,
-			default), case_sensitive, false)
+			default), case_sensitive, false, fold_unicode)
 	})
 	kwargs.assert_all_used()!
 	mut rv := []Value{}
@@ -1194,7 +1202,7 @@ fn filter_groupby(mut state State, args []Value) !Value {
 	for item in items {
 		group_by := item.get_path_or_default(attr, default)
 		if last := grouper {
-			if cmp_helper(last, group_by, case_sensitive, false) != 0 {
+			if cmp_helper(last, group_by, case_sensitive, false, fold_unicode) != 0 {
 				rv << from_object(&GroupTuple{
 					grouper: last
 					list:    list

@@ -71,6 +71,7 @@ fn macro_state(mut state State, macro_id int, closure Value, caller ?Value) !&St
 		macros:       &MacroList{
 			refs: state.macros.refs.clone()
 		}
+		fuel_tracker: state.fuel_tracker
 	}
 }
 
@@ -143,6 +144,11 @@ fn do_eval(mut state State, mut out Output, initial_stack Stack, initial_pc int)
 				continue
 			}
 			break
+		}
+		if !isnil(state.fuel_tracker) {
+			state.fuel_tracker.track(state.instructions.instructions[m.pc].op) or {
+				return process_err(err, m.pc, state)
+			}
 		}
 		flow := m.step(mut state, mut out) or { return process_err(err, m.pc, state) }
 		match flow {

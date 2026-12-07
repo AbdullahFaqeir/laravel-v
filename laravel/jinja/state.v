@@ -85,6 +85,7 @@ mut:
 	loaded_templates map[string]bool
 	id               int
 	macros           &MacroList
+	fuel_tracker     &FuelTracker = unsafe { nil }
 }
 
 fn new_state(ctx Context, auto_escape AutoEscape, instructions &Instructions, blocks map[string]&BlockStack) &State {
@@ -98,6 +99,7 @@ fn new_state(ctx Context, auto_escape AutoEscape, instructions &Instructions, bl
 		temps:        &Temps{}
 		id:           id
 		macros:       &MacroList{}
+		fuel_tracker: new_fuel_tracker(ctx.env.fuel())
 	}
 }
 

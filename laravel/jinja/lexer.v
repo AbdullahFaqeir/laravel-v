@@ -158,12 +158,15 @@ enum LexerState {
 	template
 	variable
 	block
+	line_statement
 }
 
 enum StartMarker {
 	variable
 	block
 	comment
+	line_statement
+	line_comment
 }
 
 enum Whitespace {
@@ -195,7 +198,10 @@ struct Found {
 	ws     Whitespace
 }
 
-fn find_start_marker(s string, offset int) ?Found {
+fn find_start_marker(s string, offset int, syntax SyntaxConfig) ?Found {
+	if syntax.patterns.len > 0 {
+		return find_start_marker_custom(s, offset, syntax)
+	}
 	mut i := offset
 	for {
 		idx := index_byte_from(s, `{`, i)
@@ -235,7 +241,10 @@ fn index_byte_from(s string, b u8, from int) int {
 	return -1
 }
 
-fn lex_identifier(s string) int {
+fn lex_identifier(s string, unicode bool) int {
+	if unicode {
+		return lex_identifier_unicode(s)
+	}
 	mut n := 0
 	for i, c in s.bytes() {
 		ok := if c == `_` {
@@ -286,7 +295,23 @@ fn should_lstrip_block(flag bool, marker StartMarker, prefix string) bool {
 		}
 		return true
 	}
-	return false
+	return marker == .line_statement || marker == .line_comment
+}
+
+// skip_nl skips a newline as MiniJinja's: \n then \r, and reports
+// whether there was one or the input ended.
+fn skip_nl(rest string) (bool, int) {
+	mut skip := 0
+	mut was_nl := false
+	if skip < rest.len && rest[skip] == `\n` {
+		skip++
+		was_nl = true
+	}
+	if skip < rest.len && rest[skip] == `\r` {
+		skip++
+		was_nl = true
+	}
+	return was_nl || skip == rest.len, skip
 }
 
 // skip_basic_tag recognizes `name %}` (for raw and endraw), returning how
@@ -326,7 +351,9 @@ pub struct Tokenizer {
 	source   string
 	filename string
 	ws       WhitespaceConfig
+	syntax   SyntaxConfig
 mut:
+	unicode                 bool
 	stack                   []LexerState
 	current_line            int = 1
 	current_col             int
@@ -336,14 +363,9 @@ mut:
 	paren_balance           int
 }
 
-const block_start = '{%'
-const block_end = '%}'
-const variable_end = '}}'
-const comment_end = '#}'
-
 // new_tokenizer returns a tokenizer of input, which starts in an
 // expression when in_expr is true.
-pub fn new_tokenizer(input string, filename string, in_expr bool, ws WhitespaceConfig) Tokenizer {
+pub fn new_tokenizer(input string, filename string, in_expr bool, syntax SyntaxConfig, ws WhitespaceConfig) Tokenizer {
 	mut source := input
 	if !ws.keep_trailing_newline {
 		if source.ends_with('\n') {
@@ -357,6 +379,7 @@ pub fn new_tokenizer(input string, filename string, in_expr bool, ws WhitespaceC
 		source:   source
 		filename: filename
 		ws:       ws
+		syntax:   syntax
 		stack:    [if in_expr { LexerState.variable } else { LexerState.template }]
 	}
 }
@@ -384,6 +407,13 @@ fn found(at TokenAt) Step {
 pub fn (mut t Tokenizer) next_token() !(TokenAt, bool) {
 	for {
 		if t.current_offset >= t.source.len {
+			// Line statements end at a newline, or here at the end.
+			if t.stack.len > 0 && t.stack.last() == .line_statement {
+				t.stack.pop()
+				return TokenAt{Token{
+					kind: .block_end
+				}, t.span(t.loc())}, true
+			}
 			return TokenAt{}, false
 		}
 		if t.stack.len == 0 {
@@ -391,8 +421,9 @@ pub fn (mut t Tokenizer) next_token() !(TokenAt, bool) {
 		}
 		step := match t.stack.last() {
 			.template { t.tokenize_root()! }
-			.block { t.tokenize_block_or_var(false)! }
-			.variable { t.tokenize_block_or_var(true)! }
+			.block { t.tokenize_block_or_var(.block)! }
+			.variable { t.tokenize_block_or_var(.variable)! }
+			.line_statement { t.tokenize_block_or_var(.line_statement)! }
 		}
 		if step.found {
 			return step.at, true
@@ -490,7 +521,7 @@ fn (mut t Tokenizer) eat_number() !TokenAt {
 				|| bytes[num_len + 1] == `E`) && num_len + 2 < bytes.len
 				&& (bytes[num_len + 2] == `+` || bytes[num_len + 2] == `-`
 				|| bytes[num_len + 2].is_digit())
-			if !is_exp && lex_identifier(bytes[num_len + 1..]) > 0 {
+			if !is_exp && lex_identifier(bytes[num_len + 1..], t.unicode) > 0 {
 				break
 			}
 			state = .fraction
@@ -641,7 +672,7 @@ fn parse_u128_decimal(s string, radix int) ?string {
 }
 
 fn (mut t Tokenizer) eat_identifier() !TokenAt {
-	n := lex_identifier(t.rest())
+	n := lex_identifier(t.rest(), t.unicode)
 	if n > 0 {
 		old := t.loc()
 		ident := t.advance(n)
@@ -740,7 +771,7 @@ fn (mut t Tokenizer) tokenize_root() !Step {
 	old := t.loc()
 	mut lead := ''
 	mut span := Span{}
-	if found := find_start_marker(t.source, t.current_offset) {
+	if found := find_start_marker(t.source, t.current_offset, t.syntax) {
 		t.pending = found
 		start := found.start
 		if found.ws == .default && should_lstrip_block(t.ws.lstrip_blocks, found.marker,
@@ -777,6 +808,7 @@ fn (mut t Tokenizer) handle_start_marker(marker StartMarker, skip int) !Step {
 	match marker {
 		.comment {
 			rest := t.rest()
+			comment_end := t.syntax.comment_end
 			end := rest[skip..].index(comment_end) or {
 				t.advance(rest.len)
 				return t.syntax_error('unexpected end of comment')
@@ -796,7 +828,9 @@ fn (mut t Tokenizer) handle_start_marker(marker StartMarker, skip int) !Step {
 			}, t.span(old)})
 		}
 		.block {
-			if raw, ws_start := skip_basic_tag(t.rest()[skip..], 'raw', block_end, false) {
+			if raw, ws_start := skip_basic_tag(t.rest()[skip..], 'raw', t.syntax.block_end,
+				false)
+			{
 				t.advance(raw + skip)
 				return t.handle_raw_tag(ws_start)
 			}
@@ -807,10 +841,31 @@ fn (mut t Tokenizer) handle_start_marker(marker StartMarker, skip int) !Step {
 				kind: .block_start
 			}, t.span(old)})
 		}
+		.line_statement {
+			old := t.loc()
+			t.advance(skip)
+			t.stack << .line_statement
+			return found(TokenAt{Token{
+				kind: .block_start
+			}, t.span(old)})
+		}
+		.line_comment {
+			rest := t.rest()
+			mut comment_skip := 0
+			for skip + comment_skip < rest.len && rest[skip + comment_skip] != `\r`
+				&& rest[skip + comment_skip] != `\n` {
+				comment_skip++
+			}
+			_, nl_skip := skip_nl(rest[skip + comment_skip..])
+			t.advance(skip + comment_skip + nl_skip)
+			return nothing
+		}
 	}
 }
 
 fn (mut t Tokenizer) handle_raw_tag(ws_start Whitespace) !Step {
+	block_start := t.syntax.block_start
+	block_end := t.syntax.block_end
 	old := t.loc()
 	mut ptr := 0
 	for {
@@ -850,9 +905,29 @@ fn (mut t Tokenizer) handle_raw_tag(ws_start Whitespace) !Step {
 	return t.syntax_error('unexpected end of raw block')
 }
 
-fn (mut t Tokenizer) tokenize_block_or_var(variable bool) !Step {
+fn (mut t Tokenizer) tokenize_block_or_var(sentinel LexerState) !Step {
 	old := t.loc()
 	rest := t.rest()
+	// A line statement ends at the end of its line, outside brackets.
+	if sentinel == .line_statement && t.paren_balance == 0 && t.syntax.line_statement_prefix != '' {
+		mut skip := 0
+		for skip < rest.len {
+			r, size := decode_rune(rest, skip)
+			if !(is_whitespace(r) && !is_nl(r)) {
+				break
+			}
+			skip += size
+		}
+		was_nl, nl_skip := skip_nl(rest[skip..])
+		if was_nl {
+			t.advance(skip + nl_skip)
+			t.stack.pop()
+			return found(TokenAt{Token{
+				kind: .block_end
+			}, t.span(old)})
+		}
+	}
+	variable := sentinel == .variable
 	mut offset := 0
 	for offset < rest.len && is_ascii_whitespace(rest[offset]) {
 		offset++
@@ -861,8 +936,8 @@ fn (mut t Tokenizer) tokenize_block_or_var(variable bool) !Step {
 		t.advance(offset)
 		return nothing
 	}
-	if t.paren_balance == 0 {
-		end := if variable { variable_end } else { block_end }
+	if t.paren_balance == 0 && sentinel != .line_statement {
+		end := if variable { t.syntax.variable_end } else { t.syntax.block_end }
 		if rest.len > 0 && (rest[0] == `-` || rest[0] == `+`) && rest[1..].starts_with(end) {
 			t.stack.pop()
 			was_minus := rest[0] == `-`
@@ -992,8 +1067,8 @@ fn (mut t Tokenizer) tokenize_block_or_var(variable bool) !Step {
 }
 
 // tokenize returns all of a source's tokens, for tests.
-pub fn tokenize(input string, in_expr bool, ws WhitespaceConfig) ![]TokenAt {
-	mut t := new_tokenizer(input, '<string>', in_expr, ws)
+pub fn tokenize(input string, in_expr bool, syntax SyntaxConfig, ws WhitespaceConfig) ![]TokenAt {
+	mut t := new_tokenizer(input, '<string>', in_expr, syntax, ws)
 	mut out := []TokenAt{}
 	for {
 		tok, ok := t.next_token()!

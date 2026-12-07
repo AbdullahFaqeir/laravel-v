@@ -24,6 +24,8 @@ pub enum ErrorKind {
 	cannot_unpack
 	write_failure
 	unknown_block
+	out_of_fuel
+	invalid_delimiter
 }
 
 // description is the kind's text in an error message.
@@ -49,6 +51,8 @@ pub fn (k ErrorKind) description() string {
 		.write_failure { 'failed to write output' }
 		.cannot_deserialize { 'cannot deserialize' }
 		.unknown_block { 'unknown block' }
+		.out_of_fuel { 'engine ran out of fuel' }
+		.invalid_delimiter { 'invalid custom delimiters' }
 	}
 }
 
@@ -75,6 +79,8 @@ pub fn (k ErrorKind) debug_name() string {
 		.cannot_unpack { 'CannotUnpack' }
 		.write_failure { 'WriteFailure' }
 		.unknown_block { 'UnknownBlock' }
+		.out_of_fuel { 'OutOfFuel' }
+		.invalid_delimiter { 'InvalidDelimiter' }
 	}
 }
 
