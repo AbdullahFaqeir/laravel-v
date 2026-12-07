@@ -60,6 +60,15 @@ pub fn (a App) public_path(parts ...string) string {
 	return os.join_path(a.base_path, ...all)
 }
 
+// Auth holds the authentication settings.
+pub struct Auth {
+pub mut:
+	// password_timeout is how many seconds a confirmed password counts for
+	// auth.RequirePassword, from AUTH_PASSWORD_TIMEOUT: three hours by
+	// default.
+	password_timeout int
+}
+
 pub struct Server {
 pub mut:
 	host             string
@@ -147,6 +156,9 @@ pub mut:
 	// tracing holds the OpenTelemetry trace exporter's settings, from
 	// OTEL_*.
 	tracing Tracing
+	// auth holds the authentication settings, as PHP Laravel's
+	// config/auth.php.
+	auth     Auth
 	session  Session
 	cache    Cache
 	inertia  Inertia
@@ -486,6 +498,9 @@ pub fn from_env(mut env Env) Config {
 			rounds: env.value('BCRYPT_ROUNDS', 12, parse_rounds)
 		}
 		log:      log_from_env(mut env)
+		auth:     Auth{
+			password_timeout: env.value('AUTH_PASSWORD_TIMEOUT', 10800, parse_count)
+		}
 		session:  session_from_env(mut env, name)
 		cache:    Cache{
 			store:           env.string('CACHE_STORE', 'memory').to_lower()

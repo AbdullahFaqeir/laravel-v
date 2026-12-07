@@ -5,6 +5,7 @@ import laravel.auth
 import laravel.config
 import laravel.db.sqlite
 import laravel.inertia
+import laravel.middleware
 import laravel.session
 import laravel.web
 import commands
@@ -28,6 +29,12 @@ pub fn options() laravel.Options {
 			health: '/up'
 		}
 		middleware: fn (mut m laravel.Middleware, _ &config.Config) {
+			// The settings page's appearance cookie is read by the page's
+			// own script, so it stays unencrypted.
+			m.replace(middleware.EncryptCookies{
+				except: ['appearance']
+			})
+			m.web << HandleAppearance{}
 			m.web << auth.Session[models.User]{}
 
 			m.web << inertia.Middleware{

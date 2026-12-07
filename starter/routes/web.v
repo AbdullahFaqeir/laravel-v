@@ -7,6 +7,7 @@ import laravel.routing
 import laravel.web
 import handlers.accounts
 import handlers.dashboard
+import handlers.settings
 import handlers.welcome
 
 pub fn web_routes(mut route routing.Router, _ &config.Config) {
@@ -31,9 +32,23 @@ pub fn web_routes(mut route routing.Router, _ &config.Config) {
 	limited.get('/verify-email/{id}/{hash}', accounts.verify_email).name('verification.verify')
 	limited.post('/email/verification-notification', accounts.resend_verification).name('verification.send')
 
+	users.get('/confirm-password', accounts.show_confirm_password).name('password.confirm')
+	mut confirming := users.middleware(web.Middleware(middleware.throttle_per_minute(6)))
+	confirming.post('/confirm-password', accounts.confirm_password)
+
 	// Users who verified their email address see the dashboard.
 	mut verified := users.middleware(web.Middleware(auth.RequireVerifiedEmail{}))
 	verified.get('/dashboard', dashboard.show).name('dashboard')
+
+	// Users change their profile, password and appearance.
+	users.redirect('/settings', '/settings/profile')
+	users.get('/settings/profile', settings.show_profile).name('profile.edit')
+	users.patch('/settings/profile', settings.update_profile).name('profile.update')
+	users.delete('/settings/profile', settings.destroy_profile).name('profile.destroy')
+	users.get('/settings/password', settings.show_password).name('password.edit')
+	mut changing := users.middleware(web.Middleware(middleware.throttle_per_minute(6)))
+	changing.put('/settings/password', settings.update_password).name('password.update')
+	users.get('/settings/appearance', settings.show_appearance).name('appearance')
 
 	route.fallback(fn (mut _ web.Request) web.Response {
 		return web.abort(404)

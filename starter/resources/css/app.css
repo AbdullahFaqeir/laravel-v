@@ -4,9 +4,19 @@
 
 @source not '../../storage';
 
+/* The settings page's appearance marks <html> dark. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
     --font-sans:
         'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
         'Segoe UI Symbol', 'Noto Color Emoji';
     --font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+}
+
+@layer base {
+    html.dark body {
+        background-color: #0a0a0a;
+        color: #ededec;
+    }
 }
