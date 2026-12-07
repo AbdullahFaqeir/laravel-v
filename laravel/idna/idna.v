@@ -36,6 +36,18 @@ pub const lookup = Profile{
 	bidi_rule:         true
 }
 
+// x_lookup is golang.org/x/net/idna's own Lookup profile, which Go's
+// proxy settings read hosts with: lookup's rules without the DNS length
+// checks, so an empty label, as in .example.com, is allowed.
+pub const x_lookup = Profile{
+	use_std3_rules:  true
+	check_hyphens:   true
+	check_joiners:   true
+	map_for_lookup:  true
+	validate_labels: true
+	bidi_rule:       true
+}
+
 // LabelError reports a label that breaks a rule of UTS #46, by the rule's
 // code.
 pub struct LabelError {

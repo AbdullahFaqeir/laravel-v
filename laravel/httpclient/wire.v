@@ -9,6 +9,7 @@ import os
 import strings
 import sync
 import time
+import laravel.flate
 
 // A read waits for data in slices this long, so a canceled context or a
 // passed deadline ends it soon after.
@@ -212,6 +213,10 @@ mut:
 	wire     Wire
 	leftover []u8
 	reused   bool
+	// via_proxy marks a connection to an HTTP proxy that forwards http://
+	// requests, which take the whole URL and the proxy's credentials.
+	via_proxy  bool
+	proxy_auth string
 }
 
 // read reads from the leftover bytes, then the connection, waiting as the
@@ -270,11 +275,23 @@ pub struct Pool {
 mut:
 	mu   &sync.Mutex = sync.new_mutex()
 	idle map[string][]&Conn
+	// proxies picks each request's proxy, from the environment as Go's
+	// http.ProxyFromEnvironment does.
+	proxies Proxies
 }
 
-// new_pool returns a transport with its own connections.
+// new_pool returns a transport with its own connections, sending through
+// the proxies the environment names: http_proxy, https_proxy and no_proxy.
 pub fn new_pool() &Pool {
-	return &Pool{}
+	return &Pool{
+		proxies: proxy_config_from_environment().proxies()
+	}
+}
+
+// use_proxies sends the pool's requests through the proxies cfg names in
+// place of the environment's; ProxyConfig{} sends every request direct.
+pub fn (mut p Pool) use_proxies(cfg ProxyConfig) {
+	p.proxies = cfg.proxies()
 }
 
 const idle_per_host = 8
@@ -373,13 +390,26 @@ fn parse_target(raw string) !Target {
 // reads its response's head.
 pub fn (mut p Pool) round_trip(req &Request) !&Incoming {
 	target := parse_target(req.url)!
-	key := '${target.scheme}://${target.hostname}:${target.port}'
+	proxy_url := p.proxies.proxy_for(req.url)!
+	mut proxy := ?Target(none)
+	mut key := '${target.scheme}://${target.hostname}:${target.port}'
+	if proxy_url != '' {
+		found := parse_proxy_target(proxy_url)!
+		proxy = found
+		key = if target.scheme == 'http' && found.scheme in ['http', 'https'] {
+			// An HTTP proxy forwards every http:// request on one
+			// connection.
+			'${proxy_url}|http'
+		} else {
+			'${proxy_url}|${key}'
+		}
+	}
 	mut watch := req.watch
 	if isnil(watch) {
 		watch = new_watch(req.ctx, 0)
 	}
 	for attempt in 0 .. 2 {
-		mut conn := p.take(key) or { p.dial(target, key, req, mut watch)! }
+		mut conn := p.take(key) or { p.dial(target, proxy, key, req, mut watch)! }
 		if incoming := p.exchange(mut conn, target, req, mut watch) {
 			return incoming
 		} else {
@@ -392,6 +422,23 @@ pub fn (mut p Pool) round_trip(req &Request) !&Incoming {
 		}
 	}
 	return error('the connection closed before the response arrived')
+}
+
+// parse_proxy_target reads a proxy's URL, with the port of its scheme when
+// it names none.
+fn parse_proxy_target(raw string) !Target {
+	t := parse_target(raw)!
+	if t.authority.contains(':') && !t.authority.ends_with(']') {
+		return t
+	}
+	return Target{
+		...t
+		port: match t.scheme {
+			'https' { 443 }
+			'socks5', 'socks5h' { 1080 }
+			else { 80 }
+		}
+	}
 }
 
 // Dialed is a connection a thread opens, and whether the request still
@@ -409,16 +456,11 @@ mut:
 
 // dial opens a connection, waiting no longer than the request's connect
 // timeout.
-fn (mut p Pool) dial(target Target, key string, req &Request, mut watch Watch) !&Conn {
+fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut watch Watch) !&Conn {
 	mut dialed := &Dialed{}
-	address := if target.hostname.contains(':') {
-		'[${target.hostname}]:${target.port}'
-	} else {
-		'${target.hostname}:${target.port}'
-	}
 	started := time.now()
-	spawn fn [mut dialed, address, target, started] () {
-		wire := open_wire(address, target) or {
+	spawn fn [mut dialed, target, proxy, started] () {
+		wire := open_route(target, proxy) or {
 			dialed.mu.lock()
 			dialed.err = err
 			dialed.done = true
@@ -452,10 +494,17 @@ fn (mut p Pool) dial(target Target, key string, req &Request, mut watch Watch) !
 				return TimedOut{}
 			}
 			if wire := conn {
-				return &Conn{
+				mut c := &Conn{
 					key:  key
 					wire: wire
 				}
+				if via := proxy {
+					if target.scheme == 'http' && via.scheme in ['http', 'https'] {
+						c.via_proxy = true
+						c.proxy_auth = proxy_auth(via)
+					}
+				}
+				return c
 			}
 			return failed or { error('the connection failed') }
 		}
@@ -482,20 +531,235 @@ fn abandon(mut dialed Dialed) {
 	dialed.mu.unlock()
 }
 
+fn address_of(t Target) string {
+	return join_host_port(t.hostname, t.port.str())
+}
+
 fn open_wire(address string, target Target) !Wire {
 	mut tcp := net.dial_tcp(address) or { return dial_error(address, err) }
 	if target.scheme != 'https' {
 		return Wire(tcp)
 	}
+	return Wire(start_tls(mut tcp, target.hostname)!)
+}
+
+fn start_tls(mut tcp net.TcpConn, hostname string) !&ssl.SSLConn {
 	mut tls := ssl.new_ssl_conn(validate: true) or {
 		tcp.close() or {}
 		return err
 	}
-	tls.connect(mut tcp, target.hostname) or {
+	tls.connect(mut tcp, hostname) or {
 		tcp.close() or {}
 		return err
 	}
-	return Wire(tls)
+	return tls
+}
+
+// ProxyConnectError is a failure to reach a proxy, as Go's net.OpError
+// with the proxyconnect operation.
+pub struct ProxyConnectError {
+	Error
+pub:
+	cause IError
+}
+
+pub fn (e ProxyConnectError) msg() string {
+	return 'proxyconnect tcp: ${e.cause.msg()}'
+}
+
+pub fn (e ProxyConnectError) code() int {
+	return e.cause.code()
+}
+
+pub fn (e ProxyConnectError) unwrap() IError {
+	return e.cause
+}
+
+// open_route opens a connection to the target, or to it through the
+// proxy, as Go's Transport.dialConn does: an HTTP proxy forwards http://
+// requests and tunnels https:// ones with CONNECT, and a SOCKS5 proxy
+// connects to either.
+fn open_route(target Target, proxy ?Target) !Wire {
+	via := proxy or { return open_wire(address_of(target), target) }
+	if via.scheme !in ['http', 'https', 'socks5', 'socks5h'] {
+		return error('httpclient: the proxy ${via.scheme}://${via.authority} has a scheme other than http, https or socks5')
+	}
+	address := address_of(via)
+	mut tcp := net.dial_tcp(address) or {
+		return ProxyConnectError{
+			cause: dial_error(address, err)
+		}
+	}
+	match via.scheme {
+		'socks5', 'socks5h' {
+			socks_connect(mut tcp, via, target) or {
+				tcp.close() or {}
+				return err
+			}
+			if target.scheme == 'https' {
+				return Wire(start_tls(mut tcp, target.hostname)!)
+			}
+			return Wire(tcp)
+		}
+		else {}
+	}
+	if target.scheme == 'http' {
+		if via.scheme == 'https' {
+			return Wire(start_tls(mut tcp, via.hostname) or {
+				return ProxyConnectError{
+					cause: err
+				}
+			})
+		}
+		return Wire(tcp)
+	}
+	if via.scheme == 'https' {
+		tcp.close() or {}
+		return error('httpclient: the https proxy ${via.authority} would carry TLS inside TLS, which this client can\'t: use an http:// proxy for https:// requests')
+	}
+	proxy_tunnel(mut tcp, via, target) or {
+		tcp.close() or {}
+		return err
+	}
+	return Wire(start_tls(mut tcp, target.hostname)!)
+}
+
+// proxy_auth is the Proxy-Authorization a proxy URL's credentials give.
+fn proxy_auth(via Target) string {
+	if via.userinfo == '' {
+		return ''
+	}
+	user := urllib_unescape(via.userinfo.all_before(':'))
+	password := if via.userinfo.contains(':') { urllib_unescape(via.userinfo.all_after(':')) } else { '' }
+	return 'Basic ' + base64.encode_str(user + ':' + password)
+}
+
+// proxy_tunnel asks an HTTP proxy to CONNECT to the target, as Go does,
+// and reads its answer byte by byte, so nothing of the TLS that follows
+// is read.
+fn proxy_tunnel(mut tcp net.TcpConn, via Target, target Target) ! {
+	addr := address_of(target)
+	mut head := 'CONNECT ${addr} HTTP/1.1\r\nHost: ${addr}\r\nUser-Agent: Go-http-client/1.1\r\n'
+	auth := proxy_auth(via)
+	if auth != '' {
+		head += 'Proxy-Authorization: ${auth}\r\n'
+	}
+	head += '\r\n'
+	tcp.write_string(head)!
+	tcp.set_read_timeout(time.minute)
+	mut got := []u8{}
+	mut one := []u8{len: 1}
+	for {
+		n := tcp.read(mut one)!
+		if n <= 0 {
+			return io.Eof{}
+		}
+		got << one[0]
+		if got.len > head_limit {
+			return error('httpclient: the proxy\'s answer to CONNECT is too long')
+		}
+		if got.len >= 4 && got[got.len - 4..].bytestr() == '\r\n\r\n' {
+			break
+		}
+	}
+	status_line := got.bytestr().all_before('\r\n')
+	status := status_line.all_after(' ')
+	code := status.all_before(' ')
+	if code != '200' {
+		if !status.contains(' ') {
+			return error('unknown status code')
+		}
+		return error(status.all_after(' '))
+	}
+}
+
+// socks_connect asks a SOCKS5 proxy (RFC 1928) to connect to the target,
+// with the proxy URL's credentials (RFC 1929) when it has them, as Go's
+// socks dialer does: by name, the proxy looking it up.
+fn socks_connect(mut tcp net.TcpConn, via Target, target Target) ! {
+	tcp.set_read_timeout(time.minute)
+	with_auth := via.userinfo != ''
+	if with_auth {
+		tcp.write([u8(5), 2, 0, 2])!
+	} else {
+		tcp.write([u8(5), 1, 0])!
+	}
+	choice := read_exactly(mut tcp, 2)!
+	if choice[0] != 5 {
+		return error('socks connect tcp ${address_of(via)}->${address_of(target)}: unexpected protocol version ${choice[0]}')
+	}
+	match choice[1] {
+		0 {}
+		2 {
+			if !with_auth {
+				return error('socks connect tcp ${address_of(via)}->${address_of(target)}: no acceptable authentication methods')
+			}
+			user := urllib_unescape(via.userinfo.all_before(':'))
+			password := if via.userinfo.contains(':') { urllib_unescape(via.userinfo.all_after(':')) } else { '' }
+			mut req := [u8(1), u8(user.len)]
+			req << user.bytes()
+			req << u8(password.len)
+			req << password.bytes()
+			tcp.write(req)!
+			answer := read_exactly(mut tcp, 2)!
+			if answer[1] != 0 {
+				return error('socks connect tcp ${address_of(via)}->${address_of(target)}: username/password authentication failed')
+			}
+		}
+		else {
+			return error('socks connect tcp ${address_of(via)}->${address_of(target)}: no acceptable authentication methods')
+		}
+	}
+	mut req := [u8(5), 1, 0]
+	if ip := netip_parse(target.hostname) {
+		if ip.is4 {
+			req << u8(1)
+			req << ip.bytes[12..16]
+		} else {
+			req << u8(4)
+			req << ip.bytes
+		}
+	} else {
+		if target.hostname.len > 255 {
+			return error('socks connect tcp ${address_of(via)}->${address_of(target)}: FQDN too long')
+		}
+		req << u8(3)
+		req << u8(target.hostname.len)
+		req << target.hostname.bytes()
+	}
+	req << u8(target.port >> 8)
+	req << u8(target.port & 0xff)
+	tcp.write(req)!
+	reply := read_exactly(mut tcp, 4)!
+	if reply[1] != 0 {
+		reasons := ['', 'general SOCKS server failure', 'connection not allowed by ruleset',
+			'network unreachable', 'host unreachable', 'connection refused', 'TTL expired',
+			'command not supported', 'address type not supported']
+		reason := if reply[1] < reasons.len { reasons[reply[1]] } else { 'unknown code: ${reply[1]}' }
+		return error('socks connect tcp ${address_of(via)}->${address_of(target)}: ${reason}')
+	}
+	// The bound address, which the client doesn't need.
+	rest := match reply[3] {
+		1 { 4 }
+		4 { 16 }
+		3 { int(read_exactly(mut tcp, 1)![0]) }
+		else { return error('socks connect tcp ${address_of(via)}->${address_of(target)}: unknown address type ${reply[3]}') }
+	}
+	read_exactly(mut tcp, rest + 2)!
+}
+
+fn read_exactly(mut tcp net.TcpConn, n int) ![]u8 {
+	mut out := []u8{}
+	mut buf := []u8{len: n}
+	for out.len < n {
+		mut part := unsafe { buf[..n - out.len] }
+		got := tcp.read(mut part)!
+		if got <= 0 {
+			return io.Eof{}
+		}
+		out << part[..got]
+	}
+	return out
 }
 
 // dial_error describes a failed dial as Go does, such as dial tcp
@@ -517,9 +781,23 @@ fn dial_error(address string, err IError) IError {
 // exchange writes the request and reads its response's head.
 fn (mut p Pool) exchange(mut conn Conn, target Target, req &Request, mut watch Watch) !&Incoming {
 	mut head := strings.new_builder(256)
-	head.write_string('${req.method} ${target.path} HTTP/1.1\r\n')
+	if conn.via_proxy {
+		head.write_string('${req.method} ${target.scheme}://${target.authority}${target.path} HTTP/1.1\r\n')
+	} else {
+		head.write_string('${req.method} ${target.path} HTTP/1.1\r\n')
+	}
 	head.write_string('Host: ${target.authority}\r\n')
 	mut header := req.header.clone()
+	if conn.via_proxy && conn.proxy_auth != '' {
+		header.set('Proxy-Authorization', conn.proxy_auth)
+	}
+	// As Go's transport, ask for gzip, and undo it, unless the request
+	// asks for an encoding or a range itself.
+	added_gzip := header.get('Accept-Encoding') == '' && header.get('Range') == ''
+		&& req.method != 'HEAD'
+	if added_gzip {
+		header.set('Accept-Encoding', 'gzip')
+	}
 	if target.userinfo != '' && !header.has('Authorization') {
 		user := urllib_unescape(target.userinfo)
 		header.set('Authorization', 'Basic ' + base64.encode_str(user))
@@ -567,11 +845,26 @@ fn (mut p Pool) exchange(mut conn Conn, target Target, req &Request, mut watch W
 		if status >= 100 && status < 200 && status != 101 {
 			continue
 		}
-		mut reader := new_body_reader(mut p, mut conn, req.method, status, response_header,
+		mut response_head := response_header.clone()
+		reader := new_body_reader(mut p, mut conn, req.method, status, response_header,
 			keep && !req.header.get('Connection').to_lower().contains('close'), mut watch)!
+		has_body := req.method != 'HEAD' && response_head.get('Content-Length') != '0'
+			&& status != 204 && status != 304
+		if added_gzip && has_body && response_head.get('Content-Encoding').to_lower() == 'gzip' {
+			response_head.del('Content-Encoding')
+			response_head.del('Content-Length')
+			return &Incoming{
+				status: status
+				header: response_head
+				url:    req.url
+				body:   &GzipBody{
+					inner: reader
+				}
+			}
+		}
 		return &Incoming{
 			status: status
-			header: response_header
+			header: response_head
 			url:    req.url
 			body:   reader
 		}
@@ -859,4 +1152,24 @@ fn (mut w Watch) reset_if_streaming() {
 	if on {
 		w.reset()
 	}
+}
+
+// GzipBody is a body the transport asked for in gzip, read decompressed,
+// as Go's transport reads it: the gzip reader starts at the first read.
+@[heap]
+struct GzipBody {
+mut:
+	inner  &WireBody
+	reader &flate.GzipReader = unsafe { nil }
+}
+
+fn (mut g GzipBody) read(mut buf []u8) !int {
+	if isnil(g.reader) {
+		g.reader = flate.new_gzip_reader(g.inner)!
+	}
+	return g.reader.read(mut buf)
+}
+
+fn (mut g GzipBody) close() {
+	g.inner.close()
 }
