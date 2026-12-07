@@ -328,6 +328,14 @@ pub fn (mut w MultipartWriter) write(data []u8) {
 	w.out << data
 }
 
+// take returns what was written since the last take, for a body sent as
+// it is written.
+pub fn (mut w MultipartWriter) take() []u8 {
+	out := w.out.clone()
+	w.out.clear()
+	return out
+}
+
 // close ends the body and returns it.
 pub fn (mut w MultipartWriter) close() []u8 {
 	w.out << '\r\n--${w.boundary}--\r\n'.bytes()

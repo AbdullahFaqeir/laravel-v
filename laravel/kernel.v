@@ -74,6 +74,10 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	}
 	r.ensure_browsers_keep(res.cookies) or { res = web.render_error(r, err) }
 	r.write_cookies(mut res)
+	// A file response answers the request's range and conditional headers
+	// once the middleware has seen it, as the Go port's server does when it
+	// writes it.
+	res.prepare(mut r)
 	if res.header.get_custom(request_id_header) or { '' } == '' {
 		res.header.set_custom(request_id_header, r.id) or {}
 	}

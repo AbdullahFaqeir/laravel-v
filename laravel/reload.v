@@ -10,11 +10,12 @@ import laravel.view
 const keep_alive = 15 * time.second
 
 // ReloadStreams are the reload streams the server keeps open, until it
-// stops.
+// stops, and counts the streamed responses it is sending.
 @[heap]
 struct ReloadStreams {
 mut:
 	stopped &stdatomic.AtomicVal[bool] = stdatomic.new_atomic(false)
+	active  &stdatomic.AtomicVal[int]  = stdatomic.new_atomic(0)
 }
 
 fn (mut s ReloadStreams) stop() {

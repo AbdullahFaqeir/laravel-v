@@ -11,6 +11,7 @@ import laravel.cookie
 import laravel.foundation
 import laravel.session
 import laravel.pagination
+import laravel.urls
 import laravel.validation
 
 // Route describes the route that matched a request.
@@ -84,6 +85,7 @@ mut:
 	parsed     bool
 	input      Input
 	cleanups   []fn ()
+	finished   bool
 	bag        string
 	// The incoming cookies, once read, and the ones a test client sent
 	// unencrypted.
@@ -204,14 +206,107 @@ pub fn (r &Request) root() string {
 	return '${r.scheme}://${host}'
 }
 
-// url returns the request's URL without its query string.
+// url returns the request's URL without its query string, such as
+// http://example.com/posts.
 pub fn (r &Request) url() string {
-	return r.root() + if r.raw_path == '/' { '' } else { r.raw_path }
+	return r.with_query('')
 }
 
-// full_url returns the request's URL with its query string.
+// full_url returns the request's URL with its query string, such as
+// http://example.com/?q=shoes, as the Go port's FullURL does.
 pub fn (r &Request) full_url() string {
-	return if r.raw_query == '' { r.url() } else { r.url() + '?' + r.raw_query }
+	return r.with_query(r.raw_query)
+}
+
+// full_url_with_query returns the request's URL with values merged into
+// its query string. Setting a key such as tags also replaces its bracketed
+// keys, such as tags[] and tags[0]:
+//
+//	r.full_url_with_query({'page': ['2']})
+pub fn (r &Request) full_url_with_query(values map[string][]string) string {
+	mut query := without_params(r.query.to_map(), values.keys())
+	for key, list in values {
+		query[key] = list.clone()
+	}
+	return r.with_query(encode_query(query))
+}
+
+// full_url_without_query returns the request's URL with each parameter in
+// keys left out, with its bracketed keys, such as tags[] for tags.
+pub fn (r &Request) full_url_without_query(keys ...string) string {
+	return r.with_query(encode_query(without_params(r.query.to_map(), keys)))
+}
+
+// without_params leaves the parameters named names out of query, with
+// their bracketed keys.
+fn without_params(query map[string][]string, names []string) map[string][]string {
+	mut out := map[string][]string{}
+	for key, values in query {
+		if names.any(key == it || key.starts_with(it + '[')) {
+			continue
+		}
+		out[key] = values
+	}
+	return out
+}
+
+// encode_query writes a query string as Go's url.Values.Encode does: the
+// keys sorted, and each value escaped.
+fn encode_query(query map[string][]string) string {
+	mut keys := query.keys()
+	keys.sort()
+	mut parts := []string{}
+	for key in keys {
+		for value in query[key] {
+			parts << '${urllib.query_escape(key)}=${urllib.query_escape(value)}'
+		}
+	}
+	return parts.join('&')
+}
+
+fn (r &Request) with_query(query string) string {
+	link := r.root() + r.raw_path
+	return if query != '' { link + '?' + query } else { link }
+}
+
+// hostname returns the request's host without its port, such as
+// example.com for example.com:8000.
+pub fn (r &Request) hostname() string {
+	return hostname(r.host())
+}
+
+// hostname returns a host without its port. A host that doesn't parse is
+// returned as it is.
+fn hostname(host string) string {
+	// A name or IPv4 address with an optional port needs no parsing, which
+	// covers nearly every request.
+	name := host.all_before(':')
+	port := if host.contains(':') { host.all_after(':') } else { '' }
+	if name.bytes().all(it.is_letter() || it.is_digit() || it == `.` || it == `-`)
+		&& port.trim('0123456789') == '' {
+		return name
+	}
+	if u := urllib.parse('//' + host) {
+		return u.hostname()
+	}
+	return host
+}
+
+// peek_body returns up to the first n bytes of the body, which stays as it
+// is for the handler to read.
+pub fn (r &Request) peek_body(n int) []u8 {
+	if n <= 0 || r.body == '' {
+		return []u8{}
+	}
+	return r.body[..if n < r.body.len { n } else { r.body.len }].bytes()
+}
+
+// has_valid_signature reports whether the request's URL carries a valid
+// signature, from urls.signed_route or temporary_signed_route, that hasn't
+// expired.
+pub fn (r &Request) has_valid_signature() bool {
+	urls.verify(r, r.raw_path, r.raw_query) or { return false }
+	return true
 }
 
 // page reads the page a request asks for: its number from the `page`
@@ -353,6 +448,55 @@ pub fn (r &Request) accepted() []string {
 		}
 	}
 	return prefs.map(it.media)
+}
+
+// accepts reports whether the Accept header allows any of content_types.
+// A request without one accepts everything.
+pub fn (r &Request) accepts(content_types ...string) bool {
+	accepted := r.accepted()
+	return accepted.len == 0
+		|| accepted.any(fn [content_types] (accept string) bool {
+		return content_types.any(accept_matches(accept, it))
+	})
+}
+
+// prefers returns the type of content_types the Accept header prefers
+// most, or '' when it allows none. Without an Accept header, it is the
+// first.
+pub fn (r &Request) prefers(content_types ...string) string {
+	accepted := r.accepted()
+	if accepted.len == 0 {
+		return content_types[0] or { '' }
+	}
+	for accept in accepted {
+		for content_type in content_types {
+			if accept_matches(accept, content_type) || accept_matches(content_type, accept) {
+				return content_type
+			}
+		}
+	}
+	return ''
+}
+
+fn accept_matches(accept string, content_type string) bool {
+	if accept in ['*/*', '*'] || accept == content_type {
+		return true
+	}
+	accept_type, accept_subtype := accept.all_before('/'), if accept.contains('/') {
+		accept.all_after('/')
+	} else {
+		''
+	}
+	main, subtype := content_type.all_before('/'), if content_type.contains('/') {
+		content_type.all_after('/')
+	} else {
+		''
+	}
+	if accept_type != main {
+		return false
+	}
+	// application/json accepts application/problem+json.
+	return accept_subtype == '*' || subtype.ends_with('+' + accept_subtype)
 }
 
 // wants_json reports whether JSON is the client's most preferred type.

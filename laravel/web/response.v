@@ -1,10 +1,9 @@
 module web
 
 import net.http
-import os
-import net.http.mime
 import json2
 import laravel.cookie
+import laravel.mime
 import laravel.urls
 
 // Then runs when the response is finished, with the request in hand. An
@@ -27,6 +26,8 @@ mut:
 	view  ?&ViewState
 	// failure is the error the built-in error page or JSON error shows.
 	failure ?IError
+	// stream makes the body as it is sent, after the handler returns.
+	stream ?&Streamed
 }
 
 // cause returns the error that Laravel's built-in error page or JSON error
@@ -80,6 +81,11 @@ pub fn json[T](v T) Response {
 	}.with_header('Content-Type', 'application/json')
 }
 
+// created answers with value as JSON and a 201 Created.
+pub fn created[T](value T) Response {
+	return json(value).with_status(201)
+}
+
 pub fn no_content() Response {
 	return Response{
 		status: 204
@@ -88,9 +94,19 @@ pub fn no_content() Response {
 
 // redirect answers with a 302 to a URL or path.
 pub fn redirect(url string) Response {
+	if url.contains_any('\r\n\x00') {
+		return Response{
+			status: 302
+			err:    invalid_location(url)
+		}
+	}
 	return Response{
 		status: 302
 	}.with_header('Location', url)
+}
+
+fn invalid_location(location string) IError {
+	return error("web: can't redirect to ${mime.go_quote(location)}: it isn't a valid header value")
 }
 
 // redirect_route answers with a 302 to a named route. If the name or the
@@ -99,6 +115,37 @@ pub fn redirect_route(name string, params urls.Params) Response {
 	return redirect('').then(fn [name, params] (mut r Request, mut res Response) ! {
 		location := urls.route(r, name, params)!
 		res.header.set_custom('Location', location) or {}
+	})
+}
+
+// with_query adds query to a redirect's location, before its fragment:
+//
+//	return web.redirect('/posts/42').with_query({'tab': ['comments']})
+//
+// The keys are sorted, as Go's url.Values.Encode writes them.
+pub fn (r Response) with_query(query map[string][]string) Response {
+	encoded := encode_query(query)
+	if encoded == '' {
+		return r
+	}
+	return r.then(fn [encoded] (mut _ Request, mut res Response) ! {
+		location := res.header.get_custom('Location') or { '' }
+		base := location.all_before('#')
+		separator := if base.contains('?') { '&' } else { '?' }
+		mut changed := base + separator + encoded
+		if location.contains('#') {
+			changed += '#' + location.all_after('#')
+		}
+		res.header.set_custom('Location', changed) or {}
+	})
+}
+
+// with_fragment adds or replaces the fragment, after #, of a redirect's
+// location.
+pub fn (r Response) with_fragment(fragment string) Response {
+	return r.then(fn [fragment] (mut _ Request, mut res Response) ! {
+		location := (res.header.get_custom('Location') or { '' }).all_before('#')
+		res.header.set_custom('Location', location + '#' + fragment.trim_string_left('#')) or {}
 	})
 }
 
@@ -112,19 +159,9 @@ fn (mut res Response) finish(mut r Request) ?IError {
 	for f in thens {
 		f(mut r, mut res) or { return err }
 	}
-	return none
-}
-
-// file answers with a file's contents, with a Content-Type from its
-// extension. A file that can't be read is a 404.
-pub fn file(path string) Response {
-	body := os.read_file(path) or { return abort(404) }
-	ext := os.file_ext(path).trim_left('.').to_lower()
-	mut content_type := mime.get_content_type(mime.get_mime_type(ext))
-	if content_type == '' {
-		content_type = 'application/octet-stream'
+	location := res.header.get_custom('Location') or { '' }
+	if location.contains_any('\r\n\x00') {
+		return invalid_location(location)
 	}
-	return Response{
-		body: body
-	}.with_header('Content-Type', content_type)
+	return none
 }

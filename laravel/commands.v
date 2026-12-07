@@ -415,6 +415,9 @@ pub fn (mut a Application) serve(host string, port int) ! {
 	mut ticking := a.start_ticks(served)
 	println('\n  INFO  Server running on [http://${host}:${port}].\n\n  Press Ctrl+C to stop the server\n')
 	s.run()!
+	// Streamed responses are sent from their own threads: they finish, or
+	// event streams see the server stop, within the shutdown timeout.
+	a.wait_for_streams(timeout * time.second)
 	// The requests have ended: the background work they started, and the
 	// ticks, finish before the process does.
 	a.finish_ticks(mut ticking, served, fn (msg string) {
@@ -464,7 +467,11 @@ fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 			takeover_mode: .manual
 		}
 	}
-	mut r := web.new_request(slice_text(req.buffer, req.method), slice_text(req.buffer, req.path))
+	// The request lives on the heap: a streamed body is sent from another
+	// thread after this function returns.
+	mut r := &web.Request{
+		...web.new_request(slice_text(req.buffer, req.method), slice_text(req.buffer, req.path))
+	}
 	r.body = slice_text(req.buffer, req.body)
 	if peer := net.peer_addr_from_socket_handle(req.client_conn_fd) {
 		r.ip = peer.str().all_before_last(':').trim('[]')
@@ -478,18 +485,28 @@ fn handle_fasthttp(req fasthttp.HttpRequest) !fasthttp.HttpResponse {
 		}
 	}
 	res := a.handle_safely(mut r)
-	r.finish()
 	is_head := r.method == 'HEAD'
 	mut head := 'HTTP/1.1 ${res.status} ${http.status_from_int(res.status).str()}\r\n'
 	for key in res.header.keys() {
-		if key.to_lower() == 'content-length' {
+		lower := key.to_lower()
+		if lower == 'content-length' || (res.is_stream() && lower in ['transfer-encoding', 'connection']) {
 			continue
 		}
 		for v in res.header.custom_values(key) {
 			head += '${key}: ${v.replace_each(['\r', '', '\n', ''])}\r\n'
 		}
 	}
-	head += 'Content-Length: ${res.body.len}\r\n\r\n'
+	if res.is_stream() {
+		a.send_streamed(req.client_conn_fd, head, res, mut r)
+		return fasthttp.HttpResponse{
+			takeover_mode: .manual
+		}
+	}
+	r.finish()
+	if res.status >= 200 && res.status != 204 && res.status != 304 {
+		head += 'Content-Length: ${res.body.len}\r\n'
+	}
+	head += '\r\n'
 	return fasthttp.HttpResponse{
 		content: if is_head { head.bytes() } else { (head + res.body).bytes() }
 	}

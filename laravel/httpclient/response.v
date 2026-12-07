@@ -106,7 +106,7 @@ pub fn (r &Response) retry_after(ctx context.Context) (time.Duration, bool) {
 
 // parse_http_time reads an HTTP date in any of the three forms Go's
 // http.ParseTime takes: RFC 1123, RFC 850 and asctime, in GMT.
-fn parse_http_time(value string) ?time.Time {
+pub fn parse_http_time(value string) ?time.Time {
 	months := ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov',
 		'Dec']
 	fields := value.split(' ').filter(it != '')

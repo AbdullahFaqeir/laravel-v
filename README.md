@@ -2110,6 +2110,43 @@ no tracing export and bcrypt's fewest rounds. The Go port's webtest
 tests and its laraveltest session, tick and queue tests are ported to
 `laraveltest/webtest_test.v`.
 
+## Phase 6 gate: streamed responses and files
+
+`web.stream` writes a body after the handler returns, each write sent at
+once; `web.stream_json` and `web.JsonStream` send a JSON array an item
+at a time, under a key if given; `web.events`, `web.stream_events` and
+`web.EventStream` send server-sent events, with a comment every 15
+seconds while quiet and a `</stream>` end event (or `end`, or none).
+An event's data is text, a `web.partial` view rendered with the
+request's helpers, or JSON (`web.event_data`, `web.event`). A write
+fails with `ClientGone` once the client leaves, which stops a stream
+cleanly; any other failure is reported and cuts the connection, and a
+client that leaves, or a server that stops, cancels an event stream's
+request. The server sends a stream in chunks on a connection it hands
+over to a thread, and waits for open streams for the shutdown timeout;
+the test client makes the body as the server would, and panics, as the
+Go port's does, when the body fails part way.
+
+`web.file` and `web.download` serve a local file as Go's
+`http.ServeContent` does (checked against 1,500 of its answers from Go
+1.24): Last-Modified, the If-* preconditions, one range or several in
+a `multipart/byteranges` body, 416 and its text, and the type from the
+extension or from the first bytes (`mime.detect_content_type`, Go's
+sniffing, checked on 468 inputs), sent with its length and without
+holding the file in memory. Public files go the same way.
+`web.attachment` and `web.stream_download` send a download as it is
+read or made, and `web.proxy` passes an `httpclient.Stream` on without
+the headers of one connection or Set-Cookie. `on_finish` cleanups run
+in order once the response has been sent, the test client's too.
+
+Requests gained `accepts`, `prefers`, `hostname`, `peek_body`,
+`json[T]`, `full_url_with_query`, `full_url_without_query` and
+`has_valid_signature`; `full_url` keeps the path's slash, as Go's
+`FullURL` does (`http://example.com/?q=shoes`). Responses gained
+`web.created`, `with_query` and `with_fragment`, and a redirect to a
+location with a line break is a 500. The test client sees
+`Content-Length`, which no 204 or 304 has.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2301,5 +2338,13 @@ A few things differ, because of what V allows:
   error of the target's type with its message, through the errors it
   wraps, for Go's errors.Is; `with_session` takes `json2.Any` values.
   Route parameters are a map (`{'order': '42'}`).
+- A stream's producer takes a `StreamWriter` and returns an error,
+  and a JSON stream's items are sent with `send(item)!`, where Go uses
+  iterators; `web.events` takes Go's yield style. A closure copies the
+  request, so a producer that watches for cancellation keeps `&r`.
+  `web.proxy` takes an `httpclient.Stream`. A stream's connection
+  closes when its body ends. Request bodies are held in memory, so
+  `peek_body` can't fail, and an empty body is "The request body is
+  empty." for `json[T]`.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

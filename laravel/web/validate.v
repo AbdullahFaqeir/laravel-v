@@ -1,6 +1,7 @@
 module web
 
 import sync
+import json2
 import laravel.validation
 
 // Typed request input, ported from the Go port's web/validate.go: bind
@@ -23,6 +24,33 @@ pub interface RequestRuled {
 // fields and uploads) into a new T. A value that doesn't fit its field is
 // an InputError, a 422 naming the field. Missing fields keep their zero
 // values.
+// json decodes the body as JSON into a new T, such as a struct or a
+// list, and leaves the body as it was. An empty body or one that isn't
+// JSON is a 400, and one over the request's limits a 413.
+pub fn (mut r Request) json[T]() !T {
+	if r.body == '' {
+		return bad_request('The request body is empty.', none)
+	}
+	r.check_body_limit(r.max.body)!
+	mut numbers := map[string]string{}
+	validation.decode_request_json(r.body, validation.JsonLimits{
+		max_depth:     max_input_nesting
+		max_key_bytes: max_json_key_bytes(r.max.body)
+	}, mut numbers) or {
+		if err is validation.JsonLimitError {
+			if err.kind == 'depth' {
+				return bad_request('The request body is nested more than ${max_input_nesting} levels deep.',
+					none)
+			}
+			return post_too_large("the JSON body's keys add up to more than their ${size_text(max_json_key_bytes(r.max.body))} limit (Limits.body)")
+		}
+		// Invalid JSON is the decoder's to report.
+	}
+	return json2.decode[T](r.body) or {
+		return bad_request('The request body must be valid JSON.', err)
+	}
+}
+
 pub fn (mut r Request) bind[T]() !T {
 	mut dst := T{}
 	r.bind_into(mut dst)!

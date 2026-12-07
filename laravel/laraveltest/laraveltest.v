@@ -571,7 +571,30 @@ fn (c &Client) send_one(method string, target_in string, opts RequestOptions) Te
 	r.set_plain_cookies(plain)
 	r.context_changes = c.contexts.clone()
 	mut res := c.app.handle(mut r)
+	ctx := r.ctx
+	// A streamed body is made as the server would send it, before the
+	// request finishes. One that fails part way panics, as the Go port's
+	// test client does with the server's abort.
+	if res.is_stream() {
+		mut sink := &BufferSink{
+			discard: method.to_upper() == 'HEAD'
+		}
+		res.send_stream(mut r, mut sink) or {
+			r.finish()
+			captured.answer()
+			panic('${method} ${target}: ${err.msg()}, and the connection was cut')
+		}
+		res.body = sink.out.bytestr()
+	}
+	r.finish()
 	captured.answer()
+	// The length the server sends, as the Go port's test client sees it.
+	if res.status >= 200 && res.status != 204 && res.status != 304 {
+		length := if res.is_stream() { res.stream_length() } else { i64(res.body.len) }
+		if length >= 0 {
+			res.header.set_custom('Content-Length', length.str()) or {}
+		}
+	}
 	if method.to_upper() == 'HEAD' {
 		res.body = ''
 	}
@@ -588,13 +611,35 @@ fn (c &Client) send_one(method string, target_in string, opts RequestOptions) Te
 		method:   method
 		target:   target
 		cookies:  set
-		ctx:      r.ctx
+		ctx:      ctx
 		request:  r
 		client:   c
 		url:      '${if scheme != '' { scheme } else { r.scheme }}://${sent_host}${target}'
 		referer:  r.header.get(.referer) or { '' }
 		reported: captured.reported()
 	}
+}
+
+// BufferSink keeps a streamed body for a test.
+struct BufferSink {
+	discard bool
+mut:
+	out []u8
+}
+
+fn (s &BufferSink) hung_up() bool {
+	return false
+}
+
+fn (s &BufferSink) stopping() bool {
+	return false
+}
+
+fn (mut s BufferSink) send(data []u8) bool {
+	if !s.discard {
+		s.out << data
+	}
+	return true
 }
 
 // app_host is the host of APP_URL, where a request without a Host header

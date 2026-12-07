@@ -166,17 +166,27 @@ fn (mut r Request) data() map[string]validation.Value {
 	return r.input.data
 }
 
-// on_finish runs clean after the response has been sent.
+// on_finish runs clean after the response has been sent, such as to
+// remove a temporary file a download served. Cleanups run in the order
+// they were registered, whether the request succeeded or not, and one
+// registered after the response finished runs at once.
 pub fn (mut r Request) on_finish(clean fn ()) {
+	if r.finished {
+		clean()
+		return
+	}
 	r.cleanups << clean
 }
 
-// finish runs the cleanups registered with on_finish, latest first.
+// finish runs the cleanups registered with on_finish, in order. The
+// server calls it once the response has been sent.
 pub fn (mut r Request) finish() {
-	for i := r.cleanups.len - 1; i >= 0; i-- {
-		r.cleanups[i]()
-	}
+	r.finished = true
+	cleanups := r.cleanups.clone()
 	r.cleanups.clear()
+	for clean in cleanups {
+		clean()
+	}
 }
 
 // read_body reads the body by its content type. A body of any other type
