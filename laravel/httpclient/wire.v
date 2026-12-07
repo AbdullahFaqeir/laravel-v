@@ -36,6 +36,8 @@ pub struct Incoming {
 pub:
 	status int
 	header Header
+	// proto is the protocol the response came in: HTTP/1.1 or HTTP/2.0.
+	proto string = 'HTTP/1.1'
 	// url is the URL of the request it answers.
 	url string
 pub mut:
@@ -217,6 +219,8 @@ mut:
 	// requests, which take the whole URL and the proxy's credentials.
 	via_proxy  bool
 	proxy_auth string
+	// h2 is the HTTP/2 state of a connection whose TLS handshake chose h2.
+	h2 &H2Session = unsafe { nil }
 }
 
 // read reads from the leftover bytes, then the connection, waiting as the
@@ -278,6 +282,8 @@ mut:
 	// proxies picks each request's proxy, from the environment as Go's
 	// http.ProxyFromEnvironment does.
 	proxies Proxies
+	// roots are the PEM certificates TLS trusts in place of the system's.
+	roots string
 }
 
 // new_pool returns a transport with its own connections, sending through
@@ -292,6 +298,12 @@ pub fn new_pool() &Pool {
 // place of the environment's; ProxyConfig{} sends every request direct.
 pub fn (mut p Pool) use_proxies(cfg ProxyConfig) {
 	p.proxies = cfg.proxies()
+}
+
+// use_root_cas makes the pool's TLS connections trust the certificates in
+// pem, and only them, as Go's tls.Config.RootCAs does.
+pub fn (mut p Pool) use_root_cas(pem string) {
+	p.roots = pem
 }
 
 const idle_per_host = 8
@@ -410,9 +422,17 @@ pub fn (mut p Pool) round_trip(req &Request) !&Incoming {
 	}
 	for attempt in 0 .. 2 {
 		mut conn := p.take(key) or { p.dial(target, proxy, key, req, mut watch)! }
-		if incoming := p.exchange(mut conn, target, req, mut watch) {
+		if incoming := p.exchange_on(mut conn, target, req, mut watch) {
 			return incoming
 		} else {
+			// An HTTP/2 stream the server refused or never took was not
+			// processed: Go's transport tries it again on a new connection.
+			if err is H2Retry {
+				if attempt == 0 {
+					continue
+				}
+				return err
+			}
 			conn.close()
 			// A pooled connection the server closed meanwhile fails
 			// before anything arrives: try once more on a new one.
@@ -422,6 +442,14 @@ pub fn (mut p Pool) round_trip(req &Request) !&Incoming {
 		}
 	}
 	return error('the connection closed before the response arrived')
+}
+
+// exchange_on sends a request on a connection in its protocol.
+fn (mut p Pool) exchange_on(mut conn Conn, target Target, req &Request, mut watch Watch) !&Incoming {
+	if isnil(conn.h2) {
+		return p.exchange(mut conn, target, req, mut watch)
+	}
+	return p.exchange_h2(mut conn, target, req, mut watch)
 }
 
 // parse_proxy_target reads a proxy's URL, with the port of its scheme when
@@ -450,6 +478,7 @@ mut:
 	done      bool
 	abandoned bool
 	conn      ?Wire
+	h2        bool
 	err       ?IError
 	took      time.Duration
 }
@@ -459,8 +488,9 @@ mut:
 fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut watch Watch) !&Conn {
 	mut dialed := &Dialed{}
 	started := time.now()
-	spawn fn [mut dialed, target, proxy, started] () {
-		wire := open_route(target, proxy) or {
+	roots := p.roots
+	spawn fn [mut dialed, target, proxy, started, roots] () {
+		route := open_route(target, proxy, roots) or {
 			dialed.mu.lock()
 			dialed.err = err
 			dialed.done = true
@@ -472,11 +502,12 @@ fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut
 		dialed.took = time.now() - started
 		if dialed.abandoned {
 			dialed.mu.unlock()
-			mut w := wire
+			mut w := route.wire
 			w.close() or {}
 			return
 		}
-		dialed.conn = wire
+		dialed.conn = route.wire
+		dialed.h2 = route.h2
 		dialed.done = true
 		dialed.mu.unlock()
 	}()
@@ -484,6 +515,7 @@ fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut
 		dialed.mu.lock()
 		if dialed.done {
 			conn := dialed.conn
+			h2 := dialed.h2
 			failed := dialed.err
 			took := dialed.took
 			dialed.mu.unlock()
@@ -497,6 +529,9 @@ fn (mut p Pool) dial(target Target, proxy ?Target, key string, req &Request, mut
 				mut c := &Conn{
 					key:  key
 					wire: wire
+				}
+				if h2 {
+					c.h2 = new_h2_session()
 				}
 				if via := proxy {
 					if target.scheme == 'http' && via.scheme in ['http', 'https'] {
@@ -535,16 +570,33 @@ fn address_of(t Target) string {
 	return join_host_port(t.hostname, t.port.str())
 }
 
-fn open_wire(address string, target Target) !Wire {
-	mut tcp := net.dial_tcp(address) or { return dial_error(address, err) }
-	if target.scheme != 'https' {
-		return Wire(tcp)
-	}
-	return Wire(start_tls(mut tcp, target.hostname)!)
+// Route is an opened connection, and whether its TLS handshake chose
+// HTTP/2.
+struct Route {
+	wire Wire
+	h2   bool
 }
 
-fn start_tls(mut tcp net.TcpConn, hostname string) !&ssl.SSLConn {
-	mut tls := ssl.new_ssl_conn(validate: true) or {
+fn open_wire(address string, target Target, roots string) !Route {
+	mut tcp := net.dial_tcp(address) or { return dial_error(address, err) }
+	if target.scheme != 'https' {
+		return Route{
+			wire: tcp
+		}
+	}
+	return start_tls(mut tcp, target.hostname, roots, true)!
+}
+
+// start_tls runs a TLS handshake on tcp. When alpn is set it offers h2 and
+// http/1.1, as Go's transport does for https:// targets, and reports
+// whether the server chose h2.
+fn start_tls(mut tcp net.TcpConn, hostname string, roots string, alpn bool) !Route {
+	mut tls := ssl.new_ssl_conn(
+		validate:               true
+		verify:                 roots
+		in_memory_verification: roots != ''
+		alpn_protocols:         if alpn { ['h2', 'http/1.1'] } else { []string{} }
+	) or {
 		tcp.close() or {}
 		return err
 	}
@@ -552,7 +604,10 @@ fn start_tls(mut tcp net.TcpConn, hostname string) !&ssl.SSLConn {
 		tcp.close() or {}
 		return err
 	}
-	return tls
+	return Route{
+		wire: tls
+		h2:   alpn && tls.negotiated_alpn() == 'h2'
+	}
 }
 
 // ProxyConnectError is a failure to reach a proxy, as Go's net.OpError
@@ -579,8 +634,8 @@ pub fn (e ProxyConnectError) unwrap() IError {
 // proxy, as Go's Transport.dialConn does: an HTTP proxy forwards http://
 // requests and tunnels https:// ones with CONNECT, and a SOCKS5 proxy
 // connects to either.
-fn open_route(target Target, proxy ?Target) !Wire {
-	via := proxy or { return open_wire(address_of(target), target) }
+fn open_route(target Target, proxy ?Target, roots string) !Route {
+	via := proxy or { return open_wire(address_of(target), target, roots) }
 	if via.scheme !in ['http', 'https', 'socks5', 'socks5h'] {
 		return error('httpclient: the proxy ${via.scheme}://${via.authority} has a scheme other than http, https or socks5')
 	}
@@ -597,21 +652,25 @@ fn open_route(target Target, proxy ?Target) !Wire {
 				return err
 			}
 			if target.scheme == 'https' {
-				return Wire(start_tls(mut tcp, target.hostname)!)
+				return start_tls(mut tcp, target.hostname, roots, true)!
 			}
-			return Wire(tcp)
+			return Route{
+				wire: tcp
+			}
 		}
 		else {}
 	}
 	if target.scheme == 'http' {
 		if via.scheme == 'https' {
-			return Wire(start_tls(mut tcp, via.hostname) or {
+			return start_tls(mut tcp, via.hostname, roots, false) or {
 				return ProxyConnectError{
 					cause: err
 				}
-			})
+			}
 		}
-		return Wire(tcp)
+		return Route{
+			wire: tcp
+		}
 	}
 	if via.scheme == 'https' {
 		tcp.close() or {}
@@ -621,7 +680,7 @@ fn open_route(target Target, proxy ?Target) !Wire {
 		tcp.close() or {}
 		return err
 	}
-	return Wire(start_tls(mut tcp, target.hostname)!)
+	return start_tls(mut tcp, target.hostname, roots, true)!
 }
 
 // proxy_auth is the Proxy-Authorization a proxy URL's credentials give.
@@ -788,6 +847,16 @@ fn (mut p Pool) exchange(mut conn Conn, target Target, req &Request, mut watch W
 	}
 	head.write_string('Host: ${target.authority}\r\n')
 	mut header := req.header.clone()
+	// As Go's Request.write: the first User-Agent, after Host, or Go's own
+	// when the request names none; an empty one sends none.
+	user_agent := if header.has('User-Agent') {
+		header.get('User-Agent')
+	} else {
+		'Go-http-client/1.1'
+	}
+	if user_agent != '' {
+		head.write_string('User-Agent: ${user_agent}\r\n')
+	}
 	if conn.via_proxy && conn.proxy_auth != '' {
 		header.set('Proxy-Authorization', conn.proxy_auth)
 	}
@@ -817,7 +886,7 @@ fn (mut p Pool) exchange(mut conn Conn, target Target, req &Request, mut watch W
 		header.set('Content-Length', '0')
 	}
 	raw := map[string][]string(header)
-	mut keys := raw.keys().filter(it != 'Host')
+	mut keys := raw.keys().filter(it != 'Host' && it != 'User-Agent')
 	keys.sort()
 	for k in keys {
 		for v in raw[k] or { []string{} } {
@@ -1159,7 +1228,7 @@ fn (mut w Watch) reset_if_streaming() {
 @[heap]
 struct GzipBody {
 mut:
-	inner  &WireBody
+	inner  Body
 	reader &flate.GzipReader = unsafe { nil }
 }
 
