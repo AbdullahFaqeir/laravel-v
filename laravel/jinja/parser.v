@@ -858,146 +858,237 @@ fn (mut p Parser) parse_expr_noif() !Expr {
 	return p.parse_or()
 }
 
-fn (mut p Parser) parse_stmt() !Stmt {
+// parse_stmt parses a statement. Statements nest through it, so it and
+// the functions it calls pass the statement by reference: a Stmt value is
+// large, and the nesting path's frames must stay small (MiniJinja allows
+// 150 levels).
+fn (mut p Parser) parse_stmt() !&Stmt {
 	p.guard()!
 	rv := p.parse_stmt_unprotected()!
 	p.depth--
 	return rv
 }
 
-fn (mut p Parser) parse_stmt_unprotected() !Stmt {
+@[noinline]
+fn box_stmt(s Stmt) &Stmt {
+	return &s
+}
+
+fn (mut p Parser) parse_stmt_unprotected() !&Stmt {
 	tok := p.expect_any('block keyword')!
 	span := tok.span
 	if tok.token.kind != .ident {
 		return syntax_err('unknown ${tok.token.describe()}, expected statement')
 	}
+	// Each statement is parsed in a function of its own, so the frame on
+	// the path of nested statements stays small.
 	match tok.token.text {
 		'for' {
-			s := p.parse_for_stmt()!
-			return ForLoopStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_for(span)
 		}
 		'if' {
-			s := p.parse_if_cond()!
-			return IfCondStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_if(span)
 		}
 		'with' {
-			s := p.parse_with_block()!
-			return WithBlockStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_with(span)
 		}
 		'set' {
-			s := p.parse_set()!
-			if s is SetStmt {
-				return SetStmt{
-					...s
-					span: p.stream.expand_span(span)
-				}
-			} else if s is SetBlockStmt {
-				return SetBlockStmt{
-					...s
-					span: p.stream.expand_span(span)
-				}
-			}
-			return s
+			return p.stmt_set(span)
 		}
 		'autoescape' {
-			s := p.parse_auto_escape()!
-			return AutoEscapeStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_autoescape(span)
 		}
 		'filter' {
-			s := p.parse_filter_block()!
-			return FilterBlockStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_filter(span)
 		}
 		'block' {
-			s := p.parse_block()!
-			return BlockStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_block(span)
 		}
 		'extends' {
-			name := p.parse_expr()!
-			return ExtendsStmt{
-				name: name
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_extends(span)
 		}
 		'include' {
-			s := p.parse_include()!
-			return IncludeStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_include(span)
 		}
 		'import' {
-			s := p.parse_import()!
-			return ImportStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_import(span)
 		}
 		'from' {
-			s := p.parse_from_import()!
-			return FromImportStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_from(span)
 		}
 		'macro' {
-			s := p.parse_macro()!
-			return MacroStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_macro(span)
 		}
 		'call' {
-			s := p.parse_call_block()!
-			return CallBlockStmt{
-				...s
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_call(span)
 		}
 		'continue' {
-			if !p.in_loop {
-				return syntax_err("'continue' must be placed inside a loop")
-			}
-			return ContinueStmt{
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_continue(span)
 		}
 		'break' {
-			if !p.in_loop {
-				return syntax_err("'break' must be placed inside a loop")
-			}
-			return BreakStmt{
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_break(span)
 		}
 		'do' {
-			call := p.parse_do()!
-			return DoStmt{
-				call: call
-				span: p.stream.expand_span(span)
-			}
+			return p.stmt_do(span)
 		}
 		else {
 			return syntax_err('unknown statement ${tok.token.text}')
 		}
 	}
+}
+
+@[noinline]
+fn (mut p Parser) stmt_for(span Span) !&Stmt {
+	s := p.parse_for_stmt()!
+	return box_stmt(ForLoopStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_if(span Span) !&Stmt {
+	s := p.parse_if_cond()!
+	return box_stmt(IfCondStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_with(span Span) !&Stmt {
+	s := p.parse_with_block()!
+	return box_stmt(WithBlockStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_set(span Span) !&Stmt {
+	s := p.parse_set()!
+	if s is SetStmt {
+		return box_stmt(SetStmt{
+			...s
+			span: p.stream.expand_span(span)
+		})
+	} else if s is SetBlockStmt {
+		return box_stmt(SetBlockStmt{
+			...s
+			span: p.stream.expand_span(span)
+		})
+	}
+	return box_stmt(s)
+}
+
+@[noinline]
+fn (mut p Parser) stmt_autoescape(span Span) !&Stmt {
+	s := p.parse_auto_escape()!
+	return box_stmt(AutoEscapeStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_filter(span Span) !&Stmt {
+	s := p.parse_filter_block()!
+	return box_stmt(FilterBlockStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_block(span Span) !&Stmt {
+	s := p.parse_block()!
+	return box_stmt(BlockStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_extends(span Span) !&Stmt {
+	name := p.parse_expr()!
+	return box_stmt(ExtendsStmt{
+		name: name
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_include(span Span) !&Stmt {
+	s := p.parse_include()!
+	return box_stmt(IncludeStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_import(span Span) !&Stmt {
+	s := p.parse_import()!
+	return box_stmt(ImportStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_from(span Span) !&Stmt {
+	s := p.parse_from_import()!
+	return box_stmt(FromImportStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_macro(span Span) !&Stmt {
+	s := p.parse_macro()!
+	return box_stmt(MacroStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_call(span Span) !&Stmt {
+	s := p.parse_call_block()!
+	return box_stmt(CallBlockStmt{
+		...s
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_continue(span Span) !&Stmt {
+	if !p.in_loop {
+		return syntax_err("'continue' must be placed inside a loop")
+	}
+	return box_stmt(ContinueStmt{
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_break(span Span) !&Stmt {
+	if !p.in_loop {
+		return syntax_err("'break' must be placed inside a loop")
+	}
+	return box_stmt(BreakStmt{
+		span: p.stream.expand_span(span)
+	})
+}
+
+@[noinline]
+fn (mut p Parser) stmt_do(span Span) !&Stmt {
+	call := p.parse_do()!
+	return box_stmt(DoStmt{
+		call: call
+		span: p.stream.expand_span(span)
+	})
 }
 
 fn (mut p Parser) parse_assign_name(dotted bool) !Expr {
@@ -1118,18 +1209,23 @@ fn (mut p Parser) parse_if_cond() !IfCondStmt {
 		})!
 		p.stream.next()!
 	} else if is_ident(next, 'elif') {
-		span := next.tok.span
-		inner := p.parse_if_cond()!
-		false_body = [Stmt(IfCondStmt{
-			...inner
-			span: p.stream.expand_span(span)
-		})]
+		false_body = p.parse_elif(next.tok.span)!
 	}
 	return IfCondStmt{
 		expr:       expr
 		true_body:  true_body
 		false_body: false_body
 	}
+}
+
+// parse_elif parses an elif as an if inside the else.
+@[noinline]
+fn (mut p Parser) parse_elif(span Span) ![]Stmt {
+	inner := p.parse_if_cond()!
+	return [Stmt(IfCondStmt{
+		...inner
+		span: p.stream.expand_span(span)
+	})]
 }
 
 fn (mut p Parser) parse_with_block() !WithBlockStmt {
@@ -1485,8 +1581,7 @@ fn (mut p Parser) subparse(end_check fn (t Token) bool) ![]Stmt {
 				if end_check(cur.token) {
 					return rv
 				}
-				rv << p.parse_stmt()!
-				p.expect(.block_end, 'end of block')!
+				p.subparse_stmt(mut rv)!
 			}
 			else {
 				panic('lexer produced garbage')
@@ -1494,6 +1589,14 @@ fn (mut p Parser) subparse(end_check fn (t Token) bool) ![]Stmt {
 		}
 	}
 	return rv
+}
+
+// subparse_stmt adds a statement and its block's end.
+@[noinline]
+fn (mut p Parser) subparse_stmt(mut rv []Stmt) ! {
+	s := p.parse_stmt()!
+	rv << *s
+	p.expect(.block_end, 'end of block')!
 }
 
 // parse parses a template.

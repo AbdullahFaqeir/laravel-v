@@ -809,9 +809,12 @@ MiniJinja's optional features are there too, off by default as the Rust
 port leaves them: custom syntax (`env.set_syntax(jinja.SyntaxConfig.builder()...build()!)`),
 fuel (`env.set_fuel(10_000)`, then `out_of_fuel`), and Unicode
 identifiers with Unicode case folding in sorts (`env.unicode = true`,
-from the tables of the crates MiniJinja uses). Left out: serde
-deserialization, and the parser and compiler snapshots, which print
-Rust's internal structures. Instructions run through a
+from the tables of the crates MiniJinja uses), custom auto-escape
+formats for a formatter of the application's
+(`jinja.auto_escape_custom('markdown')`), and serde-style
+deserialization (`jinja.deserialize[T](value)`, `via_deserialize[T]`
+for an argument). MiniJinja's 40 parser and 4 compiler snapshots match
+too: the tree and the instructions print as Rust's Debug prints them. Instructions run through a
 handler table so that a macro calling itself uses little stack; the
 default recursion limit (500) stops runaway recursion with an error
 long before the stack ends, under tcc as well as gcc.
