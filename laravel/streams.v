@@ -35,7 +35,7 @@ fn (a &Application) send_streamed(fd int, head_lines string, res web.Response, m
 		flags := C.fcntl(fd, C.F_GETFL, 0)
 		C.fcntl(fd, C.F_SETFL, flags & ~C.O_NONBLOCK)
 		if !send_all(fd, head) {
-			C.close(fd)
+			streams.released(fd)
 			r.finish()
 			return
 		}
@@ -52,7 +52,7 @@ fn (a &Application) send_streamed(fd int, head_lines string, res web.Response, m
 			send_all(fd, '0\r\n\r\n')
 		}
 		C.shutdown(fd, C.SHUT_RDWR)
-		C.close(fd)
+		streams.released(fd)
 		r.finish()
 	}()
 }

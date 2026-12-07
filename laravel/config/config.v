@@ -80,6 +80,9 @@ pub mut:
 	// max_input_vars limits how many fields a request may send, from
 	// SERVER_MAX_INPUT_VARS.
 	max_input_vars int = 1000
+	// max_connections limits how many connections the server holds open at
+	// once, from SERVER_MAX_CONNECTIONS; zero is no limit.
+	max_connections int = 8192
 }
 
 // Connection is one database connection.
@@ -484,6 +487,7 @@ pub fn from_env(mut env Env) Config {
 			shutdown_timeout: env.value('SERVER_SHUTDOWN_TIMEOUT', 20, parse_count)
 			max_file_uploads: env.value('SERVER_MAX_FILE_UPLOADS', 20, parse_count)
 			max_input_vars:   env.value('SERVER_MAX_INPUT_VARS', 1000, parse_count)
+			max_connections:  env.value('SERVER_MAX_CONNECTIONS', 8192, parse_count)
 		}
 		database: Database{
 			url:             database_url

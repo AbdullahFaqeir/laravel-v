@@ -2441,10 +2441,8 @@ A few things differ, because of what V allows:
   `$embed_file` reads them) where Go has an `fs.FS`, and its asset
   responses don't answer range requests, which Go's `http.ServeContent`
   does.
-- SERVER_MAX_CONNECTIONS isn't read: V's fasthttp server has no limit on
-  connections. A request without a Host header (a test's) starts its
-  URLs at APP_URL, where the Go port's test requests have the host
-  example.com.
+- A request without a Host header (a test's) starts its URLs at APP_URL,
+  where the Go port's test requests have the host example.com.
 - Tracing is the framework's own OpenTelemetry SDK, as V has no
   OpenTelemetry module: attributes are typed values (`tracing.str_attr`,
   `int_attr`, `bool_attr`, `strings_attr`) where Go's `tracing.Start`

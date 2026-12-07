@@ -1,6 +1,7 @@
 module laravel
 
 import sync.stdatomic
+import laravel.fasthttp
 import time
 import laravel.log
 import laravel.view
@@ -16,6 +17,17 @@ struct ReloadStreams {
 mut:
 	stopped &stdatomic.AtomicVal[bool] = stdatomic.new_atomic(false)
 	active  &stdatomic.AtomicVal[int]  = stdatomic.new_atomic(0)
+	// server is the server whose taken-over connections are counted.
+	server &fasthttp.Server = unsafe { nil }
+}
+
+// released closes a connection a handler took over, ending its count
+// against SERVER_MAX_CONNECTIONS.
+fn (s &ReloadStreams) released(fd int) {
+	C.close(fd)
+	if !isnil(s.server) {
+		s.server.release_connection()
+	}
 }
 
 fn (mut s ReloadStreams) stop() {
@@ -33,11 +45,11 @@ fn (s &ReloadStreams) is_stopped() bool {
 fn (a &Application) open_reload_stream(fd int) {
 	head := 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n'
 	a.logger.in_package('laravel/web').debug(a.base, 'GET ${view.reload_path} 200', log.attr('status', 200))
+	streams := a.reload_streams
 	if !send_all(fd, head + view.boot_event()) {
-		C.close(fd)
+		streams.released(fd)
 		return
 	}
-	streams := a.reload_streams
 	spawn fn [fd, streams] () {
 		mut since := time.now()
 		for !streams.is_stopped() {
@@ -49,7 +61,7 @@ fn (a &Application) open_reload_stream(fd int) {
 				}
 			}
 		}
-		C.close(fd)
+		streams.released(fd)
 	}()
 }
 

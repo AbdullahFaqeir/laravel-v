@@ -3,7 +3,7 @@ module laravel
 import context
 import os
 import time
-import fasthttp
+import laravel.fasthttp
 import net
 import sync.stdatomic
 import net.http
@@ -512,6 +512,8 @@ fn is_key_line(text string) bool {
 pub fn (mut a Application) serve(host string, port int) ! {
 	ensure_free(host, port)!
 	mut s := a.server(host, port)!
+	// Connections the handlers take over count until they close.
+	a.reload_streams.server = s
 	h := s.handle()
 	timeout := a.app.config.server.shutdown_timeout
 	// The signal handler only raises a flag: it runs on the event loop's
@@ -572,6 +574,7 @@ pub fn (a &Application) server(host string, port int) !&fasthttp.Server {
 		// Bodies are read into memory before routing, so the server caps
 		// them at the largest limit any route allows.
 		max_request_body_size: a.table.largest_body()
+		max_connections:       a.app.config.server.max_connections
 	})
 }
 

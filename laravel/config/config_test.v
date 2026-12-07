@@ -599,3 +599,23 @@ fn test_social_from_the_environment() {
 		microsoft_tenant: 'organizations'
 	}
 }
+
+// The server parts of the Go port's TestDefault and TestFromEnv.
+fn test_server_configuration_from_the_environment() {
+	mut defaults := new_env(map[string]string{})
+	d := from_env(mut defaults).server
+	assert d.host == '127.0.0.1' && d.port == 8000 && d.shutdown_timeout == 20
+	assert d.max_file_uploads == 20 && d.max_input_vars == 1000 && d.max_connections == 8192
+	mut env := new_env({
+		'SERVER_HOST':             '0.0.0.0'
+		'SERVER_PORT':             '9000'
+		'SERVER_SHUTDOWN_TIMEOUT': '5'
+		'SERVER_MAX_FILE_UPLOADS': '3'
+		'SERVER_MAX_INPUT_VARS':   '50'
+		'SERVER_MAX_CONNECTIONS':  '2048'
+	})
+	s := from_env(mut env).server
+	assert env.problems() == []
+	assert s.host == '0.0.0.0' && s.port == 9000 && s.shutdown_timeout == 5
+	assert s.max_file_uploads == 3 && s.max_input_vars == 50 && s.max_connections == 2048
+}
