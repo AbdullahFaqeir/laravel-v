@@ -560,3 +560,108 @@ fn test_an_http2_request_that_times_out_resets_its_stream() {
 	}
 	assert false, 'answered'
 }
+
+// Lines records what a fake saw, across threads.
+@[heap]
+struct Lines {
+mut:
+	mu   &sync.Mutex = sync.new_mutex()
+	list []string
+}
+
+fn (mut l Lines) add(line string) {
+	l.mu.lock()
+	l.list << line
+	l.mu.unlock()
+}
+
+fn (mut l Lines) all() []string {
+	l.mu.lock()
+	defer {
+		l.mu.unlock()
+	}
+	return l.list.clone()
+}
+
+// start_tls_proxy is an https:// proxy that answers CONNECT and relays
+// the tunnel to its target, which it finds on 127.0.0.1 whatever its
+// name, recording each CONNECT line.
+fn start_tls_proxy(mut seen Lines) !int {
+	mut l := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := l.addr()!.port()!
+	l.close()!
+	mut listener := mbedtls.new_ssl_listener('127.0.0.1:${port}', mbedtls.SSLConnectConfig{
+		cert:                   h2_test_cert
+		cert_key:               h2_test_key
+		validate:               false
+		in_memory_verification: true
+	})!
+	spawn fn [mut listener, mut seen] () {
+		for {
+			mut conn := listener.accept() or { return }
+			mut head := []u8{}
+			mut one := []u8{len: 1}
+			for head.len < 4 || head[head.len - 4..].bytestr() != '\r\n\r\n' {
+				conn.read(mut one) or { return }
+				head << one[0]
+			}
+			line := head.bytestr().all_before('\r\n')
+			seen.add(line)
+			target := line.all_after('CONNECT ').all_before(' ')
+			mut upstream := net.dial_tcp('127.0.0.1:' + target.all_after_last(':')) or { return }
+			conn.write('HTTP/1.1 200 Connection established\r\n\r\n'.bytes()) or { return }
+			spawn fn [mut conn, mut upstream] () {
+				conn.set_read_timeout(5 * time.millisecond)
+				upstream.set_read_timeout(5 * time.millisecond)
+				mut buf := []u8{len: 65536}
+				for {
+					if n := conn.read(mut buf) {
+						if n <= 0 {
+							break
+						}
+						upstream.write(buf[..n]) or { break }
+					} else {
+						if !is_timeout(err) {
+							break
+						}
+					}
+					if n := upstream.read(mut buf) {
+						if n <= 0 {
+							break
+						}
+						conn.write(buf[..n]) or { break }
+					} else {
+						if !is_timeout(err) && err.code() != net.err_timed_out_code {
+							break
+						}
+					}
+				}
+				upstream.close() or {}
+				conn.shutdown() or {}
+			}()
+		}
+	}()
+	return port
+}
+
+fn test_an_https_proxy_tunnels_tls_inside_tls() {
+	mut server, base := start_h2_server()!
+	defer {
+		server.close()
+	}
+	mut seen := &Lines{}
+	proxy_port := start_tls_proxy(mut seen)!
+	mut pool := new_pool()
+	pool.use_proxies(ProxyConfig{
+		https_proxy: 'https://localhost:${proxy_port}'
+	})
+	pool.use_root_cas(h2_test_ca)
+	// Loopback names go direct, so the target is named otherwise.
+	port := base.all_after_last(':')
+	mut res := pool.round_trip(h2_request('GET', 'https://tunnel.test:${port}/echo',
+		Header(map[string][]string{}), none))!
+	// The tunnel's TLS chose HTTP/2 with the target.
+	assert res.proto == 'HTTP/2.0'
+	assert read_all_body(mut res.body)! == 'GET /echo 0:'
+	assert seen.all() == ['CONNECT tunnel.test:${port} HTTP/1.1']
+}

@@ -2257,12 +2257,16 @@ signal not received). The Go port's command tests are ported.
   an encoding or a range itself. It takes its proxies from `http_proxy`,
   `https_proxy` and `no_proxy` as `http.ProxyFromEnvironment` does (an
   HTTP proxy forwards http:// requests and tunnels https:// ones with
-  CONNECT, and SOCKS5 works for both); `Pool.use_proxies` sets them
-  instead. Over TLS it offers h2 and speaks HTTP/2 when the server
-  chooses it, ported from Go's bundled HTTP/2 client: its settings, header
-  encoding, flow control, resets and GOAWAY, error texts, and retries of
-  streams the server refused or never took. `Incoming.proto` says which
-  protocol answered; `Pool.use_root_cas` sets the certificates TLS trusts.
+  CONNECT, through an https:// proxy as well, with TLS inside its TLS;
+  SOCKS5 works for both); `Pool.use_proxies` sets them instead. Over TLS
+  it offers h2 and speaks HTTP/2 when the server chooses it, ported from
+  Go's bundled HTTP/2 client: the requests to a host run as concurrent
+  streams on one connection, with Go's settings, header encoding, flow
+  control both ways, streamed request bodies, resets and GOAWAY, error
+  texts, and retries of streams the server refused or never took. Idle
+  connections are kept as Go's DefaultTransport keeps them (2 a host,
+  100 in all, 90 seconds). `Incoming.proto` says which protocol
+  answered; `Pool.use_root_cas` sets the certificates TLS trusts.
 - `auth.RequirePassword` is the `password.confirm` middleware: a JSON
   request that hasn't confirmed its password in the last
   `AUTH_PASSWORD_TIMEOUT` seconds (three hours by default) gets a 423, and
@@ -2507,14 +2511,8 @@ A few things differ, because of what V allows:
   and `Map` are `simple` and `transform`; `NewSequence` is `sequence`;
   `FakeDisk` is `Setup.fake_disks`.
 
-- HTTP/2 runs one request at a time on a connection, which the pool
-  lends out as it does an HTTP/1.1 one; Go multiplexes concurrent
-  requests on one connection. A request body is read whole before it is
-  sent as HTTP/2 frames, and trailers are dropped.
-- An https:// proxy carries http:// requests, but not https:// ones:
-  that would be TLS inside TLS, which `net.ssl` can't do, so the request
-  fails saying so (use an http:// proxy for those). The proxy variables
-  are read when a pool is made, where Go reads them once per process.
+- The proxy variables are read when a pool is made, where Go reads them
+  once per process.
 - MiniJinja's optional features are Cargo features chosen when it is
   built; here they are settings of an environment.
 

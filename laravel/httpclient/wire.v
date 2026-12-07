@@ -731,10 +731,24 @@ fn open_route(target Target, proxy ?Target, roots string) !Route {
 		}
 	}
 	if via.scheme == 'https' {
-		tcp.close() or {}
-		return error('httpclient: the https proxy ${via.authority} would carry TLS inside TLS, which this client can\'t: use an http:// proxy for https:// requests')
+		// TLS to the proxy, CONNECT over it, then TLS to the target
+		// inside that.
+		outer_fd := tcp.sock.handle
+		proxy_route := start_tls(mut tcp, via.hostname, roots, false) or {
+			return ProxyConnectError{
+				cause: err
+			}
+		}
+		mut outer := proxy_route.tls
+		mut outer_wire := Wire(outer)
+		proxy_tunnel(mut outer_wire, via, target) or {
+			outer.close() or {}
+			return err
+		}
+		return tls_over(mut outer, outer_fd, target.hostname, roots)!
 	}
-	proxy_tunnel(mut tcp, via, target) or {
+	mut plain := Wire(tcp)
+	proxy_tunnel(mut plain, via, target) or {
 		tcp.close() or {}
 		return err
 	}
@@ -754,7 +768,7 @@ fn proxy_auth(via Target) string {
 // proxy_tunnel asks an HTTP proxy to CONNECT to the target, as Go does,
 // and reads its answer byte by byte, so nothing of the TLS that follows
 // is read.
-fn proxy_tunnel(mut tcp net.TcpConn, via Target, target Target) ! {
+fn proxy_tunnel(mut tcp Wire, via Target, target Target) ! {
 	addr := address_of(target)
 	mut head := 'CONNECT ${addr} HTTP/1.1\r\nHost: ${addr}\r\nUser-Agent: Go-http-client/1.1\r\n'
 	auth := proxy_auth(via)
@@ -762,7 +776,7 @@ fn proxy_tunnel(mut tcp net.TcpConn, via Target, target Target) ! {
 		head += 'Proxy-Authorization: ${auth}\r\n'
 	}
 	head += '\r\n'
-	tcp.write_string(head)!
+	tcp.write(head.bytes())!
 	tcp.set_read_timeout(time.minute)
 	mut got := []u8{}
 	mut one := []u8{len: 1}
