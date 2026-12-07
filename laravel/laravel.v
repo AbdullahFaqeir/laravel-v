@@ -76,6 +76,24 @@ pub mut:
 	proxies []string
 }
 
+// replace swaps each middleware of replacement's type, in the global
+// middleware and the web and api groups, for replacement, in its place:
+//
+//	m.replace(middleware.ValidateCSRFToken{except: ['webhooks/*']})
+pub fn (mut m Middleware) replace(replacement web.Middleware) {
+	web.replace_in(mut m.global, replacement)
+	web.replace_in(mut m.web, replacement)
+	web.replace_in(mut m.api, replacement)
+}
+
+// remove takes every middleware of the types given out of the global
+// middleware and the web and api groups: m.remove(middleware.ConvertEmptyStrings{}).
+pub fn (mut m Middleware) remove(kinds ...web.Middleware) {
+	web.remove_from(mut m.global, ...kinds)
+	web.remove_from(mut m.web, ...kinds)
+	web.remove_from(mut m.api, ...kinds)
+}
+
 pub type ServicesBuilder = fn (env &config.Env, app &foundation.App) context.Any
 
 // build_services adapts your services constructor, such as services.new.

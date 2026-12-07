@@ -109,3 +109,25 @@ pub fn type_name_of(m Middleware) string {
 pub fn type_idx_of(m Middleware) int {
 	return m.type_idx()
 }
+
+// remove_from deletes every middleware of a list whose type is one of the
+// given middleware's; their fields don't matter, so
+// middleware.TrimStrings{} removes any TrimStrings.
+pub fn remove_from(mut list []Middleware, middleware ...Middleware) {
+	types := middleware.map(type_idx_of(it))
+	list = list.filter(type_idx_of(it) !in types)
+}
+
+// replace_in swaps every middleware of a list with m's type for m, in
+// place, and reports whether it replaced any.
+pub fn replace_in(mut list []Middleware, m Middleware) bool {
+	kind := type_idx_of(m)
+	mut replaced := false
+	for i in 0 .. list.len {
+		if type_idx_of(list[i]) == kind {
+			list[i] = m
+			replaced = true
+		}
+	}
+	return replaced
+}

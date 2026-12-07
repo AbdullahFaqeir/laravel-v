@@ -2233,6 +2233,10 @@ signal not received). The Go port's command tests are ported.
   is lost), hashes, lists, sets and sorted sets (`zadd`,
   `zrange_by_score` with `ZRangeBy` and the others). The Redis cache store
   is a `cache.ManyStore`, so `many` and `put_many` take one round trip.
+- The middleware option's `m.replace(middleware.TrimStrings{except: ['name']})`
+  and `m.remove(middleware.ValidateCSRFToken{})` change a default
+  middleware, by its type, in whichever groups have it (`web.replace_in`
+  and `web.remove_from` do it for one list).
 - `db.transaction_value_with_attempts`, and a transaction that retries
   stops when its context ends.
 - `HttpError`'s message carries its cause when it has no message of its
