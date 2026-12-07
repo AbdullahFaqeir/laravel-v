@@ -73,6 +73,8 @@ mut:
 	seen     []string
 	answer   string
 	socks    bool
+	stopped  bool
+	done     chan bool = chan bool{cap: 1}
 }
 
 fn start_proxy(answer string, socks bool) &FakeProxy {
@@ -82,8 +84,16 @@ fn start_proxy(answer string, socks bool) &FakeProxy {
 	}
 	p.listener = net.listen_tcp(.ip, '127.0.0.1:0') or { panic(err) }
 	spawn fn [mut p] () {
+		p.listener.set_accept_timeout(20 * time.millisecond)
 		for {
-			mut conn := p.listener.accept() or { return }
+			p.mu.lock()
+			stopped := p.stopped
+			p.mu.unlock()
+			if stopped {
+				p.done <- true
+				return
+			}
+			mut conn := p.listener.accept() or { continue }
 			conn.set_read_timeout(5 * time.second)
 			p.serve(mut conn)
 		}
@@ -127,7 +137,13 @@ fn (mut p FakeProxy) record(text string) {
 	p.mu.unlock()
 }
 
+// stop ends the accepting thread before the socket closes, so it can't
+// accept for a later listener given the same socket number.
 fn (mut p FakeProxy) stop() {
+	p.mu.lock()
+	p.stopped = true
+	p.mu.unlock()
+	_ := <-p.done
 	p.listener.close() or {}
 }
 

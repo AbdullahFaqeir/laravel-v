@@ -799,15 +799,19 @@ Filters, tests and functions are V functions of the state and their
 arguments; `jinja.string_arg` and friends read arguments as MiniJinja's
 typed parameters do, failing on undefined in strict mode.
 
-It is checked against MiniJinja's own tests: the 20 lexer snapshots without custom syntax and
-all 158 template snapshots that don't use custom syntax render byte for
-byte the same, errors and `debug()` output included; the six block
-fragment snapshots; all 191 checks of the format filter; and 82 of the
-inline tests of its environment, template, undefined, macro, filter,
-test, state, loader and value suites. Left out: custom delimiters, the
-`unicode` identifiers and fuel features (the Rust port doesn't enable
-them), serde deserialization, and the parser and compiler snapshots,
-which print Rust's internal structures. Instructions run through a
+It is checked against MiniJinja's own tests: all 22 lexer snapshots
+(custom syntax, line statements and line comments included) and all 158
+template snapshots render byte for byte the same, errors and `debug()`
+output included; the six block fragment snapshots; all 191 checks of the
+format filter; and 82 of the inline tests of its environment, template,
+undefined, macro, filter, test, state, loader and value suites.
+MiniJinja's optional features are there too, off by default as the Rust
+port leaves them: custom syntax (`env.set_syntax(jinja.SyntaxConfig.builder()...build()!)`),
+fuel (`env.set_fuel(10_000)`, then `out_of_fuel`), and Unicode
+identifiers with Unicode case folding in sorts (`env.unicode = true`,
+from the tables of the crates MiniJinja uses). Left out: serde
+deserialization, and the parser and compiler snapshots, which print
+Rust's internal structures. Instructions run through a
 handler table so that a macro calling itself uses little stack; the
 default recursion limit (500) stops runaway recursion with an error
 long before the stack ends, under tcc as well as gcc.
@@ -1319,20 +1323,21 @@ read) or a `DecodeError`; URLs in messages and logs lose their
 credentials and query strings. Each attempt logs a debug line and is a
 client span that sends its trace context.
 
-Requests go out over the module's own HTTP/1.1 transport, plain or over
-TLS, which keeps idle connections for the next request to a host and
-waits on reads in slices, so a canceled context or a passed timeout ends
-a request at once. `Options.http` changes the application's client.
+Requests go out over the module's own transport, plain or over TLS,
+which speaks HTTP/2 when the server chooses it and HTTP/1.1 otherwise,
+asks for gzip and undoes it, goes through the proxies the environment
+names, keeps idle connections for the next request to a host, and waits
+on reads in slices, so a canceled context or a passed timeout ends a
+request at once. `Options.http` changes the application's client.
 `laravel.httpclienttest` fakes the requests in tests (`respond` with
 `*` patterns, `status`, `text`, `json`, `sequence`, `failed_connection`,
 `answer_func`, stray requests prevented or allowed, and assertions), and
 `laravel.httptest` is a small test server.
 
 The Go port's httpclient and httpclienttest tests are ported (44 tests).
-The differences: no HTTP/2 and no proxy taken from the environment yet,
-a response isn't decompressed, a streamed attempt's span ends when its
-headers arrive, URL parameters are strings, and the fake's assertions
-panic unless `report_to` gives them a function.
+The differences: a streamed attempt's span ends when its headers arrive,
+URL parameters are strings, and the fake's assertions panic unless
+`report_to` gives them a function.
 
 ## Phase 5: AWS signing and credentials
 
@@ -2243,6 +2248,33 @@ signal not received). The Go port's command tests are ported.
   own ("Service Unavailable: routing: GET /quick took longer than 1ms to
   answer"), and `unwrap` returns it.
 
+## After the gate: the transport, password confirmation, settings and Jinja
+
+- The HTTP client's transport does what Go's `http.Transport` does for
+  the Go port. It asks for gzip and reads the body decompressed (Go's
+  `compress/flate` and `gzip` reader are ported as `laravel.flate`, and
+  checked against 436 vectors Go produced), unless the request asks for
+  an encoding or a range itself. It takes its proxies from `http_proxy`,
+  `https_proxy` and `no_proxy` as `http.ProxyFromEnvironment` does (an
+  HTTP proxy forwards http:// requests and tunnels https:// ones with
+  CONNECT, and SOCKS5 works for both); `Pool.use_proxies` sets them
+  instead. Over TLS it offers h2 and speaks HTTP/2 when the server
+  chooses it, ported from Go's bundled HTTP/2 client: its settings, header
+  encoding, flow control, resets and GOAWAY, error texts, and retries of
+  streams the server refused or never took. `Incoming.proto` says which
+  protocol answered; `Pool.use_root_cas` sets the certificates TLS trusts.
+- `auth.RequirePassword` is the `password.confirm` middleware: a JSON
+  request that hasn't confirmed its password in the last
+  `AUTH_PASSWORD_TIMEOUT` seconds (three hours by default) gets a 423, and
+  any other goes to the confirmation page and comes back after.
+  `auth.confirm_password` records a confirmation.
+- The starter has the Laravel starter kit's settings pages: profile
+  (name, email, deleting the account), password (behind password
+  confirmation) and appearance (light, dark or system, kept in a cookie
+  the server reads so the first paint is right).
+- Jinja's custom syntax, fuel and Unicode identifiers (see the templates
+  section).
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2474,5 +2506,16 @@ A few things differ, because of what V allows:
   application's queue rather than a `QueueFunc`. Pagination's `NewSimple`
   and `Map` are `simple` and `transform`; `NewSequence` is `sequence`;
   `FakeDisk` is `Setup.fake_disks`.
+
+- HTTP/2 runs one request at a time on a connection, which the pool
+  lends out as it does an HTTP/1.1 one; Go multiplexes concurrent
+  requests on one connection. A request body is read whole before it is
+  sent as HTTP/2 frames, and trailers are dropped.
+- An https:// proxy carries http:// requests, but not https:// ones:
+  that would be TLS inside TLS, which `net.ssl` can't do, so the request
+  fails saying so (use an http:// proxy for those). The proxy variables
+  are read when a pool is made, where Go reads them once per process.
+- MiniJinja's optional features are Cargo features chosen when it is
+  built; here they are settings of an environment.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.
