@@ -2147,6 +2147,38 @@ Requests gained `accepts`, `prefers`, `hostname`, `peek_body`,
 location with a line break is a 500. The test client sees
 `Content-Length`, which no 204 or 304 has.
 
+## Phase 6 gate: the console
+
+`laravel.console` is the Go port's console package. A console writes
+results to standard output and messages to standard error, and has a
+verbosity (`quiet`, `normal`, `verbose`, `very_verbose`, `debug`) that
+`verbose`, `very_verbose` and `debug` lines follow; `error` writes even
+when quiet. `table` draws a bordered table that wraps to the terminal,
+`markup` renders `<fg=...;bg=...;options=...>` tags with ANSI names,
+Tailwind shades (the Tailwind palette, MIT) or hex colors, at the depth
+of color the terminal has, and `escape` makes dynamic text safe for it.
+`note`, `new_line`, `paint` and `console.usage` (a usage error) are
+there too.
+
+Prompts: `ask`, `secret`, `confirm`, `choice`, `multi_choice`, and the
+generic `select_one` and `multi_select` over `Item[T]`, with `default`,
+`defaults`, `required`, `placeholder`, `hint`, `searchable`, `validate`,
+`suggest`, `suggest_func` and `multiline`. On a terminal they draw in
+raw mode (menus for the arrow keys and Space, suggestions for Tab, a
+multiline editor), off one they read lines and take a choice's number,
+with nobody to answer they take their defaults, and an `Answerer`, such
+as a test's script, answers them itself. A context that ends, or a
+trapped SIGINT or SIGTERM on `signals`, stops a prompt with status 130
+and restores the terminal. Progress: `progress`, `spinner`,
+`progress_group`, `spin` and `progress_each`, which redraw in place on
+a terminal with the command's other output, and the log's lines, above
+them, and write only their last message elsewhere. The Go port's console
+tests are ported, its pseudo-terminal tests included (on a pty the test
+opens).
+
+Built-in commands print their listings as the Go port's do: columns
+without a border, all but the first wrapping to the terminal.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2346,5 +2378,10 @@ A few things differ, because of what V allows:
   closes when its body ends. Request bodies are held in memory, so
   `peek_body` can't fail, and an empty body is "The request body is
   empty." for `json[T]`.
+- Prompt options are functions, as Go's are, but `default`, `defaults`
+  and `validate` keep the type of their value and check it against the
+  prompt's answers when it is asked (Go's take `any`). `select` is a V
+  keyword, so Go's `Select` and `MultiSelect` are `select_one` and
+  `multi_select`; a check returns an error with `!`.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

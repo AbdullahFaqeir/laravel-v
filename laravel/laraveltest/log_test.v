@@ -291,7 +291,7 @@ fn test_a_failed_command_is_reported_to_the_files_with_its_name() {
 		}
 	})!
 	mut c := console.parse([])
-	c.capture = true
+	c.capture()
 	assert a.run_command('orders:fail', mut c) == 1
 	a.close()
 	written := os.read_file(os.join_path(base, 'storage', 'logs', 'laravel-${time.now().ymmdd()}.log'))!

@@ -769,11 +769,16 @@ fn (r &Relation) base(parent &Schema, target &Schema) !db.Query {
 // join_morph returns a polymorphic join table's type column, and the
 // morph name it holds for this relationship's rows.
 fn (r &Relation) join_morph(parent &Schema, target &Schema) (string, string) {
-	return match r.kind {
-		.morph_to_many { r.morph + '_type', parent.morph }
-		.morphed_by_many { r.morph + '_type', target.morph }
-		else { '', '' }
+	// Statements rather than a match of pairs: V's transform crashed on
+	// the concatenation inside a match arm that returns two values.
+	column := r.morph + '_type'
+	if r.kind == .morph_to_many {
+		return column, parent.morph
 	}
+	if r.kind == .morphed_by_many {
+		return column, target.morph
+	}
+	return '', ''
 }
 
 // check_inverse checks that a MorphOne or MorphMany relationship names

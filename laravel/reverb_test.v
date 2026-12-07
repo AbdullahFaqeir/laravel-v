@@ -68,12 +68,10 @@ fn test_reverb_start_serves_until_stopped() {
 		cfg.reverb.apps = [config.new_reverb_app('app', 'key', 'secret')]
 	})
 	port := free_port()
-	parsed := console.parse(['--host=127.0.0.1', '--port=${port}', '--path=/ws/', '--debug'])
 	mut c := &console.Console{
-		args:    parsed.args
-		options: parsed.options
-		capture: true
+		...console.parse(['--host=127.0.0.1', '--port=${port}', '--path=/ws/', '--debug'])
 	}
+	c.capture()
 	mut background := context.background()
 	ctx, cancel := context.with_cancel(mut background)
 	done := chan string{cap: 1}

@@ -133,10 +133,10 @@ fn test_schedule_list_shows_each_tasks_next_run() {
 	c.travel_to(utc_time('2026-10-06 05:59:30'))
 	listed := c.command('schedule:list').assert_successful()
 	assert listed.stdout == '' +
-		'  Task                    Schedule   Repeat  Next run (UTC)\n' +
-		'  reports:generate        0 6 * * *          2026-10-06 06:00:00\n' +
-		'  prune-users             * * * * *  10s     2026-10-06 05:59:40\n' +
-		'  node scripts/report.js  0 8 * * 1          2026-10-12 08:00:00\n', listed.stdout
+		'Task                    Schedule   Repeat  Next run (UTC)\n' +
+		'reports:generate        0 6 * * *          2026-10-06 06:00:00\n' +
+		'prune-users             * * * * *  10s     2026-10-06 05:59:40\n' +
+		'node scripts/report.js  0 8 * * 1          2026-10-12 08:00:00\n', listed.stdout
 
 	json := c.command('schedule:list --json').assert_successful()
 	assert json.stdout == '[{"expression":"0 6 * * *","command":"app reports:generate","description":null,"next_due_date":"2026-10-06 06:00:00 +00:00","next_due_date_human":"30 seconds from now","timezone":"UTC","has_mutex":false,"repeat_seconds":null,"environments":[],"on_one_server":false},' +

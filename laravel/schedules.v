@@ -63,7 +63,7 @@ fn (mut h AppHolder) run_scheduled_command(ctx context.Context, args []string) !
 	mut rest := ['--no-interaction']
 	rest << args[1..]
 	mut c := console.parse(rest)
-	c.capture = true
+	c.capture()
 	// The command's span is the task's child, as the Go port's command
 	// continues the task's trace from TRACEPARENT.
 	code := h.app.run_command_in(args[0], mut c, tracing.carrier(ctx))
@@ -114,7 +114,7 @@ fn (mut a Application) schedule_command(name string, ctx context.Context, mut c 
 // run_schedule runs the due tasks, and prints how each ended.
 fn (mut a Application) run_schedule(ctx context.Context, mut c console.Console, quiet_when_idle bool) int {
 	mut printing := sync.new_mutex()
-	colors := if c.capture { terminal.Colors.plain } else { terminal.detect(2) }
+	colors := c.stderr_colors()
 	due := a.schedule.run(ctx, fn [mut c, mut printing, colors] (result schedule.Result) {
 		printing.lock()
 		elapsed := terminal.Tone.muted.paint(terminal.elapsed(result.duration), colors)
@@ -141,7 +141,7 @@ fn (mut a Application) work_schedule(ctx context.Context, mut c console.Console)
 	stopper := fn [mut stop] (_ os.Signal) {
 		stop.store(true)
 	}
-	if !c.capture {
+	if !c.is_captured() {
 		os.signal_opt(.int, stopper) or {}
 		os.signal_opt(.term, stopper) or {}
 	}
@@ -200,7 +200,7 @@ fn (a &Application) list_schedule(ctx context.Context, mut c console.Console) ! 
 		row << if task.has_next { task.next.format_ss() } else { 'No occurrence within four years' }
 		rows << row
 	}
-	c.table(headers, rows)
+	builtin_table(mut c, headers, rows)
 }
 
 // ScheduleRow is a task as schedule:list --json writes it, in the Go

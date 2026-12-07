@@ -872,7 +872,7 @@ pub fn (c &Client) command_args(words []string) CommandResult {
 	mut app := c.app
 	name := if words.len > 0 { words[0] } else { 'list' }
 	mut con := console.parse(if words.len > 1 { words[1..] } else { []string{} })
-	con.capture = true
+	con.capture()
 	code := app.run_command(name, mut con)
 	return CommandResult{
 		code:   code

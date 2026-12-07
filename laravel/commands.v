@@ -15,6 +15,7 @@ import laravel.crypt
 import laravel.db
 import laravel.log
 import laravel.view
+import laravel.terminal
 import laravel.web
 
 // call runs the command named by words[0] (serve when empty) and returns
@@ -250,7 +251,7 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 				rows << [cmd.name(), cmd.description()]
 			}
 			c.line('Laravel for V ${version}\n')
-			c.table(['Command', 'Description'], rows)
+			builtin_table(mut c, ['Command', 'Description'], rows)
 		}
 		'route:list' {
 			mut rows := [][]string{}
@@ -259,12 +260,12 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 				methods := if route.methods.len == 0 { 'ANY' } else { info.methods.join('|') }
 				rows << [methods, info.uri, info.name, route.group_name()]
 			}
-			c.table(['Method', 'URI', 'Name', 'Group'], rows)
+			builtin_table(mut c, ['Method', 'URI', 'Name', 'Group'], rows)
 			c.line('\n  Showing [${rows.len}] routes')
 		}
 		'about' {
 			cfg := a.app.config
-			c.table(['Environment', ''], [
+			builtin_table(mut c, ['Environment', ''], [
 				['Application Name', cfg.app.name],
 				['Laravel Version', version],
 				['V Version', 'V ${@VCURRENTHASH}'],
@@ -325,6 +326,16 @@ fn (mut a Application) run_builtin(name string, ctx context.Context, mut c conso
 		else {}
 	}
 	return 0
+}
+
+// builtin_table writes a built-in command's listing to standard output:
+// columns without a border under muted headers, all but the first
+// wrapping to the terminal's width, as the Go port's built-in commands
+// write theirs. An application's own tables, from the console's table,
+// have a border.
+fn builtin_table(mut c console.Console, headers []string, rows [][]string) {
+	out := c.stdout_writer()
+	c.line(terminal.table(headers, rows, c.stdout_colors(), terminal.columns(out)).trim_string_right('\n'))
 }
 
 // generate_key sets APP_KEY in .env to a new random key for APP_CIPHER,

@@ -113,7 +113,7 @@ fn (mut a Application) work_queue(ctx context.Context, mut c console.Console) ! 
 	stopper := fn [mut stop] (_ os.Signal) {
 		stop.store(true)
 	}
-	if !c.capture {
+	if !c.is_captured() {
 		os.signal_opt(.int, stopper) or {}
 		os.signal_opt(.term, stopper) or {}
 	}
@@ -260,11 +260,7 @@ fn process_job(mut worker queue.Worker, ctx context.Context, mut job queue.Reser
 	if processed.outcome != .succeeded {
 		line += ' ' + processed.outcome.str()
 	}
-	line += '  ' + terminal.Tone.muted.paint(terminal.elapsed(processed.duration), if c.capture {
-		terminal.Colors.plain
-	} else {
-		terminal.detect(2)
-	})
+	line += '  ' + terminal.Tone.muted.paint(terminal.elapsed(processed.duration), c.stderr_colors())
 	if err := processed.err {
 		line += '\n' + err.msg()
 	}
@@ -422,7 +418,7 @@ fn list_failed(ctx context.Context, mut c console.Console) ! {
 	}
 	rows := jobs.map([it.id, it.connection + ':' + it.queue, job_label(it.name()),
 		it.failed_at.local().format_ss()])
-	c.table(['ID', 'Queue', 'Job', 'Failed at'], rows)
+	builtin_table(mut c, ['ID', 'Queue', 'Job', 'Failed at'], rows)
 }
 
 fn (a &Application) retry_failed(ctx context.Context, mut c console.Console) !int {

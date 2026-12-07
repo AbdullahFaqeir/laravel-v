@@ -182,7 +182,7 @@ fn workflow_list(ctx context.Context, mut c console.Console) !int {
 		c.info('No workflow runs found.')
 		return 0
 	}
-	c.table(['ID', 'Workflow', 'Status', 'Started at'], runs.map([it.id, job_label(it.workflow),
+	builtin_table(mut c, ['ID', 'Workflow', 'Status', 'Started at'], runs.map([it.id, job_label(it.workflow),
 		it.status.str(), local_time(it.created_at)]))
 	return 0
 }
@@ -254,7 +254,7 @@ fn show_entries(mut c console.Console, entries []workflow.Entry) {
 		}
 		rows << [entry.kind.str(), entry.name, entry.status.str(), tries, took, entry.error]
 	}
-	c.table(['Kind', 'Name', 'Status', 'Tries', 'Took', 'Error'], rows)
+	builtin_table(mut c, ['Kind', 'Name', 'Status', 'Tries', 'Took', 'Error'], rows)
 }
 
 fn workflow_retry(ctx context.Context, mut c console.Console) !int {
@@ -313,7 +313,7 @@ fn workflow_cancel(ctx context.Context, mut c console.Console) !int {
 			} else {
 				'Cancel ${ids.len} workflow runs?'
 			}
-			if !c.confirm(question, false) {
+			if !c.confirm(ctx, question, false)! {
 				c.info('Command cancelled.')
 				return 1
 			}

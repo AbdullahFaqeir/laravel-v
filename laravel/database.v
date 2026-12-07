@@ -126,7 +126,7 @@ fn (a &Application) confirm_in_production(mut c console.Console) bool {
 		return true
 	}
 	c.warn('The application is in production.')
-	if !c.confirm('Are you sure you want to run this command?', false) {
+	if !(c.confirm(context.background(), 'Are you sure you want to run this command?', false) or { false }) {
 		c.info('Command cancelled.')
 		return false
 	}
@@ -148,7 +148,7 @@ fn (a &Application) create_missing_database(mut c console.Console, target Target
 				return error('database `${name}` doesn\'t exist on connection `${target.connection}`; use `--force` to create it')
 			}
 			c.warn('Database `${name}` doesn\'t exist on connection `${target.connection}`.')
-			if !c.confirm('Would you like to create it?', true) {
+			if !(c.confirm(context.background(), 'Would you like to create it?', true) or { false }) {
 				c.info('Command cancelled.')
 				return false
 			}
@@ -594,7 +594,7 @@ fn (a &Application) migration_status(mut c console.Console, target Target) ! {
 		rows << [status.name, if status.batch > 0 { status.batch.str() } else { '' }, label]
 	}
 	if rows.len > 0 {
-		c.table(['Migration', 'Batch', 'Status'], rows)
+		builtin_table(mut c, ['Migration', 'Batch', 'Status'], rows)
 	}
 	if squashed == 1 {
 		c.info('1 migration is squashed into the schema dump.')

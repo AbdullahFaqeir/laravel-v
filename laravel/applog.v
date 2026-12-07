@@ -103,6 +103,11 @@ pub struct FileWriter {
 }
 
 fn (mut w FileWriter) write(buf []u8) !int {
+	if w.fd == 2 {
+		// Lines go above a command's progress bars, not through them.
+		mut above := terminal.stderr
+		return above.write(buf)
+	}
 	mut f := if w.fd == 1 { os.stdout() } else { os.stderr() }
 	n := f.write(buf)!
 	f.flush()
