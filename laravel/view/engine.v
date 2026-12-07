@@ -58,11 +58,11 @@ fn (v &Views) build_environment(text bool) &jinja.Environment {
 	})
 	env.default_auto_escape = if text {
 		fn (_ string) jinja.AutoEscape {
-			return .none
+			return jinja.auto_escape_none
 		}
 	} else {
 		fn (_ string) jinja.AutoEscape {
-			return .html
+			return jinja.auto_escape_html
 		}
 	}
 	env.formatter = format
@@ -286,7 +286,7 @@ fn format(mut out jinja.Output, state &jinja.State, value jinja.Value) ! {
 		out.write_str(if value.is_true() { 'true' } else { 'false' })
 		return
 	}
-	if state.current_auto_escape() != .html || value.is_safe() {
+	if state.current_auto_escape().kind != .html || value.is_safe() {
 		jinja.escape_formatter(mut out, state, value)!
 		return
 	}

@@ -229,7 +229,7 @@ fn (o &MacroObject) invoke(mut state State, bound MacroCall) !Value {
 	mut out := new_output()
 	eval_macro(mut state, o.macro_ref_id, mut out, o.closure, bound.caller, bound.args)!
 	rv := out.result()
-	if state.auto_escape != .none_ {
+	if state.auto_escape.kind != .none_ {
 		return from_safe_string(rv)
 	}
 	return from_str(rv)

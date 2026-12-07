@@ -269,7 +269,7 @@ fn test_primitive_rendering() {
 	assert rnd('{{ [none, true, false] }}', empty_ctx()) == '[None, True, False]'
 	mut env := new_environment()
 	env.default_auto_escape = fn (name string) AutoEscape {
-		return .html
+		return auto_escape_html
 	}
 	assert env.render_str('{{ none }}|{{ true }}|{{ false }}', empty_ctx())! == 'None|True|False'
 }
@@ -629,7 +629,7 @@ fn test_indent() {
 fn test_indent_preserves_safe_input() {
 	mut env := new_environment()
 	env.default_auto_escape = fn (name string) AutoEscape {
-		return .html
+		return auto_escape_html
 	}
 	mut state := env.empty_state()
 	assert state.apply_filter('indent', [from_safe_string('<p>one</p>'), from_i64(2)])!.is_safe()
@@ -682,7 +682,7 @@ fn test_byte_string_filter_semantics() {
 fn test_composing_filters_escape_unsafe_fragments() {
 	mut env := new_environment()
 	env.default_auto_escape = fn (name string) AutoEscape {
-		return .html
+		return auto_escape_html
 	}
 	template := env.template_from_str("{{ source|replace('x', replacement) }}|{{ values|join(delimiter) }}|{{ format_string|format(user) }}")!
 	mut m := new_value_map()

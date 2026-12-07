@@ -137,7 +137,7 @@ fn do_eval(mut state State, mut out Output, initial_stack Stack, initial_pc int)
 			if p := m.parent_instructions {
 				state.instructions = p
 				m.parent_instructions = none
-				out.end_capture(.none_)
+				out.end_capture(auto_escape_none)
 				m.pc = 0
 				m.loaded_filters = map[int]Value{}
 				m.loaded_tests = map[int]Value{}
@@ -1056,16 +1056,16 @@ fn derive_auto_escape(value Value, initial AutoEscape) !AutoEscape {
 	is_true := values_equal(value, from_bool(true))
 	if text := s {
 		match text {
-			'html' { return .html }
-			'json' { return .json }
-			'none' { return .none_ }
+			'html' { return auto_escape_html }
+			'json' { return auto_escape_json }
+			'none' { return auto_escape_none }
 			else {}
 		}
 	} else {
 		if !is_true {
-			return .none_
+			return auto_escape_none
 		}
-		return if initial == .none_ { AutoEscape.html } else { initial }
+		return if initial.kind == .none_ { auto_escape_html } else { initial }
 	}
 	return new_error(.invalid_operation, 'invalid value to autoescape tag')
 }

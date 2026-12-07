@@ -71,9 +71,9 @@ pub fn default_auto_escape_callback(name string) AutoEscape {
 	}
 	last := n.all_after_last('.')
 	return match last {
-		'html', 'htm', 'xml' { .html }
-		'json', 'json5', 'js', 'yaml', 'yml' { .json }
-		else { .none_ }
+		'html', 'htm', 'xml' { auto_escape_html }
+		'json', 'json5', 'js', 'yaml', 'yml' { auto_escape_json }
+		else { auto_escape_none }
 	}
 }
 
@@ -312,14 +312,14 @@ pub struct Expression {
 // eval evaluates the expression with a context.
 pub fn (x &Expression) eval(ctx Value) !Value {
 	mut out := null_output()
-	rv, _ := vm_eval(x.env, x.instructions, ctx, map[string]&Instructions{}, mut out, .none_)!
+	rv, _ := vm_eval(x.env, x.instructions, ctx, map[string]&Instructions{}, mut out, auto_escape_none)!
 	return rv
 }
 
 // empty_state is a state with no template, for calling filters, tests and
 // functions outside of a template.
 pub fn (e &Environment) empty_state() &State {
-	return new_state(new_context(e), .none_, new_instructions('<unknown>', ''), map[string]&BlockStack{})
+	return new_state(new_context(e), auto_escape_none, new_instructions('<unknown>', ''), map[string]&BlockStack{})
 }
 
 // undeclared_variables lists the variables the expression reads, with

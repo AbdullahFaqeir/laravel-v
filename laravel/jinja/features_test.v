@@ -112,3 +112,42 @@ fn test_unicode_sort() {
 	assert env.render_str('{{ x|sort }}', ctx)! == '["äa", "Äb"]'
 	assert env.render_str('{{ x|sort(case_sensitive=true) }}', ctx)! == '["Äb", "äa"]'
 }
+
+// test_filters.rs's test_escape_filter_custom_formatter.
+fn test_escape_filter_custom_formatter() {
+	mut env := new_environment()
+	env.default_auto_escape = fn (name string) AutoEscape {
+		return auto_escape_custom('Markdown')
+	}
+	env.formatter = fn (mut out Output, state &State, value Value) ! {
+		if value.is_safe() && value.kind() == .string {
+			out.write_str(value.as_str() or { '' })
+			return
+		}
+		ae := state.current_auto_escape()
+		if ae.kind == .custom && ae.name == 'Markdown' {
+			out.write_str(value.str().replace('*', '\\*'))
+			return
+		}
+		escape_formatter(mut out, state, value)!
+	}
+	ctx := from_json('{"value":"*"}')!
+	assert env.template_from_str('{{ value|e }}')!.render(ctx)! == '\\*'
+	assert env.template_from_str('{% autoescape false %}{{ value|e }}{% endautoescape %}')!.render(ctx)! == '\\*'
+	mut m := new_value_map()
+	m.insert(from_str('value'), from_str('*'))
+	m.insert(from_str('values'), from_seq([from_safe_string('ok'), from_str('end')]))
+	tmpl := env.template_from_str("{{ '%s'|safe|format(value) }}|{{ values|join('*') }}")!
+	assert tmpl.render(from_map(m))! == '\\*|ok\\*end'
+	// The default formatter refuses a custom format.
+	mut plain := new_environment()
+	plain.default_auto_escape = fn (name string) AutoEscape {
+		return auto_escape_custom('Markdown')
+	}
+	plain.render_str('{{ 1 }}', ctx) or {
+		assert err.msg().contains("Default formatter does not know how to format to custom format 'Markdown'"), err.msg()
+		assert auto_escape_custom('Markdown').debug_name() == 'Custom("Markdown")'
+		return
+	}
+	assert false, 'rendered'
+}

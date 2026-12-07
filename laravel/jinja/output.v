@@ -2,18 +2,46 @@ module jinja
 
 import strings
 
-// AutoEscape is how a template escapes what it prints, as MiniJinja's.
-pub enum AutoEscape {
+// AutoEscapeKind is a kind of auto escaping.
+pub enum AutoEscapeKind {
 	none_
 	html
 	json
+	custom
+}
+
+// AutoEscape is how a template escapes what it prints, as MiniJinja's: not
+// at all, for HTML, for JSON, or a custom format named for a formatter of
+// the application's (`auto_escape_custom('markdown')`), which the default
+// formatter refuses.
+pub struct AutoEscape {
+pub:
+	kind AutoEscapeKind
+	name string
+}
+
+pub const auto_escape_none = AutoEscape{}
+pub const auto_escape_html = AutoEscape{
+	kind: .html
+}
+pub const auto_escape_json = AutoEscape{
+	kind: .json
+}
+
+// auto_escape_custom is a custom escaping format called name.
+pub fn auto_escape_custom(name string) AutoEscape {
+	return AutoEscape{
+		kind: .custom
+		name: name
+	}
 }
 
 pub fn (a AutoEscape) debug_name() string {
-	return match a {
+	return match a.kind {
 		.none_ { 'None' }
 		.html { 'Html' }
 		.json { 'Json' }
+		.custom { 'Custom(${debug_str(a.name)})' }
 	}
 }
 
@@ -88,7 +116,7 @@ fn (mut o Output) end_capture(auto_escape AutoEscape) Value {
 	top := o.capture_stack.pop()
 	if mut captured := top {
 		s := captured.str()
-		if auto_escape != .none_ {
+		if auto_escape.kind != .none_ {
 			return from_safe_string(s)
 		}
 		return from_str(s)
@@ -152,7 +180,7 @@ fn write_escaped(mut out Output, auto_escape AutoEscape, value Value) ! {
 		out.write_str(value.s)
 		return
 	}
-	match auto_escape {
+	match auto_escape.kind {
 		.none_ {
 			out.write_str(value.display())
 		}
@@ -178,6 +206,9 @@ fn write_escaped(mut out Output, auto_escape AutoEscape, value Value) ! {
 		}
 		.json {
 			out.write_str(to_json(value, -1)!)
+		}
+		.custom {
+			return new_error(.invalid_operation, "Default formatter does not know how to format to custom format '${auto_escape.name}'")
 		}
 	}
 }

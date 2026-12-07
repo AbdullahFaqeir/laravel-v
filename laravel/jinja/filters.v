@@ -314,12 +314,23 @@ pub fn filter_escape(mut state State, v Value) !Value {
 		return v
 	}
 	mut ae := state.auto_escape
-	if ae == .none_ {
+	if ae.kind == .none_ {
 		initial := state.env.initial_auto_escape(state.name())
-		ae = if initial == .none_ { AutoEscape.html } else { initial }
+		ae = if initial.kind == .none_ { auto_escape_html } else { initial }
 	}
 	mut out := new_output()
-	write_escaped(mut out, ae, v)!
+	if ae.kind == .custom {
+		// The formatter reads the mode from the state, so it is set there
+		// for the call: the default formatter refuses custom formats.
+		saved := state.auto_escape
+		state.auto_escape = ae
+		defer {
+			state.auto_escape = saved
+		}
+		state.env.format(v, state, mut out)!
+	} else {
+		write_escaped(mut out, ae, v)!
+	}
 	return from_safe_string(out.result())
 }
 
@@ -329,7 +340,7 @@ fn filter_replace(mut state State, args []Value) !Value {
 	from := string_input_checked(state, a.value()!)!
 	to := string_input_checked(state, a.value()!)!
 	a.done()!
-	safety_aware := state.auto_escape != .none_ && (value.safe || from.safe || to.safe)
+	safety_aware := state.auto_escape.kind != .none_ && (value.safe || from.safe || to.safe)
 	if safety_aware {
 		output := value.format(mut state)!.replace(from.s, to.format(mut state)!)
 		return from_safe_string(output)
@@ -431,7 +442,7 @@ fn filter_join(mut state State, args []Value) !Value {
 	mut it := value.try_iter() or {
 		return new_error(.invalid_operation, 'cannot join value of type ${value.kind()}').with_source(err)
 	}
-	if state.auto_escape == .none_ {
+	if state.auto_escape.kind == .none_ {
 		return from_str(join_plain(mut it, joiner_str))
 	}
 	if j := joiner {
