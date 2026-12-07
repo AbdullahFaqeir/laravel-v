@@ -2046,6 +2046,23 @@ with the leak test on SQLite (and Redis when it's set), and the
 conformance table's PostgreSQL, MySQL and Redis rows when their URLs
 are set.
 
+## Phase 6 gate: strings and dates
+
+Checking the guides against the Go port's API found helpers that were
+missing. `laravel.str` now has the Go port's text helpers: `title`,
+`headline`, `slug` and `slug_with`, `limit` and `words` (with `_with`
+endings), `squish`, `after`, `after_last`, `before`, `before_last`,
+`between`, `between_first`, `take`, `start`, `finish`, `replace_last`,
+`replace_start`, `replace_end`, `swap`, `resembles`, `word_count`,
+`excerpt`, `word_wrap`, `pad_start`, `pad_end`, `pad_both`, `mask`,
+`deduplicate`, `digits`, `split_upper` and `ascii`, counting characters
+rather than bytes. `laravel.date` has the calendar helpers: `is_past`,
+`is_future`, `is_today`, `is_tomorrow`, `is_yesterday`, `is_weekend`,
+`is_weekday`, `is_same_day`, `is_between`, `start_of_day`, `end_of_day`,
+`start_of_week`, `first_of_month`, `last_of_month`, `add_months`,
+`add_years`, `today_in` and `duration_for_humans`. The Go port's
+str_test.go and calendar tests are ported.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2224,5 +2241,10 @@ A few things differ, because of what V allows:
   what it can't encode, so a JSON response doesn't fail, and some of V's
   JSON decoding errors are plain messages, which a span exports as the
   application's.
+- The date module's calendar helpers read a time's calendar in UTC, as
+  its `for_humans` and `diff_in_days` do, since V's times have no
+  location; `date.zoned(t, loc).wall` gives a zone's wall clock to work
+  on, and `date.to_utc` turns the result back. `excerpt` returns none
+  for Go's false.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.
