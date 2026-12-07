@@ -27,7 +27,7 @@ builds them; see "The service container" below.
 | 3 | Models and validation | Done: single models, model queries, hooks, generated keys, every kind of relationship, route binding, model events, encrypted columns, factories and fakers (104 of the Go port's 107 model tests pass on four databases; the other three test Go-only features). Validation: the rules, messages, labels, nested and wildcard fields, database rules, typed request input, and upload types read from their bytes by a port of Go's `mimetype` library |
 | 4 | Logging, sessions, cookies, CSRF, auth, authorization, views, Inertia, Vite | Done: application logging (Go's `log/slog`, LOG_CHANNEL's channels, request and command logs, reported errors), cookies, sessions, CSRF protection, auth (with password resets and email verification), authorization, Vite, the template engine (a port of MiniJinja), views, page head metadata and Inertia. Gate met: the starter's login, registration, password reset and email verification pages work end to end |
 | 5 | Cache, Redis, queues, events, scheduling, mail, notifications, storage, HTTP client, test fakes | Begun early, because Phase 4's password resets and verification send mail: the cache, rate limiting, mail, signed URLs, the queue (with queued listeners, models carried by key and the context carried into jobs), background work, ticks, chains, batches, debounced jobs, task scheduling, notifications, the HTTP client, AWS signing, storage, the SES mailer, text messages, Slack, Redis, SQS, Laravel Cloud's managed queues and unique jobs, feature flags and the views' reload stream are done. Gate met: queued jobs survive a restart, and every subsystem has its test fake |
-| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server, search (with Meilisearch, Typesense and Turbopuffer), workflows and social login are done; next are the small pieces and the tracing check |
+| 6 | Extras: broadcasting and WebSockets, search, feature flags, workflows, tracing, social login, Slack, SMS, processes | Begun: feature flags, Slack, SMS, processes, broadcasting, the Reverb WebSocket server, search (with Meilisearch, Typesense and Turbopuffer), workflows, social login and tracing are done; next is checking the guides against the Go and Rust ports |
 | - | Service container and service providers | Done, in the Rust port's shape |
 
 ## Requirements
@@ -156,9 +156,9 @@ MariaDB's client library.
 - **Logging and tracing**: a connection's `logger` logs each statement at
   the debug level with its SQL, how long it took and the dialect; an
   application's `logger` option is given to all of its connections.
-  `db.quiet(ctx)` leaves a context's statements out. A `tracing.Tracer`
-  in the context gets a span for each statement, named as the Go port
-  names it, with the SQL's comments and literals taken out.
+  `db.quiet(ctx)` leaves a context's statements out. Inside a span, each
+  statement is a span, named as the Go port names it, with the SQL's
+  comments and literals taken out (see Phase 6: tracing).
 - **Streams and cancellation**: `cursor` and `db.stream` read a row at a
   time from the driver. Prepared statements (`db.statement`), several
   result sets from one call (`db.select_sets`), and a context that is
@@ -678,8 +678,7 @@ Where it differs from the Go port:
   called a function. Database statements are logged as `laravel/db`.
 - A time.Duration is a number to V, so `log.attr` logs it as one; write
   `log.duration(key, d)` for Go's 1.5s.
-- Lines carry no `trace_id` and `span_id`, and records aren't added to
-  spans as events: `laravel.tracing` has no span IDs yet. A hidden value
+- A hidden value
   is written as JSON when it's added, so `log.with_hidden` takes a value
   of any type V's JSON writes, and reads back with `log.hidden[T]` as
   strictly as Go's json.Unmarshal reads it. A reported error
@@ -1101,8 +1100,8 @@ returns the dispatched models without their relationships.
 A job carries the context that dispatched it: the values of `log.with`,
 logged on its lines, and hidden ones, which logs leave out
 (`log.with_hidden(ctx, 'impersonator', admin.id)`, read with
-`log.hidden[i64](ctx, 'impersonator')`), and the trace of its span, for a
-tracer that implements `tracing.Propagator`. A worker's lines carry the job
+`log.hidden[i64](ctx, 'impersonator')`), and its span's `traceparent`,
+which the job's span continues. A worker's lines carry the job
 and its ID, and not `command=queue:work`.
 
 `laravel.listen_queued(fn (e OrderPlaced) SendReceipt {...})` is a listener
@@ -1987,6 +1986,66 @@ DATABASE_URL's credentials as Cloud writes them (`+` for a space). The
 Go port's tests of these are ported (`laraveltest/proxies_test.v`,
 `config/cloud_test.v`, `netip/netip_test.v`).
 
+## Phase 6: tracing
+
+`laravel.tracing` is an OpenTelemetry SDK written in V: spans with W3C
+trace and span IDs, the standard samplers (`OTEL_TRACES_SAMPLER` and
+`OTEL_TRACES_SAMPLER_ARG`), a batch processor that exports in the
+background, and an OTLP exporter that sends protobuf over HTTP to
+`OTEL_EXPORTER_OTLP_ENDPOINT` (with `/v1/traces`) or
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, with the `OTEL_EXPORTER_OTLP_*HEADERS`,
+`OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` of the Go port's
+guide. Without an endpoint the application starts no spans;
+`OTEL_SDK_DISABLED=true` turns it off. An export that fails is logged as
+a warning, and closing the application exports what waits.
+`Options.tracer` replaces the exporter, as Go's `TracerProvider`:
+`tracing.with_syncer(tracing.new_memory_exporter())` keeps each span as
+it ends, for tests.
+
+Requests (`GET /users/{user}`, or `HTTP` for a method outside the
+standard ones), commands but long-running ones, job attempts, scheduled
+tasks, ticks, background work, workflow runs and steps are spans, and
+inside them outgoing requests (one span per attempt, each with its own
+`traceparent`), statements and `BEGIN`, `COMMIT` and `ROLLBACK`, cache
+operations, Redis commands, pipelines and transactions, `mail.render`,
+`mail.send` and `sms.send`. An incoming `traceparent` is continued; a job
+continues the span that dispatched it, and the next job of a chain the
+job before it; a scheduled command runs beneath its task; and a program
+or shell task gets `TRACEPARENT` and `TRACESTATE`, which a command that
+starts at the top continues.
+
+```v
+ctx, mut span := tracing.start(r, 'PopularPosts', tracing.int_attr('user.id', user.id))
+posts := popular_posts(ctx, user)!
+span.end(none)
+```
+
+`tracing.start` is a child of the span the context holds, or a trace of
+its own in a long-running command. A span ends with its error, or
+`none`: `end` alone marks a span as failed, with the `error.type` and
+description that the error's summary gives. The framework's errors
+summarize themselves without what they could quote (`database error
+42P01`, `redis error WRONGTYPE`, `HTTP 404`, `timeout`, `cache decode
+failed`, `Resend rejected the email with HTTP 422`, `JSON error`), also
+when the application wraps them in an error with `unwrap`; another error
+is `_OTHER` with its message. A statement's `db.query.text` has its
+literals replaced, an outgoing URL's query values are `REDACTED`, and
+spans never hold bound values, command arguments, cached values,
+addresses, subjects, bodies, phone numbers or texts.
+
+Lines logged inside a span are its events, once each: the application's
+as they're written, and the framework's with only IDs, counts,
+durations, statuses and names, and their errors as summaries; the log
+mail and SMS transports' previews stay in the logs. JSON lines, and a
+handler wrapped in `web.log_handler`, add `trace_id` and `span_id`.
+`console.exit(3)` ends a command with that status, without a report.
+
+The Go port's tracing_test.go and tracing_policy_test.go are ported to
+`laraveltest/tracing_test.v` and `laraveltest/tracing_policy_test.v`,
+with the leak test on SQLite (and Redis when it's set), and the
+conformance table's PostgreSQL, MySQL and Redis rows when their URLs
+are set.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2150,5 +2209,20 @@ A few things differ, because of what V allows:
   connections. A request without a Host header (a test's) starts its
   URLs at APP_URL, where the Go port's test requests have the host
   example.com.
+- Tracing is the framework's own OpenTelemetry SDK, as V has no
+  OpenTelemetry module: attributes are typed values (`tracing.str_attr`,
+  `int_attr`, `bool_attr`, `strings_attr`) where Go's `tracing.Start`
+  takes key-value pairs, and a span is ended with its error,
+  `span.end(err)`, where Go's code calls `telemetry.End`. The
+  framework's lines are told by their logger's package (`laravel/db`),
+  where Go reads the caller's; a line of any other logger is the
+  application's, so a library's lines export as the application's do.
+- A statement's span ends when the statement returns, with its rows
+  read, where Go's lasts until the rows close. SQLite's errors have no
+  code, as with Go's SQLite driver, so a failed statement there is
+  `database error` with `error.type` `_OTHER`. V's JSON writer writes
+  what it can't encode, so a JSON response doesn't fail, and some of V's
+  JSON decoding errors are plain messages, which a span exports as the
+  application's.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

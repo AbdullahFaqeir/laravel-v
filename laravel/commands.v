@@ -27,6 +27,13 @@ pub fn (mut a Application) call(words []string) int {
 }
 
 pub fn (mut a Application) run_command(name string, mut c console.Console) int {
+	return a.run_command_in(name, mut c, map[string]string{})
+}
+
+// run_command_in runs a command inside the trace that parent's
+// traceparent names, as a scheduled task runs its command; with an empty
+// parent, inside the trace TRACEPARENT names.
+fn (mut a Application) run_command_in(name string, mut c console.Console, parent map[string]string) int {
 	mut ctx := foundation.with_unit(feature.fresh(cache.with_memos(db.track_writes(a.context()))))
 	// Every line a command logs records its name, but for a long-running
 	// one, such as serve or queue:work, whose requests and jobs tag their
@@ -46,7 +53,10 @@ pub fn (mut a Application) run_command(name string, mut c console.Console) int {
 		ticking = a.start_ticks(host)
 	}
 	started := time.now()
-	code := a.run_named(name, ctx, mut c)
+	traced, mut span := a.start_command_span(ctx, name, parent)
+	ctx = traced
+	ran := a.run_named(name, ctx, mut c)
+	code := ran.code
 	warn := fn [mut c] (msg string) {
 		c.warn(msg)
 	}
@@ -58,31 +68,59 @@ pub fn (mut a Application) run_command(name string, mut c console.Console) int {
 	if code >= 0 {
 		a.finish_command(ctx, code, started)
 	}
-	return if code < 0 { 1 } else { code }
+	status := if code < 0 { 1 } else { code }
+	if mut s := span {
+		end_command_span(mut s, status, ran.err)
+	}
+	return status
 }
 
-// run_named runs a command, and returns its exit code, or -1 for a command
-// that isn't defined.
-fn (mut a Application) run_named(name string, ctx context.Context, mut c console.Console) int {
+// Ran is how a command ended: its exit code, -1 for a command that isn't
+// defined, and its error.
+struct Ran {
+	code int
+	err  ?IError
+}
+
+// run_named runs a command, and returns how it ended. A command that
+// fails with a console.ExitError exits with its code, prints its error if
+// it has one, and isn't reported: it chose its status, as in the Go port.
+fn (mut a Application) run_named(name string, ctx context.Context, mut c console.Console) Ran {
 	for cmd in builtin_commands() {
 		if cmd.name() == name {
-			return a.run_builtin(name, ctx, mut c)
+			return Ran{
+				code: a.run_builtin(name, ctx, mut c)
+			}
 		}
 	}
 	for cmd in a.commands {
 		if cmd.name() == name {
 			cmd.run(ctx, mut c) or {
+				if err is console.ExitError {
+					if inner := err.err {
+						c.error(inner.msg())
+					}
+					return Ran{
+						code: err.code
+						err:  err
+					}
+				}
 				c.error(err.msg())
 				// The console prints the error, so the report leaves the
 				// terminal's channels out and reaches the others.
 				web.report(context.with_value(ctx, printed_key, context.Any(true)), err)
-				return 1
+				return Ran{
+					code: 1
+					err:  err
+				}
 			}
-			return 0
+			return Ran{}
 		}
 	}
 	c.error('Command "${name}" is not defined. Run `list` to see the available commands.')
-	return -1
+	return Ran{
+		code: -1
+	}
 }
 
 // long_running_builtins are the built-in commands that run until they're
@@ -116,7 +154,7 @@ fn (a &Application) with_ticks(name string) bool {
 // duration, at the debug level.
 fn (a &Application) finish_command(ctx context.Context, code int, started time.Time) {
 	cache.wait(ctx)
-	a.logger.debug(ctx, 'command finished', log.attr('exit_code', code), log.attr('duration_ms',
+	a.logger.in_package('laravel').debug(ctx, 'command finished', log.attr('exit_code', code), log.attr('duration_ms',
 		f64(time.since(started).microseconds()) / 1000))
 }
 

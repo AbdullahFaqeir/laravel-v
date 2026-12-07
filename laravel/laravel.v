@@ -3,6 +3,7 @@ module laravel
 
 import context
 import os
+import laravel.tracing
 import laravel.assets
 import laravel.broadcast
 import laravel.auth
@@ -251,6 +252,11 @@ pub:
 	// error, on every connection, with what ran and how long it took: to
 	// log slow queries, for example.
 	query_listener db.Listener = unsafe { nil }
+	// tracer exports traces instead of the OTLP exporter that the OTEL_*
+	// variables describe, such as a tracing.Provider with a memory
+	// exporter in a test. One with a shutdown method is shut down when the
+	// application closes.
+	tracer ?tracing.Tracer
 	// session_stores adds session stores by name, such as a Memcached
 	// store, for SESSION_DRIVER to name; one with the name of a built-in
 	// driver, such as file, replaces it.
@@ -303,6 +309,9 @@ mut:
 	// proxies are the reverse proxies whose forwarded headers requests
 	// believe.
 	proxies web.Proxies
+	// tracer traces the application's requests, commands and jobs, or is
+	// none when it exports no traces.
+	tracer ?tracing.Tracer
 	logs    &LogOutputs     = unsafe { nil }
 	handler web.Handler     = unsafe { nil } // global middleware around the router
 	base    context.Context = context.background() // carries the app; shared by every request
@@ -450,7 +459,19 @@ pub fn new(opts Options) !&Application {
 	if opts.log_handler != unsafe { nil } {
 		handler = opts.log_handler(handler, env)
 	}
-	log_slot.set(handler)
+	// Every record is an event of its context's span, once, outside the
+	// channels and the log handlers, as the Go port's spanEvents.
+	mut span_events := SpanEvents{
+		inner: handler
+	}
+	if opts.logger == unsafe { nil } && app.config.log.levels.len > 0 {
+		span_events = SpanEvents{
+			...span_events
+			base:      min_base_level(&app.config)
+			overrides: app.config.log.levels.clone()
+		}
+	}
+	log_slot.set(span_events)
 	social_providers, social_problems := social_drivers(registrar.social_providers, opts.social_providers)
 	provider_problems << social_problems
 
@@ -485,7 +506,7 @@ pub fn new(opts Options) !&Application {
 	redis_connections := redis.new(app.config.redis)
 	caches, cache_problems := app_caches(&app.config, settings, redis_connections, cache_stores,
 		opts.cache)
-	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger)
+	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger.in_package('laravel/storage'))
 	mailers, mail_problems := app_mailers(&app.config, logger, root, disks.with_urls(),
 		registrar.mailers, opts.mailers)
 	mut all_listeners := registrar.listeners.clone()
@@ -505,7 +526,7 @@ pub fn new(opts Options) !&Application {
 	bot, slack_problems := slack.new(
 		actions: slack_actions
 		queue:   slack.queue_action
-		logger:  logger
+		logger:  logger.in_package('laravel/slack')
 	)
 	broadcaster, broadcast_problems := new_broadcaster(&app.config, logger)
 	mut searcher := ?&search.Searcher(none)
@@ -522,7 +543,7 @@ pub fn new(opts Options) !&Application {
 	texter, sms_problems := sms.new(
 		config: app.config.sms
 		queue:  sms.queue_delivery
-		logger: logger
+		logger: logger.in_package('laravel/sms')
 	)
 	mut channels := [
 		sms.channel().on_connection(app.config.sms.queue_connection).on_queue(app.config.sms.queue),
@@ -710,6 +731,10 @@ pub fn new(opts Options) !&Application {
 	}
 	bg = web.with_errors(bg, error_hooks)
 	bg = assets.with_assets(bg, vendor_assets)
+	tracer := start_tracing(&app.config, logger, opts.tracer)
+	if t := tracer {
+		bg = tracing.with_tracer(bg, t)
+	}
 	bg = log.with_reporter(bg, &log.Reporter{
 		fault:  web.is_fault
 		ignore: error_hooks.ignore
@@ -729,7 +754,7 @@ pub fn new(opts Options) !&Application {
 	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(
 		base_path:  root
-		logger:     logger
+		logger:     logger.in_package('laravel/httpclient')
 		user_agent: 'Laravel-V/' + version
 	)
 	if opts.http != unsafe { nil } {
@@ -739,7 +764,7 @@ pub fn new(opts Options) !&Application {
 	bg = storage.with_disk(bg, disks.with_urls())
 	bg = queue.with_queue(bg, queued)
 	bg = feature.with_features(bg, features)
-	bg = process.with_runner(bg, process.new(base_path: root, logger: logger))
+	bg = process.with_runner(bg, process.new(base_path: root, logger: logger.in_package('laravel/process')))
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)
@@ -783,6 +808,7 @@ pub fn new(opts Options) !&Application {
 		schema:     opts.schema
 		head:       opts.head
 		proxies:    proxies
+		tracer:     tracer
 		ticks:      ticks
 		schedule:   tasks
 		handler:    web.through(fn [table] (mut r web.Request) web.Response {
@@ -876,6 +902,7 @@ pub fn (mut a Application) use_context(ctx context.Context) {
 // close closes the application's idle database connections and its log
 // files and Laravel Cloud's log socket.
 pub fn (mut a Application) close() {
+	a.shut_down_tracing()
 	if a.logs != unsafe { nil } {
 		a.logs.close()
 	}

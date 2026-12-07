@@ -34,7 +34,9 @@ fn spec_attr(a map[string]json2.Any) Attr {
 	v := a['v'] or { json2.Any(json2.null) }
 	return match a['t'] or { json2.Any('') }.str() {
 		's' { string_attr(k, unhex(v.str())) }
-		'e' { Attr{k, Error{unhex(v.str())}} }
+		'e' { Attr{k, Error{
+			msg: unhex(v.str())
+		}} }
 		'x' { Attr{k, Bytes{unhex(v.str()).bytes()}} }
 		'i' { int_attr(k, strconv.parse_int(v.str(), 10, 64) or { panic(err) }) }
 		'u' { uint_attr(k, strconv.parse_uint(v.str(), 10, 64) or { panic(err) }) }

@@ -1,5 +1,7 @@
 module redis
 
+import laravel.tracing
+
 // Value is a Redis reply: a string (simple or bulk), an integer, an array,
 // or Null for a missing value.
 pub type Value = Null | []Value | i64 | string
@@ -31,6 +33,15 @@ pub fn (e ServerError) msg() string {
 // prefix is the error's first word, such as NOSCRIPT or MOVED.
 pub fn (e ServerError) prefix() string {
 	return e.message.all_before(' ')
+}
+
+// trace_summary names only the reply's code, such as WRONGTYPE, or _OTHER
+// for a reply without one: a reply can repeat the command's arguments, as
+// the Go port's redisPrefix.
+pub fn (e ServerError) trace_summary() tracing.TraceSummary {
+	prefix := e.prefix()
+	code := if prefix != '' && prefix.bytes().all(it >= `A` && it <= `Z`) { prefix } else { '_OTHER' }
+	return tracing.TraceSummary{code, 'redis error ' + code}
 }
 
 // Closed is the error of a client that was closed.

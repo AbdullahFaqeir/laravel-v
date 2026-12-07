@@ -543,23 +543,18 @@ const known_methods = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIO
 // start_span starts the span of one attempt, inside ctx's span, so each
 // attempt sends its own traceparent.
 fn start_span(ctx context.Context, method string, url string, attempt int) (context.Context, ?tracing.Span) {
-	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
+	mut tracer := tracing.child(ctx) or { return ctx, none }
 	target := parse_target(url) or { Target{} }
-	known := method in known_methods
-	mut attrs := [
-		tracing.Attr{'http.request.method', if known { method } else { '_OTHER' }},
-	]
-	if !known {
-		attrs << tracing.Attr{'http.request.method_original', method}
+	mut attrs := tracing.method_attrs(method)
+	attrs << tracing.str_attr('url.full', span_url(url))
+	attrs << tracing.str_attr('server.address', target.hostname)
+	if target.port > 0 {
+		attrs << tracing.int_attr('server.port', target.port)
 	}
-	attrs << tracing.Attr{'url.full', span_url(url)}
-	attrs << tracing.Attr{'server.address', target.hostname}
-	attrs << tracing.Attr{'server.port', target.port.str()}
 	if attempt > 1 {
-		attrs << tracing.Attr{'http.request.resend_count', (attempt - 1).str()}
+		attrs << tracing.int_attr('http.request.resend_count', attempt - 1)
 	}
-	sctx, span := tracer.start(ctx, if known { method } else { 'HTTP' }, .client, time.now(),
-		attrs)
+	sctx, span := tracer.start(ctx, tracing.span_method(method), .client, time.now(), attrs)
 	return sctx, span
 }
 
@@ -599,10 +594,13 @@ fn end_span(mut span ?tracing.Span, outcome Sent, failure ?IError) {
 		}
 	}
 	if status > 0 {
-		s.set(tracing.Attr{'http.response.status_code', status.str()})
+		s.set(tracing.int_attr('http.response.status_code', status))
 	}
 	if status >= 400 {
-		s.end(error('HTTP ${status}'))
+		s.end(tracing.Failure{
+			kind:        status.str()
+			description: 'HTTP ${status}'
+		})
 		return
 	}
 	s.end(failure)

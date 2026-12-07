@@ -25,6 +25,7 @@ import laravel.date
 import laravel.db
 import laravel.jsontext
 import laravel.log
+import laravel.tracing
 
 // Store keeps a cache's raw bytes and its locks. MemoryStore,
 // DatabaseStore, FailoverStore and DiscardStore are stores; Cache adds key
@@ -192,7 +193,7 @@ pub fn (c &Cache) store() Store {
 // get reads the key's value as a T, and false when the key has none or it
 // expired. It fails when the store does, or the value doesn't decode as a T.
 pub fn (c &Cache) get[T](ctx context.Context, key string) !(T, bool) {
-	raw, found := c.read(ctx, key)!
+	raw, found := c.read(ctx, key, ValueCheck(check_decodes[T]))!
 	if !found {
 		return zero[T](), false
 	}
@@ -207,7 +208,7 @@ pub fn (c &Cache) get[T](ctx context.Context, key string) !(T, bool) {
 //
 // It fails when the store does, or a value doesn't decode as a T.
 pub fn (c &Cache) many[T](ctx context.Context, keys []string) !map[string]T {
-	raws := c.read_many(ctx, keys)!
+	raws := c.read_many(ctx, keys, ValueCheck(check_decodes[T]))!
 	mut values := map[string]T{}
 	for i, raw in raws {
 		if !raw.found {
@@ -253,7 +254,7 @@ pub fn (c &Cache) pull[T](ctx context.Context, key string) !(T, bool) {
 
 // has reports whether the key has a value now.
 pub fn (c &Cache) has(ctx context.Context, key string) !bool {
-	_, found := c.read(ctx, key)!
+	_, found := c.read(ctx, key, none)!
 	return found
 }
 
@@ -419,7 +420,7 @@ fn refresh_flexible[T](c &Cache, ctx context.Context, key string, created i64, s
 		refreshes.done()
 	}
 	run_refresh[T](c, ctx, key, created, stale, f) or {
-		log.from(ctx).error(ctx, 'refreshing the cache key ${key} failed: ${err.msg()}')
+		log.from(ctx).in_package('laravel/cache').error(log.with_logged_error(ctx, err), 'refreshing the cache key ${key} failed: ${err.msg()}')
 	}
 }
 
@@ -427,7 +428,7 @@ fn run_refresh[T](c &Cache, ctx context.Context, key string, created i64, stale 
 	mut guard := Guarded{}
 	guarded_refresh[T](c, ctx, key, created, stale, f, mut guard)
 	if msg := guard.panicked {
-		log.from(ctx).error(ctx, 'refreshing the cache key ${key} panicked: ${msg}')
+		log.from(ctx).in_package('laravel/cache').error(ctx, 'refreshing the cache key ${key} panicked: ${msg}')
 	}
 	if failed := guard.failed {
 		return failed
@@ -535,12 +536,18 @@ pub fn (c &Cache) force_release_lock(ctx context.Context, name string) ! {
 // value or it doesn't decode as a T, which remember and flexible treat as
 // missing.
 fn (c &Cache) decoded[T](ctx context.Context, key string) !(T, bool) {
-	raw, found := c.read(ctx, key)!
+	raw, found := c.read(ctx, key, none)!
 	if !found {
 		return zero[T](), false
 	}
 	value := decode[T](key, raw) or { return zero[T](), false }
 	return value, true
+}
+
+// check_decodes refuses a value that doesn't decode as a T, for the span
+// of the read that found it.
+fn check_decodes[T](key string, raw []u8) ! {
+	decode[T](key, raw)!
 }
 
 fn decode[T](key string, raw []u8) !T {
@@ -577,4 +584,9 @@ fn owner_token() string {
 
 fn zero[T]() T {
 	return []T{len: 1}[0]
+}
+
+// trace_summary describes the failure without the value.
+pub fn (e DecodeError) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{'decode', 'cache decode failed'}
 }

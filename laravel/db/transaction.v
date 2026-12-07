@@ -481,7 +481,7 @@ fn (mut t Transaction) discard_held() {
 fn report_after_commit(ctx context.Context, err IError) {
 	// The report keeps the error's code, so that it is a fault only when
 	// the error is.
-	log.report(ctx, log.from(ctx), error_with_code('db: work held for after the commit failed, and the work after it did not run: ${err.msg()}',
+	log.report(ctx, log.from(ctx).in_package('laravel/db'), error_with_code('db: work held for after the commit failed, and the work after it did not run: ${err.msg()}',
 		err.code()), log.attr('type', err.type_name()))
 }
 

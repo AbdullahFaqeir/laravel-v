@@ -522,89 +522,78 @@ fn test_adding_the_same_settings_again_keeps_the_client() {
 	}
 }
 
-// RedisSpans records spans.
-@[heap]
-struct RedisSpans {
-mut:
-	mu    &sync.Mutex = sync.new_mutex()
-	spans []&RedisSpan
-}
-
-@[heap]
-struct RedisSpan {
-	name string
-mut:
-	attrs  map[string]string
-	failed string
-	ended  bool
-}
-
-fn (mut s RedisSpan) set(attr tracing.Attr) {
-	s.attrs[attr.key] = attr.value
-}
-
-fn (mut s RedisSpan) end(failed ?IError) {
-	s.ended = true
-	if e := failed {
-		s.failed = e.msg()
-	}
-}
-
-fn (mut t RedisSpans) start(ctx context.Context, name string, _ tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
-	mut span := &RedisSpan{
-		name: name
-	}
-	for a in attrs {
-		span.attrs[a.key] = a.value
-	}
-	t.mu.lock()
-	t.spans << span
-	t.mu.unlock()
-	return ctx, span
+// redis_traced returns a context inside a span named request, whose
+// spans exporter keeps.
+fn redis_traced(ctx context.Context, mut exporter tracing.MemoryExporter) (context.Context, tracing.Span) {
+	return tracing.start(tracing.with_tracer(ctx, tracing.Tracer(tracing.with_syncer(exporter))),
+		'request')
 }
 
 fn test_commands_are_spans_with_their_server_and_database() {
 	url := redis_url() or { return }
 	prefix := redis_prefix(url, 'spans')
 	client := new(redis_options(url, prefix, unsafe { nil }))
-	mut spans := &RedisSpans{}
-	ctx := tracing.with_tracer(client.context(), tracing.Tracer(spans))
+	mut exporter := tracing.new_memory_exporter()
+	ctx, mut parent := redis_traced(client.context(), mut exporter)
 
 	// The first command dials; the connection's handshake isn't traced.
 	mut c := redis.from(ctx)
 	c.set(ctx, prefix + 'handshake', '1', time.minute)!
 	c.pipeline(ctx, [['GET', prefix + 'handshake']])!
 	c.tx(ctx, [['INCR', prefix + 'counter']])!
+	parent.end(none)
 
 	opts := redis.parse_url(url)!
-	assert spans.spans.map(it.name) == ['SET', 'PIPELINE', 'MULTI']
-	for s in spans.spans {
-		assert s.failed == '' && s.ended, '${s.name} failed with ${s.failed}'
-		assert s.attrs == {
+	spans := exporter.spans().filter(it.name != 'request')
+	assert spans.map(it.name) == ['SET', 'PIPELINE', 'MULTI']
+	for span in spans {
+		assert span.status == .unset && span.kind == .client, '${span.name} failed with ${span.description}'
+		assert span.parent.span_id == parent.span_context().span_id
+		mut attrs := map[string]string{}
+		for a in span.attrs {
+			attrs[a.key] = a.value.text()
+		}
+		assert attrs == {
 			'db.system.name':    'redis'
-			'db.operation.name': s.name
+			'db.operation.name': span.name
 			'db.namespace':      redis_default_db.str()
 			'server.address':    opts.host
 			'server.port':       opts.port.str()
-		}, '${s.name}: ${s.attrs}'
+		}, '${span.name}: ${attrs}'
+		assert span.attr('server.port').as_int() == opts.port
+		for a in span.attrs {
+			assert !a.value.text().contains(prefix), '${span.name} holds the key in ${a.key}'
+		}
 	}
+
+	// Outside a span, commands record nothing.
+	exporter.reset()
+	untraced := tracing.with_tracer(client.context(), tracing.Tracer(tracing.with_syncer(exporter)))
+	redis.from(untraced).get(untraced, prefix + 'handshake')!
+	assert exporter.spans().len == 0, 'an untraced command recorded ${exporter.spans().len} spans'
 }
 
 fn test_a_failed_command_names_redis_s_error() {
 	url := redis_url() or { return }
 	prefix := redis_prefix(url, 'failed')
 	client := new(redis_options(url, prefix, unsafe { nil }))
-	mut spans := &RedisSpans{}
-	ctx := tracing.with_tracer(client.context(), tracing.Tracer(spans))
+	mut exporter := tracing.new_memory_exporter()
+	ctx, mut parent := redis_traced(client.context(), mut exporter)
 	mut c := redis.from(ctx)
 	c.set(ctx, prefix + 'text', 'words', time.minute)!
 	c.incr(ctx, prefix + 'text') or {
 		assert err is redis.ServerError && err.msg().starts_with('ERR value is not an integer'), err.msg()
 	}
-	failed := spans.spans.last()
-	assert failed.name == 'INCR' && failed.failed.starts_with('ERR') && failed.attrs['db.response.status_code'] == 'ERR'
+	failed := exporter.spans().last()
+	// The span names Redis's code alone: a reply can repeat the command's
+	// arguments.
+	assert failed.name == 'INCR' && failed.status == .error
+		&& failed.description == 'redis error ERR' && failed.attr('error.type').as_string() == 'ERR'
+		&& failed.attr('db.response.status_code').as_string() == 'ERR', failed.description
 	c.get(ctx, prefix + 'missing') or { assert err is redis.NilReply }
-	assert spans.spans.last().failed == '', 'a nil reply failed its span'
+	got := exporter.spans().last()
+	assert got.name == 'GET' && got.status == .unset, 'a nil reply failed its span'
+	parent.end(none)
 }
 
 // The redis queue driver.

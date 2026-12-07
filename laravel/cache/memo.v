@@ -87,16 +87,17 @@ fn (mut m Memos) clear(c &Cache) {
 	}
 }
 
-// read returns the key's value, from the memo when the cache has one.
-fn (c &Cache) read(ctx context.Context, key string) !([]u8, bool) {
-	reads := c.read_many(ctx, [key])!
+// read returns the key's value, from the memo when the cache has one. A
+// value that check refuses fails the read's span.
+fn (c &Cache) read(ctx context.Context, key string, check ?ValueCheck) !([]u8, bool) {
+	reads := c.read_many(ctx, [key], check)!
 	return reads[0].raw, reads[0].found
 }
 
 // read_many returns the keys' values in the order of keys. A memo cache
 // reads the keys its unit of work remembers from the memo, and remembers
-// the others.
-fn (c &Cache) read_many(ctx context.Context, keys []string) ![]Read {
+// the others. A value that check refuses fails its read's span.
+fn (c &Cache) read_many(ctx context.Context, keys []string, check ?ValueCheck) ![]Read {
 	cc := c.in(ctx)
 	mut memos := &Memos(unsafe { nil })
 	if cc.memo {
@@ -115,7 +116,7 @@ fn (c &Cache) read_many(ctx context.Context, keys []string) ![]Read {
 	}
 	mut ops := cc.ops()
 	for i in missing_at {
-		raw, found := ops.get(ctx, cc.prefix + keys[i])!
+		raw, found := ops.get_checked(ctx, cc.prefix + keys[i], check)!
 		reads[i] = Read{raw, found}
 	}
 	if !isnil(memos) {

@@ -816,126 +816,54 @@ fn test_a_step_fails_when_it_outlives_its_timeout() {
 	assert flow_noted(key).join(',') == 'call the slow API try 1'
 }
 
-// FlowSpans is a tracer that carries a trace across the queue, as an
-// OpenTelemetry tracer does, and records each span with its parent.
-@[heap]
-struct FlowSpans {
-mut:
-	mu    &sync.Mutex = sync.new_mutex()
-	spans []&FlowSpan
-}
-
-@[heap]
-struct FlowSpan {
-	id     string
-	parent string
-	name   string
-mut:
-	attrs  map[string]string
-	failed string
-}
-
-fn (mut s FlowSpan) set(attr tracing.Attr) {
-	s.attrs[attr.key] = attr.value
-}
-
-fn (mut s FlowSpan) end(failed ?IError) {
-	if e := failed {
-		s.failed = e.msg()
-	}
-}
-
-const flow_span_key = 'laraveltest.workflow.span'
-
-fn (mut t FlowSpans) start(ctx context.Context, name string, _ tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
-	parent := ctx.value(flow_span_key) or { context.Any('') }
-	t.mu.lock()
-	mut span := &FlowSpan{
-		id:     'span-${t.spans.len + 1}'
-		parent: if parent is string { parent } else { '' }
-		name:   name
-	}
-	for attr in attrs {
-		span.attrs[attr.key] = attr.value
-	}
-	t.spans << span
-	t.mu.unlock()
-	return context.with_value(ctx, flow_span_key, context.Any(span.id)), span
-}
-
-fn (t &FlowSpans) inject(ctx context.Context) map[string]string {
-	id := ctx.value(flow_span_key) or { return map[string]string{} }
-	if id is string {
-		return {
-			'traceparent': '00-trace-${id}-01'
+fn flow_span(spans []tracing.SpanData, name string) tracing.SpanData {
+	for span in spans {
+		if span.name == name {
+			return span
 		}
 	}
-	return map[string]string{}
-}
-
-fn (t &FlowSpans) extract(ctx context.Context, carrier map[string]string) context.Context {
-	if _ := ctx.value(flow_span_key) {
-		return ctx
-	}
-	parts := carrier['traceparent'] or { return ctx }.split('-')
-	if parts.len != 5 {
-		return ctx
-	}
-	return context.with_value(ctx, flow_span_key, context.Any('${parts[2]}-${parts[3]}'))
-}
-
-fn (mut t FlowSpans) named(name string) []&FlowSpan {
-	t.mu.lock()
-	defer {
-		t.mu.unlock()
-	}
-	return t.spans.filter(it.name == name)
-}
-
-// root returns the span that span's trace starts with.
-fn (mut t FlowSpans) root(span &FlowSpan) string {
-	t.mu.lock()
-	defer {
-		t.mu.unlock()
-	}
-	mut id := span.id
-	mut parent := span.parent
-	for parent != '' {
-		id = parent
-		parent = ''
-		for s in t.spans {
-			if s.id == id {
-				parent = s.parent
-			}
-		}
-	}
-	return id
+	panic('no ${name} span among ${spans.map(it.name)}')
 }
 
 fn test_starting_and_resuming_a_run_continue_the_callers_trace() {
-	client := workflow_client(approval_flow())
-	mut spans := &FlowSpans{}
-	traced := tracing.with_tracer(client.context(), tracing.Tracer(spans))
-	mut tracer := tracing.tracer_of(traced) or { panic('no tracer') }
+	mut exporter := tracing.new_memory_exporter()
+	key := flow_key(@FN)
+	client := new(laravel.Options{
+		root:      '/nonexistent-laravel-root'
+		env:       {
+			'APP_ENV': 'testing'
+		}
+		workflows: [approval_flow()]
+		tracer:    tracing.Tracer(tracing.with_syncer(exporter))
+		routes:    laravel.Routes{
+			api: fn [key] (mut route routing.Router, _ &config.Config) {
+				route.post('/expenses', fn [key] (mut r web.Request) web.Response {
+					workflow.start(r, ApprovalFlow{ key: key, expense: 9 }) or { return web.fail(err) }
+					return web.no_content()
+				})
+				route.post('/expenses/approve', fn (mut r web.Request) web.Response {
+					workflow.resume(r, decision_token(9), 'approved') or { return web.fail(err) }
+					return web.no_content()
+				})
+			}
+		}
+	})
 
-	sctx, mut started := tracer.start(traced, 'POST /expenses', .server, time.now(), [])
-	workflow.start(sctx, ApprovalFlow{ key: flow_key(@FN), expense: 9 }) or { panic(err) }
-	started.end(none)
-	actx, mut approved := tracer.start(traced, 'POST /expenses/approve', .server, time.now(),
-		[])
-	workflow.resume(actx, decision_token(9), 'approved') or { panic(err) }
-	approved.end(none)
+	client.post('/api/expenses', {}).assert_no_content()
+	client.post('/api/expenses/approve', {}).assert_no_content()
 
-	advances := spans.named('workflow laraveltest.ApprovalFlow')
+	spans := exporter.spans()
+	advances := spans.filter(it.name == 'workflow laraveltest.ApprovalFlow')
 	assert advances.len == 2, 'got ${advances.len} advance spans, want one for the start and one for the resume'
-	assert spans.root(advances[0]) == 'span-1', 'the first advance is in the trace of ${spans.root(advances[0])}, want the starting request'
-	assert spans.root(advances[1]) == spans.named('POST /expenses/approve')[0].id
-	assert advances[0].attrs['workflow.name'] == 'laraveltest.ApprovalFlow'
-	step := spans.named('step notify approver')
-	assert step.len == 1
-	assert step[0].parent == advances[0].id
-	assert step[0].attrs['workflow.attempt'] == '1'
-	assert step[0].attrs['workflow.step'] == 'notify approver'
+	started := flow_span(spans, 'POST /api/expenses')
+	approved := flow_span(spans, 'POST /api/expenses/approve')
+	assert advances[0].context.trace_id == started.context.trace_id, "the first advance is in another trace than the starting request's"
+	assert advances[1].context.trace_id == approved.context.trace_id, "the resumed advance is in another trace than the resuming request's"
+	assert advances[0].attr('workflow.name').as_string() == 'laraveltest.ApprovalFlow'
+	step := flow_span(spans, 'step notify approver')
+	assert step.parent.span_id == advances[0].context.span_id
+	assert step.attr('workflow.attempt').as_int() == 1
+	assert step.attr('workflow.step').as_string() == 'notify approver'
 }
 
 // LoggedFlow logs inside its step, which fails its first try.

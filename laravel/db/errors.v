@@ -1,5 +1,7 @@
 module db
 
+import laravel.tracing
+
 // QueryError is a query that failed. Its message has the database's error
 // and the SQL, but not the bound values, so passwords and tokens stay out
 // of your log.
@@ -86,4 +88,17 @@ fn wrap(err IError, stmt string) IError {
 		message: err.msg()
 		stmt:    stmt
 	}
+}
+
+// trace_summary describes the failure by the database's code, never its
+// message, which may quote a value.
+pub fn (e QueryError) trace_summary() tracing.TraceSummary {
+	return code_summary(e.code)
+}
+
+fn code_summary(code string) tracing.TraceSummary {
+	if code == '' {
+		return tracing.TraceSummary{'_OTHER', 'database error'}
+	}
+	return tracing.TraceSummary{code, 'database error ' + code}
 }

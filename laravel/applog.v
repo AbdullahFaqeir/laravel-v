@@ -8,6 +8,7 @@ import time
 import laravel.cloud
 import laravel.config
 import laravel.log
+import laravel.tracing
 import laravel.terminal
 
 // new_logger returns the logger of an application without one of its own,
@@ -90,6 +91,7 @@ fn new_logger(cfg &config.Config, root string) (&log.Logger, &LogOutputs, []stri
 	if json_handlers.len > 0 {
 		branches << log.new_context_handler(log.new_multi_handler(...json_handlers),
 			group_context: true
+			trace_ids:     true
 		)
 	}
 	return log.new(log.new_multi_handler(...branches)), outputs, errs
@@ -506,4 +508,65 @@ fn (mut w CloudWriter) close() ! {
 		cloud_flush_timeout {}
 	}
 	w.socket.close()
+}
+
+// min_base_level returns the lowest level of the channels, as the Go
+// port's minBaseLevel.
+fn min_base_level(cfg &config.Config) log.Level {
+	if cfg.log.channels.len == 0 {
+		return cfg.log.level
+	}
+	mut lowest := channel_level(cfg, cfg.log.channels[0])
+	for channel in cfg.log.channels[1..] {
+		lvl := channel_level(cfg, channel)
+		if lvl < lowest {
+			lowest = lvl
+		}
+	}
+	return lowest
+}
+
+// SpanEvents records every record the logger handles as an event of the
+// context's span, once, whichever channels and log handlers write it, as
+// the Go port's spanEvents. With package levels, a record its package's
+// level leaves out isn't an event either.
+pub struct SpanEvents {
+	inner     log.Handler
+	base      log.Level
+	overrides map[string]log.Level
+	group     string
+	attrs     []tracing.Attr
+}
+
+pub fn (h SpanEvents) enabled(ctx context.Context, level log.Level) bool {
+	return h.inner.enabled(ctx, level)
+}
+
+pub fn (h SpanEvents) handle(ctx context.Context, r log.Record) ! {
+	mut traced := ctx
+	if h.overrides.len == 0 || r.level >= package_level(r.package, h.base, h.overrides) {
+		traced = log.add_log_event(ctx, r, h.group, h.attrs)
+	}
+	h.inner.handle(traced, r)!
+}
+
+pub fn (h SpanEvents) with_attrs(attrs []log.Attr) log.Handler {
+	mut events := h.attrs.clone()
+	events << log.event_attrs(h.group, attrs)
+	return SpanEvents{
+		...h
+		inner: h.inner.with_attrs(attrs)
+		attrs: events
+	}
+}
+
+pub fn (h SpanEvents) with_group(name string) log.Handler {
+	if name == '' {
+		return h
+	}
+	return SpanEvents{
+		...h
+		inner: h.inner.with_group(name)
+		group: log.join_group(h.group, name)
+	}
 }

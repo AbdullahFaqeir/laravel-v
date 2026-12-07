@@ -22,6 +22,7 @@ import sync
 import time
 import laravel.jsontext
 import laravel.log
+import laravel.tracing
 
 // Change is an option a module function set, which a request applies to
 // the client of the application its ctx carries.
@@ -636,4 +637,9 @@ fn (c Client) in(ctx context.Context, function string) Client {
 		client = client.with(change)
 	}
 	return client
+}
+
+// trace_summary describes the failure without the request.
+pub fn (e NotFaked) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{'stray', 'no fake answers the HTTP request'}
 }

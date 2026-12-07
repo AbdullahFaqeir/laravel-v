@@ -31,7 +31,7 @@ fn (s &ReloadStreams) is_stopped() bool {
 // visitor leaves or the server stops.
 fn (a &Application) open_reload_stream(fd int) {
 	head := 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n'
-	a.logger.debug(a.base, 'GET ${view.reload_path} 200', log.attr('status', 200))
+	a.logger.in_package('laravel/web').debug(a.base, 'GET ${view.reload_path} 200', log.attr('status', 200))
 	if !send_all(fd, head + view.boot_event()) {
 		C.close(fd)
 		return

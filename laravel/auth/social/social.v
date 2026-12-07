@@ -328,7 +328,7 @@ fn same(a string, b string) bool {
 fn flow_of(r &web.Request, provider string, d Driver) !Flow {
 	return d.flow(r, provider) or {
 		if err is NotConfigured {
-			log.from(r).warn(r, err.warning)
+			log.from(r).in_package('laravel/auth/social').warn(r, err.warning)
 			return not_configured
 		}
 		return err

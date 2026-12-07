@@ -5,6 +5,7 @@ import context
 import os
 import strings
 import term
+import laravel.tracing
 
 // Command is a console command. Its name may include a namespace (`route:list`).
 pub interface Command {
@@ -202,4 +203,46 @@ pub fn (mut c Console) output() string {
 // error: its messages.
 pub fn (mut c Console) error_output() string {
 	return c.err.str()
+}
+
+// ExitError ends a command with a status other than 1, as the Go port's
+// console.ExitError: the console prints err, when there is one, and the
+// command exits with code.
+pub struct ExitError {
+	Error
+pub:
+	code int
+	err  ?IError
+}
+
+// exit ends a command with a status of its own, without a message:
+//
+//	if problems.len > 0 {
+//		return console.exit(3)
+//	}
+pub fn exit(code int) IError {
+	return ExitError{
+		code: code
+	}
+}
+
+pub fn (e ExitError) msg() string {
+	if err := e.err {
+		return err.msg()
+	}
+	return 'exit status ${e.code}'
+}
+
+pub fn (e ExitError) code() int {
+	return e.code
+}
+
+// trace_summary describes an exit without an error by its status. One with
+// an error is described by its error.
+pub fn (e ExitError) trace_summary() tracing.TraceSummary {
+	if err := e.err {
+		kind, description := tracing.summary(err)
+		return tracing.TraceSummary{kind, description}
+	}
+	return tracing.TraceSummary{e.code.str(), 'exited with code ${e.code}'}
 }

@@ -330,7 +330,7 @@ fn (mut r Run) step(name string, reached Reached, work fn (ctx context.Context) 
 		logger.warn(r.ctx, 'a workflow step failed and will be tried again', log.attr('step',
 			name), log.attr('attempt', entry.tries), log.attr('error', failed.msg()))
 	} else {
-		log.from(r.ctx).warn(r.ctx, 'a workflow step failed and will be tried again', log.attr('step',
+		log.from(r.ctx).in_package('laravel/workflow').warn(r.ctx, 'a workflow step failed and will be tried again', log.attr('step',
 			name), log.attr('attempt', entry.tries), log.attr('error', failed.msg()))
 	}
 	return r.suspend(entry.wake_at)
@@ -412,12 +412,12 @@ fn (mut r Run) attempt(name string, number int, timeout time.Duration, work fn (
 		cancel()
 	}
 	mut span := ?tracing.Span(none)
-	if mut tracer := tracing.tracer_of(cancellable) {
+	if mut tracer := tracing.child(cancellable) {
 		sctx, started := tracer.start(cancellable, 'step ' + name, .internal, time.now(), [
 			tracing.Attr{'workflow.run', r.id},
 			tracing.Attr{'workflow.name', r.workflow},
 			tracing.Attr{'workflow.step', name},
-			tracing.Attr{'workflow.attempt', number.str()},
+			tracing.int_attr('workflow.attempt', number),
 		])
 		cancellable = sctx
 		span = started

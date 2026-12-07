@@ -3,6 +3,7 @@ module sms
 import json2
 import laravel.httpclient
 import laravel.jinja
+import laravel.tracing
 
 // Message is a text message, as a sender sends it.
 pub struct Message {
@@ -92,9 +93,9 @@ pub fn (e RejectedError) code() int {
 }
 
 // trace_summary describes the refusal by its status, never its body.
-pub fn (e RejectedError) trace_summary() (string, string) {
+pub fn (e RejectedError) trace_summary() tracing.TraceSummary {
 	provider := if e.provider != '' { e.provider } else { 'the provider' }
-	return e.status.str(), '${provider} rejected the message with HTTP ${e.status}'
+	return tracing.TraceSummary{e.status.str(), '${provider} rejected the message with HTTP ${e.status}'}
 }
 
 // permanent tells whether sending again can't succeed: a client error

@@ -22,7 +22,18 @@ fn (c &Cache) ops() Traced {
 	}
 }
 
+// ValueCheck refuses a value that a read found, such as one that doesn't
+// decode as the type the read wants.
+type ValueCheck = fn (key string, raw []u8) !
+
 fn (mut t Traced) get(ctx context.Context, key string) !([]u8, bool) {
+	return t.get_checked(ctx, key, none)
+}
+
+// get_checked reads key. With check, a value that it refuses fails the
+// read's span with check's error, as the Go port's traced Get; only a
+// traced read decodes the value an extra time.
+fn (mut t Traced) get_checked(ctx context.Context, key string, check ?ValueCheck) !([]u8, bool) {
 	sctx, mut span := t.start(ctx, 'cache.get', key)
 	value, found := t.store.get(sctx, key) or {
 		end(mut span, err)
@@ -30,8 +41,14 @@ fn (mut t Traced) get(ctx context.Context, key string) !([]u8, bool) {
 	}
 	t.log(sctx, if found { 'cache hit' } else { 'cache missed' }, key)
 	if mut s := span {
-		s.set(tracing.Attr{'cache.hit', found.str()})
-		s.end(none)
+		s.set(tracing.bool_attr('cache.hit', found))
+		mut failed := ?IError(none)
+		if found {
+			if refuse := check {
+				refuse(key.trim_string_left(t.prefix), value) or { failed = err }
+			}
+		}
+		s.end(failed)
 	}
 	return value, found
 }
@@ -95,7 +112,7 @@ fn (mut t Traced) flush(ctx context.Context) ! {
 // log logs a message for the key, without its prefix, on the logger of the
 // application ctx carries.
 fn (t &Traced) log(ctx context.Context, message string, key string) {
-	logger := log.from(ctx)
+	logger := log.from(ctx).in_package('laravel/cache')
 	if !logger.enabled(ctx, log.level_debug) {
 		return
 	}
@@ -108,7 +125,7 @@ fn (t &Traced) log(ctx context.Context, message string, key string) {
 
 // start starts an operation's span, or none when ctx isn't traced.
 fn (t &Traced) start(ctx context.Context, operation string, key string) (context.Context, ?tracing.Span) {
-	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
+	mut tracer := tracing.child(ctx) or { return ctx, none }
 	mut attrs := [tracing.Attr{'cache.store', store_name(t.store)}]
 	if key != '' {
 		attrs << tracing.Attr{'cache.key', key.trim_string_left(t.prefix)}

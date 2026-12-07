@@ -384,7 +384,7 @@ pub fn (m Mailer) send_email(ctx context.Context, email &Email) ! {
 		tracing.Attr{'mail.mailer', b.name},
 		tracing.Attr{'mail.transport', transport_name(transport)},
 		tracing.Attr{'mail.message.id', bound.id},
-		tracing.Attr{'mail.recipients', '${bound.to.len + bound.cc.len + bound.bcc.len}'},
+		tracing.int_attr('mail.recipients', bound.to.len + bound.cc.len + bound.bcc.len),
 	])
 	transport.send(sctx, bound) or {
 		end_span(mut span, err)
@@ -393,9 +393,10 @@ pub fn (m Mailer) send_email(ctx context.Context, email &Email) ! {
 			cause:  err
 		}
 	}
-	end_span(mut span, none)
+	// Logged inside the span, which records it as an event.
 	b.app.logger.debug(sctx, 'mail sent', log.attr('mailer', b.name), log.attr('id', bound.id),
 		log.attr('mailable', bound.mailable_name))
+	end_span(mut span, none)
 }
 
 // open readies the email's attachments to be read: relative files from the
@@ -407,7 +408,7 @@ fn (m Mailer) open(mut email Email) ! {
 }
 
 fn start_span(ctx context.Context, name string, kind tracing.Kind, attrs []tracing.Attr) (context.Context, ?tracing.Span) {
-	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
+	mut tracer := tracing.child(ctx) or { return ctx, none }
 	sctx, span := tracer.start(ctx, name, kind, time.now(), attrs)
 	return tracing.with_span(sctx, span), span
 }

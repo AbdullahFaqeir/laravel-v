@@ -2,6 +2,7 @@ module mail
 
 import context
 import laravel.log
+import laravel.tracing
 
 // Transport delivers rendered emails, such as through an email provider's
 // API. Laravel's are log, resend and failover; Options.mailers and
@@ -20,8 +21,10 @@ pub:
 	logger &log.Logger = unsafe { nil }
 }
 
-pub fn (mut t LogTransport) send(ctx context.Context, email &Email) ! {
-	logger := if isnil(t.logger) { log.from(ctx) } else { t.logger }
+pub fn (mut t LogTransport) send(given context.Context, email &Email) ! {
+	// The lines show the email, so they reach the logs but no span.
+	ctx := log.local_only(given)
+	logger := if isnil(t.logger) { log.from(ctx).in_package('laravel/mail') } else { t.logger }
 	logger.info(ctx, 'mail logged', log.attr('id', email.id), log.attr('from', email.from.str()),
 		log.attr('to', address_list(email.to)), log.attr('cc', address_list(email.cc)),
 		log.attr('bcc', address_list(email.bcc)), log.attr('subject', email.subject),
@@ -130,4 +133,11 @@ pub fn (e SendError) msg() string {
 // unwrap is the error's cause.
 pub fn (e SendError) unwrap() IError {
 	return e.cause
+}
+
+// trace_summary describes the rejection by its provider and status, never
+// the provider's message, which may repeat an address.
+pub fn (e RejectedError) trace_summary() tracing.TraceSummary {
+	provider := if e.provider != '' { e.provider } else { 'the provider' }
+	return tracing.TraceSummary{e.status.str(), '${provider} rejected the email with HTTP ${e.status}'}
 }

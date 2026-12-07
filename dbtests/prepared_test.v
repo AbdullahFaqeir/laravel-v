@@ -3,7 +3,6 @@ module main
 import context
 import os
 import sync
-import time
 import laravel.db
 import laravel.log
 import laravel.tracing
@@ -239,70 +238,34 @@ fn test_prepared_statements_reach_the_listener() {
 // for its operation and table, with its SQL's literals replaced, as the
 // Go port's db tracing does.
 
-struct SpanRecord {
-mut:
-	name   string
-	kind   tracing.Kind
-	attrs  map[string]string
-	failed string
-}
-
-@[heap]
-struct RecordingTracer {
-mut:
-	spans []&SpanRecord
-}
-
-@[heap]
-struct RecordingSpan {
-mut:
-	record &SpanRecord
-}
-
-fn (mut s RecordingSpan) set(attr tracing.Attr) {
-	s.record.attrs[attr.key] = attr.value
-}
-
-fn (mut s RecordingSpan) end(failed ?IError) {
-	if problem := failed {
-		s.record.failed = problem.msg()
-	}
-}
-
-fn (mut t RecordingTracer) start(ctx context.Context, name string, kind tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
-	mut record := &SpanRecord{
-		name: name
-		kind: kind
-	}
-	for a in attrs {
-		record.attrs[a.key] = a.value
-	}
-	t.spans << record
-	return ctx, tracing.Span(&RecordingSpan{
-		record: record
-	})
-}
-
 fn test_statements_are_traced_as_client_spans() {
-	mut tracer := &RecordingTracer{}
+	mut exporter := tracing.new_memory_exporter()
 	conn := open_conn(db.Connection{
 		url: 'sqlite::memory:'
 	})!
-	ctx := tracing.with_tracer(conn, tracer)
+	// A statement is a span only inside another.
+	ctx, mut parent := tracing.start(tracing.with_tracer(conn, tracing.Tracer(tracing.with_syncer(exporter))),
+		'request')
 	db.exec(ctx, 'create table orders (id integer, note text)')!
 	db.exec(ctx, "insert into orders (id, note) values (1, 'secret')")!
 	db.table('orders').where_eq('id', 1).count(ctx)!
 	if _ := db.exec(ctx, 'insert into missing values (1)') {
 		assert false
 	}
-	names := tracer.spans.map(it.name)
+	parent.end(none)
+	spans := exporter.spans().filter(it.name != 'request')
+	names := spans.map(it.name)
 	assert names == ['CREATE orders', 'INSERT orders', 'SELECT orders', 'INSERT missing'], '${names}'
-	insert := tracer.spans[1]
+	insert := spans[1]
 	assert insert.kind == .client
-	assert insert.attrs['db.system.name'] == 'sqlite'
-	assert insert.attrs['db.operation.name'] == 'INSERT'
-	assert insert.attrs['db.collection.name'] == 'orders'
-	assert insert.attrs['db.query.text'] == 'insert into orders (id, note) values (?, ?)'
-	assert tracer.spans[3].failed.contains('missing')
-	assert tracer.spans[3].attrs['db.response.status_code'] == '1'
+	assert insert.parent.span_id == parent.span_context().span_id
+	assert insert.attr('db.system.name').as_string() == 'sqlite'
+	assert insert.attr('db.operation.name').as_string() == 'INSERT'
+	assert insert.attr('db.collection.name').as_string() == 'orders'
+	assert insert.attr('db.query.text').as_string() == 'insert into orders (id, note) values (?, ?)'
+	// A failure exports the database's code, never its message: SQLite's
+	// errors have none, as in the Go port.
+	assert spans[3].status == .error && spans[3].description == 'database error', spans[3].description
+	assert !spans[3].has_attr('db.response.status_code')
+	assert spans[3].attr('error.type').as_string() == '_OTHER'
 }

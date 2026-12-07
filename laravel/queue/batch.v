@@ -314,8 +314,8 @@ fn (q Queue) call_batch(ctx context.Context, callbacks []Encoded, method string,
 	for cb in callbacks {
 		q.callback(ctx, cb, method, batch, failure) or {
 			id := if b := batch { b.id } else { '' }
-			q.shared.logger.error(ctx, err.msg(), log.attr('callback', cb.job), log.attr('batch',
-				id))
+			q.shared.logger.error(log.with_logged_error(ctx, err), err.msg(), log.attr('callback',
+				cb.job), log.attr('batch', id))
 		}
 	}
 }

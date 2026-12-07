@@ -15,7 +15,9 @@ pub:
 	logger &log.Logger = unsafe { nil }
 }
 
-pub fn (s LogSender) send(ctx context.Context, message Message) ! {
+pub fn (s LogSender) send(given context.Context, message Message) ! {
+	// The lines show the message, so they reach the logs but no span.
+	ctx := log.local_only(given)
 	logger := if isnil(s.logger) { log.default_logger() } else { s.logger }
 	logger.info(ctx, 'SMS logged', log.attr('id', message.id), log.attr('from', message.from),
 		log.attr('to', message.to))

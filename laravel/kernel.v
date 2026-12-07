@@ -26,6 +26,7 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	// reads see those writes while read replicas catch up.
 	r.id = request_id(r.header_value(request_id_header))
 	r.ctx = log.with_request_id(db.track_writes(a.base), r.id)
+	mut span := a.start_request_span(mut r, started)
 	a.proxies.apply(mut r)
 	if served := a.serving {
 		r.ctx = with_host(r.ctx, served)
@@ -79,8 +80,11 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	// The line is written with the context the request started with, so
 	// it carries the request's ID but no value a middleware added.
 	elapsed := time.since(started)
-	a.logger.log(started_ctx, level, '${r.method} ${r.path} ${res.status}', log.attr('status',
+	a.logger.in_package('laravel/web').log(started_ctx, level, '${r.method} ${r.path} ${res.status}', log.attr('status',
 		res.status), log.attr('duration_ms', f64(elapsed.microseconds()) / 1000))
+	if mut s := span {
+		end_request_span(mut s, r, res)
+	}
 	return res
 }
 

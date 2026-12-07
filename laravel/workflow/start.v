@@ -629,5 +629,5 @@ fn dispatch_safely(ctx context.Context, name string, dispatch fn (ctx context.Co
 // that are its fault: in its log, at the error level, and to its report
 // hook.
 fn report(ctx context.Context, err IError) {
-	log.report(ctx, log.from(ctx), err, log.attr('type', err.type_name()))
+	log.report(ctx, log.from(ctx).in_package('laravel/workflow'), err, log.attr('type', err.type_name()))
 }

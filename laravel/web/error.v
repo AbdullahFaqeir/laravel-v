@@ -5,6 +5,7 @@ import net.http
 import laravel.foundation
 import laravel.log
 import laravel.validation
+import laravel.tracing
 
 // HttpError is an error with an HTTP status, like Laravel's abort(404).
 // With no message, it shows the status's reason phrase.
@@ -136,7 +137,7 @@ fn write_report(ctx context.Context, err IError, request_attrs []log.Attr, attrs
 	mut all := request_attrs.clone()
 	all << attrs
 	all << log.attr('type', err.type_name())
-	log.report(ctx, log.from(ctx), err, ...all)
+	log.report(ctx, log.from(ctx).in_package('laravel/web'), err, ...all)
 }
 
 // Errors customizes how the application reports and renders errors, as
@@ -390,4 +391,14 @@ fn error_page(status int, message string) string {
 	title := escape_html(reason(status))
 	msg := escape_html(message)
 	return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${status} ${title}</title><style>body{margin:0;font-family:ui-sans-serif,system-ui,sans-serif}.center{display:flex;align-items:center;justify-content:center;min-height:100vh;gap:1rem;color:#4b5563}strong{font-size:1.125rem;padding-right:1rem;border-right:1px solid #d1d5db}</style></head><body><div class="laravel-error"><div class="center"><strong>${status}</strong><span>${msg}</span></div></div></body></html>'
+}
+
+// trace_summary describes an error without a cause by its status. One with
+// a cause is described by its cause.
+pub fn (e HttpError) trace_summary() tracing.TraceSummary {
+	if cause := e.cause {
+		kind, description := tracing.summary(cause)
+		return tracing.TraceSummary{kind, description}
+	}
+	return tracing.TraceSummary{e.status.str(), http.status_from_int(e.status).str()}
 }

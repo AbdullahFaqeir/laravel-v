@@ -157,7 +157,7 @@ pub fn (v &Views) render(parent context.Context, call foundation.ViewCall) !stri
 			html += state.render_block(block) or { return v.template_error(err, call, file) }
 		}
 	}
-	log.from(ctx).debug(ctx, 'View rendered', log.attr('view', call.name))
+	log.from(ctx).in_package('laravel/view').debug(ctx, 'View rendered', log.attr('view', call.name))
 	return html
 }
 

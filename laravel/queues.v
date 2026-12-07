@@ -30,7 +30,7 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 		if conn.sqs.overflow_store == '' {
 			return sqsqueue.Options{
 				cache:  c
-				logger: logger
+				logger: logger.in_package('laravel/queue/sqsqueue')
 			}
 		}
 		store := caches.named(conn.sqs.overflow_store) or {
@@ -39,7 +39,7 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 		}
 		return sqsqueue.Options{
 			cache:  store
-			logger: logger
+			logger: logger.in_package('laravel/queue/sqsqueue')
 		}
 	}
 	mut connections := map[string]queue.Connection{}
@@ -148,15 +148,21 @@ fn app_queue(cfg &config.Config, settings db.Settings, redis_connections &redis.
 		cache:       c
 		failed:      failed
 		batches:     batches
-		logger:      logger
+		logger:      logger.in_package('laravel/queue')
 		processed:   fn [logger] (ctx context.Context, e queue.JobProcessed) {
-			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.JobProcessed')) }
+			event.dispatch(ctx, e) or {
+				logger.error(log.with_logged_error(ctx, err), err.msg(), log.attr('event', 'queue.JobProcessed'))
+			}
 		}
 		failed_job:  fn [logger] (ctx context.Context, e queue.JobFailed) {
-			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.JobFailed')) }
+			event.dispatch(ctx, e) or {
+				logger.error(log.with_logged_error(ctx, err), err.msg(), log.attr('event', 'queue.JobFailed'))
+			}
 		}
 		skipped:     fn [logger] (ctx context.Context, e queue.UniqueJobSkipped) {
-			event.dispatch(ctx, e) or { logger.error(ctx, err.msg(), log.attr('event', 'queue.UniqueJobSkipped')) }
+			event.dispatch(ctx, e) or {
+				logger.error(log.with_logged_error(ctx, err), err.msg(), log.attr('event', 'queue.UniqueJobSkipped'))
+			}
 		}
 		cache_store: fn [caches] (name string) !&cache.Cache {
 			return caches.named(name)

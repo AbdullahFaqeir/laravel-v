@@ -187,7 +187,7 @@ fn ended(failed ?IError) RunResult {
 }
 
 fn (r RunResult) error() IError {
-	return r.err or { error('queue: the job failed') }
+	return r.err or { IError(FailedWithoutError{}) }
 }
 
 // wait_for_limit releases a job that a rate limit refused until the limit

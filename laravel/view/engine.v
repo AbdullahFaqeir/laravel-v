@@ -250,7 +250,7 @@ fn vite_tags(ctx context.Context, entries []string) !string {
 	mut assets := vite.from(ctx)
 	tags := assets.tags(ctx, ...entries) or {
 		if vite.is_no_manifest(err) {
-			log.from(ctx).warn(ctx, 'Vite has no build, so pages load no assets: run npm run build, or npm run dev',
+			log.from(ctx).in_package('laravel/view').warn(ctx, 'Vite has no build, so pages load no assets: run npm run build, or npm run dev',
 				log.attr('error', err.msg()))
 			return '<!-- Vite manifest not found -->'
 		}

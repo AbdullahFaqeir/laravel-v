@@ -1,6 +1,7 @@
 module db
 
 import time
+import laravel.tracing
 
 // Dialect is the SQL a database speaks.
 pub enum Dialect {
@@ -126,4 +127,10 @@ pub:
 
 pub fn (e DriverError) msg() string {
 	return e.message
+}
+
+// trace_summary describes the failure by the database's code, never its
+// message, which may quote a value.
+pub fn (e DriverError) trace_summary() tracing.TraceSummary {
+	return code_summary(e.code)
 }

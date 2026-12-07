@@ -5,6 +5,7 @@ import sync
 import time
 import laravel.db
 import laravel.log
+import laravel.tracing
 import laravel.web
 
 // Background work runs in a thread of its own after the request, command
@@ -37,21 +38,37 @@ pub fn background(ctx context.Context, work fn (ctx context.Context) !) {
 	}
 	db.after_commit(parent, fn [mut group, work, attrs] (ctx context.Context) ! {
 		group.start(ctx, fn [work, attrs] (ctx context.Context) {
-			run_reported(ctx, work, attrs)
+			run_reported(ctx, work, attrs, 'background', false)
 		})
 	}) or { web.report(parent, err, ...attrs) }
 }
 
-// run_reported runs work and reports its error or its panic, unless the
-// shutdown cut it off.
-fn run_reported(ctx context.Context, work fn (ctx context.Context) !, attrs []log.Attr) {
-	mut out := Recovered{}
-	run_recovered(work, ctx, mut out)
-	err := out.err or { return }
-	if ended_by_shutdown(ctx) {
-		return
+// run_reported runs work, in a span named name, and reports its error or
+// its panic, unless the shutdown cut it off, as the Go port's runSpan.
+// The span is a child of ctx's span, or with root, the start of a trace
+// when ctx has none, as a tick's is.
+fn run_reported(ctx context.Context, work fn (ctx context.Context) !, attrs []log.Attr, name string, root bool) {
+	mut run_ctx := ctx
+	mut span := ?tracing.Span(none)
+	traced := if root { tracing.tracer_of(ctx) } else { tracing.child(ctx) }
+	if mut tracer := traced {
+		sctx, s := tracer.start(ctx, name, .internal, time.now(), [])
+		run_ctx = sctx
+		span = s
 	}
-	web.report(ctx, err, ...attrs)
+	mut out := Recovered{}
+	run_recovered(work, run_ctx, mut out)
+	mut failed := out.err
+	if err := failed {
+		if ended_by_shutdown(run_ctx) {
+			failed = none
+		} else {
+			web.report(run_ctx, err, ...attrs)
+		}
+	}
+	if mut s := span {
+		s.end(failed)
+	}
 }
 
 // Recovered is how work ended: recover() only works directly in a defer

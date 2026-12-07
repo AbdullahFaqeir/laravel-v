@@ -191,10 +191,12 @@ fn (c &Conn) failure() db.DriverError {
 			}
 		}
 	}
+	// The kind is what SQLite's code says; the error has no code of its
+	// own, as the Go port's SQLite driver gives none, so a failed
+	// statement's span is "database error" with error.type _OTHER.
 	return db.DriverError{
 		message: c.message()
 		failure: kind
-		code:    code.str()
 	}
 }
 

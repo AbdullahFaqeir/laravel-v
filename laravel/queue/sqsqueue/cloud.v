@@ -656,3 +656,8 @@ pub fn retried(ctx context.Context, c config.Cloud, logger &log.Logger, job queu
 	}))
 }
 
+
+// messaging_system names the backend for the job's span.
+fn (j &CloudJob) messaging_system() string {
+	return 'aws_sqs'
+}

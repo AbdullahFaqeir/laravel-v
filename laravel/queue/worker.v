@@ -290,7 +290,7 @@ fn (q Queue) fail_for_good(ctx context.Context, p &Payload, pl Place, options Op
 }
 
 fn (q Queue) warn_retry(ctx context.Context, err IError, attrs ...log.Attr) {
-	q.shared.logger.warn(ctx, 'the job failed and will be retried: ' + err.msg(), ...attrs)
+	q.shared.logger.warn(log.with_logged_error(ctx, err), 'the job failed and will be retried: ' + err.msg(), ...attrs)
 }
 
 // report_failure reports err as the failure of a job, as the application
@@ -305,7 +305,7 @@ fn (q Queue) report_failure(ctx context.Context, err IError, attrs ...log.Attr) 
 fn (q Queue) record_failed(ctx context.Context, job FailedJob) {
 	mut failed := q.shared.cfg.failed or { return }
 	failed.record(ctx, job) or {
-		q.shared.logger.error(ctx, "a failed job couldn't be kept: " + err.msg())
+		q.shared.logger.error(log.with_logged_error(ctx, err), "a failed job couldn't be kept: " + err.msg())
 	}
 }
 
@@ -322,7 +322,7 @@ fn (q Queue) run_failed(ctx context.Context, p &Payload, pl Place, options Optio
 	mut outcome := Ran{}
 	run_failed_safely(decoded.failed, rctx, err, mut outcome)
 	if hook_err := outcome.err {
-		q.shared.logger.error(rctx, "the job's failed method failed: " + hook_err.msg())
+		q.shared.logger.error(log.with_logged_error(rctx, hook_err), "the job's failed method failed: " + hook_err.msg())
 	}
 }
 
@@ -467,7 +467,7 @@ fn (q Queue) fail_chain_and_batch(ctx context.Context, p &Payload, err IError) {
 		return
 	}
 	q.record_member(ctx, p, member_failed, p.chain.member_ids(), []string{}, err) or {
-		q.shared.logger.error(ctx, "the job's failure couldn't be recorded in its batch: " +
+		q.shared.logger.error(log.with_logged_error(ctx, err), "the job's failure couldn't be recorded in its batch: " +
 			err.msg(), log.attr('batch', p.batch))
 	}
 }
@@ -683,11 +683,11 @@ fn start_span(ctx context.Context, p &Payload, pl Place, system string) (context
 	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
 	tctx := tracing.continue_trace(ctx, p.trace)
 	sctx, span := tracer.start(tctx, p.job, .consumer, time.now(), [
-		tracing.Attr{'messaging.system', system},
-		tracing.Attr{'messaging.operation.name', 'process'},
-		tracing.Attr{'messaging.operation.type', 'process'},
-		tracing.Attr{'messaging.destination.name', pl.queue},
-		tracing.Attr{'messaging.message.id', p.id},
+		tracing.str_attr('messaging.system', system),
+		tracing.str_attr('messaging.operation.name', 'process'),
+		tracing.str_attr('messaging.operation.type', 'process'),
+		tracing.str_attr('messaging.destination.name', pl.queue),
+		tracing.str_attr('messaging.message.id', p.id),
 	])
 	return sctx, span
 }
@@ -698,7 +698,16 @@ fn messaging_system(job Reserved) string {
 	if job is DatabaseJob {
 		return 'database'
 	}
+	if job is MessagingSystem {
+		return job.messaging_system()
+	}
 	return job.type_name()
+}
+
+// MessagingSystem is a reserved job that names its backend for
+// OpenTelemetry's messaging.system attribute, as aws_sqs or redis.
+pub interface MessagingSystem {
+	messaging_system() string
 }
 
 fn end_span(mut span ?tracing.Span, res RunResult) {

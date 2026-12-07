@@ -57,13 +57,15 @@ pub fn (r &Reporter) hook(ctx context.Context, err IError) {
 // fault, or that the application ignores, isn't reported at all. Without
 // an application, err is only logged.
 pub fn report(ctx context.Context, logger &Logger, err IError, attrs ...Attr) {
+	// The line's span event holds the error's summary, not its message.
+	line_ctx := with_logged_error(ctx, err)
 	reporter := reporter_from(ctx) or {
-		logger.error(ctx, err.msg(), ...attrs)
+		logger.error(line_ctx, err.msg(), ...attrs)
 		return
 	}
 	if !reporter.reports(err) {
 		return
 	}
-	logger.error(ctx, err.msg(), ...attrs)
+	logger.error(line_ctx, err.msg(), ...attrs)
 	reporter.hook(ctx, err)
 }

@@ -1,6 +1,7 @@
 module log
 
 import context
+import laravel.tracing
 
 // ContextOptions configure what new_context_handler adds to records.
 @[params]
@@ -9,6 +10,10 @@ pub:
 	// group_context nests the values of log.with under a "context" group
 	// instead of placing them at the top level.
 	group_context bool
+	// trace_ids adds trace_id and span_id when the context has a span.
+	trace_ids bool
+	// span_events records each record as an event of the context's span.
+	span_events bool
 }
 
 // HandlerStep is a with_attrs or with_group the context handler replays
@@ -23,6 +28,10 @@ pub struct ContextHandler {
 	ungrouped Handler
 	grouped   []HandlerStep
 	options   ContextOptions
+	// event_group and event_attrs are the groups and attributes given to
+	// the handler, for span events.
+	event_group string
+	event_attrs []tracing.Attr
 }
 
 // new_context_handler wraps inner so every record carries what its
@@ -39,7 +48,11 @@ pub fn (h ContextHandler) enabled(ctx context.Context, level Level) bool {
 	return h.inner.enabled(ctx, level)
 }
 
-pub fn (h ContextHandler) handle(ctx context.Context, r Record) ! {
+pub fn (h ContextHandler) handle(given context.Context, r Record) ! {
+	mut ctx := given
+	if h.options.span_events {
+		ctx = add_log_event(ctx, r, h.event_group, h.event_attrs)
+	}
 	attrs := h.context_attrs(ctx)
 	if attrs.len == 0 {
 		return h.inner.handle(ctx, r)
@@ -61,6 +74,13 @@ pub fn (h ContextHandler) handle(ctx context.Context, r Record) ! {
 
 fn (h ContextHandler) context_attrs(ctx context.Context) []Attr {
 	mut attrs := []Attr{}
+	if h.options.trace_ids {
+		sc := tracing.span_context_of(ctx)
+		if sc.is_valid() {
+			attrs << string_attr('trace_id', sc.trace_id)
+			attrs << string_attr('span_id', sc.span_id)
+		}
+	}
 	id := request_id(ctx)
 	if id != '' {
 		attrs << string_attr('request_id', id)
@@ -82,21 +102,29 @@ fn (h ContextHandler) context_attrs(ctx context.Context) []Attr {
 }
 
 pub fn (h ContextHandler) with_attrs(attrs []Attr) Handler {
+	mut events := h.event_attrs.clone()
+	if h.options.span_events {
+		events << event_attrs(h.event_group, attrs)
+	}
 	if h.grouped.len == 0 {
 		inner := h.inner.with_attrs(attrs)
 		return ContextHandler{
-			inner:     inner
-			ungrouped: inner
-			options:   h.options
+			inner:       inner
+			ungrouped:   inner
+			options:     h.options
+			event_group: h.event_group
+			event_attrs: events
 		}
 	}
 	mut grouped := h.grouped.clone()
 	grouped << HandlerStep(attrs)
 	return ContextHandler{
-		inner:     h.inner.with_attrs(attrs)
-		ungrouped: h.ungrouped
-		grouped:   grouped
-		options:   h.options
+		inner:       h.inner.with_attrs(attrs)
+		ungrouped:   h.ungrouped
+		grouped:     grouped
+		options:     h.options
+		event_group: h.event_group
+		event_attrs: events
 	}
 }
 
@@ -107,9 +135,11 @@ pub fn (h ContextHandler) with_group(name string) Handler {
 	mut grouped := h.grouped.clone()
 	grouped << HandlerStep(name)
 	return ContextHandler{
-		inner:     h.inner.with_group(name)
-		ungrouped: h.ungrouped
-		grouped:   grouped
-		options:   h.options
+		inner:       h.inner.with_group(name)
+		ungrouped:   h.ungrouped
+		grouped:     grouped
+		options:     h.options
+		event_group: if h.options.span_events { join_group(h.event_group, name) } else { h.event_group }
+		event_attrs: h.event_attrs
 	}
 }

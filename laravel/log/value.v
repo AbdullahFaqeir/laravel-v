@@ -9,6 +9,7 @@ import math
 import time
 import x.json2
 import laravel.numeric
+import laravel.tracing
 
 // Level is how important a record is. Levels are numbers, so there are
 // levels between the named ones: DEBUG+2 is debug plus two.
@@ -86,6 +87,18 @@ pub:
 pub struct Error {
 pub:
 	msg string
+	// summary is what a span event exports for a framework line's error:
+	// tracing.summary's description, which never quotes what a framework
+	// error's message may hold.
+	summary string
+}
+
+fn error_value(e IError) Error {
+	_, description := tracing.summary(e)
+	return Error{
+		msg:     e.msg()
+		summary: description
+	}
 }
 
 // Json is any other value: what fmt's %+v writes, for text, and its JSON.
@@ -155,7 +168,7 @@ pub fn any_value[T](v T) Value {
 	} $else $if T is LogValuer {
 		return v.log_value()
 	} $else $if T is IError {
-		return Value(Error{v.msg()})
+		return Value(error_value(v))
 	} $else $if T is Null || T is Duration || T is Group || T is Error || T is Json || T is Bytes
 		|| T is LevelValue {
 		return Value(v)
@@ -199,7 +212,7 @@ pub fn duration(key string, value time.Duration) Attr {
 
 // err makes an attribute of an error's message.
 pub fn err(key string, e IError) Attr {
-	return Attr{key, Error{e.msg()}}
+	return Attr{key, error_value(e)}
 }
 
 // group makes an attribute whose value is a group of attributes. A group

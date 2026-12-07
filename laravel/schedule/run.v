@@ -8,6 +8,7 @@ import laravel.date
 import laravel.db
 import laravel.event
 import laravel.log
+import laravel.tracing
 
 // run runs the tasks due in the current minute on the application's
 // clock, as schedule:run does, and returns how many were due. A task that
@@ -163,44 +164,88 @@ fn (mut r Run) attempt(given context.Context, i int, task &Task) bool {
 	ctx = log.with_entry(ctx, log.attr('task', task.name))
 	info := task.info()
 	mut failed := false
-	admitted, release := r.admit(ctx, i, task) or {
-		result := Result{
-			task:      info
-			exit_code: -1
-			err:       err
-		}
-		r.report_failure(ctx, err)
-		r.emit_failed(ctx, result)
-		r.send(result)
-		return true
-	}
-	if !admitted {
+	admission := r.admission(ctx, i, task)
+	admit_err := admission.err
+	admitted := admission.admitted
+	release := admission.release
+	if admit_err == none && !admitted {
 		return r.emit(ctx, TaskSkipped{
 			task: info
 		})
 	}
-	failed = r.emit(ctx, TaskStarting{
-		task: info
-	})
-	mut result := task.execute(ctx, r.schedule.config)
-	release(ctx) or {
-		if result.err == none {
-			result = Result{
-				...result
-				err: err
+	// A task is a span inside schedule:run's, or starts a trace of its own
+	// under schedule:work, which is long-running and has no span.
+	mut span := ?tracing.Span(none)
+	if mut tracer := tracing.tracer_of(ctx) {
+		sctx, s := tracer.start(ctx, task.name, .internal, time.now(), [])
+		ctx = sctx
+		span = s
+	}
+	mut result := Result{
+		task:      info
+		exit_code: -1
+		err:       admit_err
+	}
+	mut from_work := false
+	if admit_err == none {
+		failed = r.emit(ctx, TaskStarting{
+			task: info
+		})
+		result = task.execute(ctx, r.schedule.config)
+		from_work = result.err != none
+		release(ctx) or {
+			if result.err == none {
+				result = Result{
+					...result
+					err: err
+				}
 			}
 		}
+		failed = r.emit(ctx, TaskFinished{
+			result: result
+		}) || failed
 	}
-	failed = r.emit(ctx, TaskFinished{
-		result: result
-	}) || failed
+	_ = from_work
 	if err := result.err {
 		r.report_failure(ctx, err)
 		r.emit_failed(ctx, result)
 		failed = true
 	}
 	r.send(result)
+	if mut s := span {
+		if err := result.err {
+			s.end(err)
+		} else if failed {
+			s.end(tracing.Failure{
+				kind:        '_OTHER'
+				description: 'a listener of the task failed'
+			})
+		} else {
+			s.end(none)
+		}
+	}
 	return failed
+}
+
+// Admission is whether a task runs, what releases its overlap lock, and
+// the error that stopped the checks.
+struct Admission {
+	admitted bool
+	release  fn (ctx context.Context) ! = unsafe { nil }
+	err      ?IError
+}
+
+fn (mut r Run) admission(ctx context.Context, i int, task &Task) Admission {
+	admitted, release := r.admit(ctx, i, task) or {
+		return Admission{
+			release: fn (_ context.Context) ! {}
+			err:     err
+		}
+	}
+	return Admission{
+		admitted: admitted
+		release:  release
+	}
 }
 
 fn (r &Run) send(result Result) {
@@ -222,7 +267,7 @@ fn (mut r Run) emit_failed(ctx context.Context, result Result) {
 fn (r &Run) report_failure(ctx context.Context, err IError) {
 	kind := log.attr('type', err.type_name())
 	if err is ExitError {
-		r.schedule.config.logger.error(ctx, err.msg(), kind)
+		r.schedule.config.logger.error(log.with_logged_error(ctx, err), err.msg(), kind)
 		return
 	}
 	log.report(ctx, r.schedule.config.logger, err, kind)
@@ -280,7 +325,8 @@ fn (r &Run) emit[E](ctx context.Context, e E) bool {
 		events = event.dispatcher_of(ctx) or { return false }
 	}
 	events.dispatch(ctx, e) or {
-		r.schedule.config.logger.error(ctx, err.msg(), log.attr('event', typeof[E]().name))
+		r.schedule.config.logger.error(log.with_logged_error(ctx, err), err.msg(), log.attr('event',
+			typeof[E]().name))
 		return true
 	}
 	return false
@@ -345,7 +391,7 @@ fn (t &Task) execute(ctx context.Context, config Config) Result {
 		safely(ctx, fn [run, done] (ctx context.Context) ! {
 			run(ctx, done)!
 		}) or {
-			config.logger.error(ctx, err.msg())
+			config.logger.error(log.with_logged_error(ctx, err), err.msg())
 			if hook_err == none {
 				hook_err = err
 			}
@@ -390,8 +436,12 @@ fn (t &Task) perform(ctx context.Context, config Config) !int {
 		dir := if config.base_path == '' { '.' } else { config.base_path }
 		// The output of both streams goes to the task's output, as Go's
 		// exec.Cmd with one writer for both.
-		res := os.exec(['sh', '-c', 'cd ' + quoted([dir])[0] + ' && (' + line + ') 2>&1'])
-		code, text = res.exit_code, res.output
+		// The program continues the task's trace from TRACEPARENT.
+		mut exports := ''
+		for name, value in tracing.env(ctx) {
+			exports += 'export ${name}=${quoted([value])[0]}; '
+		}
+		code, text = run_shell('cd ' + quoted([dir])[0] + ' && (' + exports + line + ')')
 	}
 	t.write_output(config, text)!
 	if code != 0 {
@@ -560,4 +610,39 @@ pub fn (s &Schedule) clear_locks(ctx context.Context) ![]string {
 
 fn (s &Schedule) locked(ctx context.Context, task &Task) !bool {
 	return s.config.cache.restore_lock(task.overlap_key(), '').is_locked(ctx)
+}
+
+// run_shell runs a script with sh, and returns its exit code, -1 when a
+// signal ended it, and what it wrote to either stream.
+fn run_shell(script string) (int, string) {
+	mut p := os.new_process('/bin/sh')
+	// The shell's own messages, such as a cd that failed, join the output.
+	p.set_args(['-c', 'exec 2>&1; ' + script])
+	p.set_redirect_stdio()
+	p.run()
+	if p.pid <= 0 {
+		return 127, p.err
+	}
+	os.fd_close(p.stdio_fd[0])
+	mut out := []u8{}
+	for {
+		chunk, n := os.fd_read(p.stdio_fd[1], 4096)
+		if n <= 0 {
+			break
+		}
+		out << chunk.bytes()
+	}
+	p.wait()
+	code := if p.status == .aborted { -1 } else { p.code }
+	p.close()
+	return code, out.bytestr()
+}
+
+// trace_summary describes the exit by its status, without the program's
+// output.
+pub fn (e ExitError) trace_summary() tracing.TraceSummary {
+	if e.code < 0 {
+		return tracing.TraceSummary{'signal', 'the process exited with a signal'}
+	}
+	return tracing.TraceSummary{e.code.str(), 'exited with code ${e.code}'}
 }

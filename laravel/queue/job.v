@@ -7,6 +7,7 @@ module queue
 import context
 import time
 import laravel.str
+import laravel.tracing
 
 // new_id returns a new job ID, a UUIDv7.
 pub fn new_id() string {
@@ -426,6 +427,26 @@ pub fn (e UndecodableError) msg() string {
 // unwrap is the error's cause.
 pub fn (e UndecodableError) unwrap() IError {
 	return e.cause
+}
+
+// FailedWithoutError fails a job that failed without an error of its own.
+pub struct FailedWithoutError {
+	Error
+}
+
+pub fn (e FailedWithoutError) msg() string {
+	return 'queue: the job failed'
+}
+
+// trace_summary describes the failure for the job's span.
+pub fn (e FailedWithoutError) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{'_OTHER', 'the job failed'}
+}
+
+// trace_summary is JSON error: the decoder's message can quote the job's
+// payload, such as a map's keys, as the Go port's isJSON.
+pub fn (e UndecodableError) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{'json', 'JSON error'}
 }
 
 // UnknownJobError is a payload whose job no type is named.

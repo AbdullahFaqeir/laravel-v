@@ -31,7 +31,7 @@ fn new_broadcaster(cfg &config.Config, logger &log.Logger) (broadcast.Broadcaste
 			}
 			'log' {
 				connections[name] = broadcast.Log{
-					logger: logger
+					logger: logger.in_package('laravel/broadcast')
 				}
 			}
 			'discard' {

@@ -110,7 +110,7 @@ pub fn (r Response) with_errors(bag string, errors validation.Errors) Response {
 	}
 	return r.then(fn [bag, errors] (mut r Request, mut _ Response) ! {
 		if !r.has_session() {
-			log.from(r).warn(r, 'validation errors flashed with a response were dropped, since the route has no session; flash data needs the StartSession middleware')
+			log.from(r).in_package('laravel/web').warn(r, 'validation errors flashed with a response were dropped, since the route has no session; flash data needs the StartSession middleware')
 			return
 		}
 		mut s := r.session()
@@ -222,7 +222,7 @@ fn error_view(r &Request, status int, message string) ?Response {
 		message: message
 	})
 	if failure := res.finish(mut rr) {
-		log.from(r).error(r, 'the error view failed, so the built-in page was shown', log.attr('status',
+		log.from(r).in_package('laravel/web').error(r, 'the error view failed, so the built-in page was shown', log.attr('status',
 			status), log.attr('error', failure.msg()))
 		return none
 	}

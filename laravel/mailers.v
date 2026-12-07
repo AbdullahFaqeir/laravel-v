@@ -15,7 +15,7 @@ import laravel.storage
 fn app_mailers(cfg &config.Config, logger &log.Logger, root string, disks storage.Disk, packages map[string]mail.Transport, own map[string]mail.Transport) (&mail.Mailers, []string) {
 	mut transports := map[string]mail.Transport{}
 	transports['log'] = mail.LogTransport{
-		logger: logger
+		logger: logger.in_package('laravel/mail')
 	}
 	transports['resend'] = &resend.Transport{
 		key: cfg.mail.resend.key
@@ -30,7 +30,7 @@ fn app_mailers(cfg &config.Config, logger &log.Logger, root string, disks storag
 	return mail.new(
 		config:     cfg
 		transports: transports
-		logger:     logger
+		logger:     logger.in_package('laravel/mail')
 		base_path:  root
 		disks:      disk_opener(cfg, disks)
 	)

@@ -642,3 +642,8 @@ fn text(v jinja.Value) string {
 	return v.as_str() or { '' }
 }
 
+
+// messaging_system names the backend for the job's span.
+fn (j &Job) messaging_system() string {
+	return 'aws_sqs'
+}

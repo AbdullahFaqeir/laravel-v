@@ -2,7 +2,6 @@
 // queued_sms_test.go check them.
 module laraveltest
 
-import context
 import sync
 import time
 import laravel
@@ -193,71 +192,36 @@ fn test_the_log_sender_logs_the_text_only_at_debug() {
 	}
 }
 
-// SmsSpans records spans.
-@[heap]
-struct SmsSpans {
-mut:
-	mu    &sync.Mutex = sync.new_mutex()
-	spans []&SmsSpan
-}
-
-@[heap]
-struct SmsSpan {
-	name string
-	kind tracing.Kind
-mut:
-	attrs  map[string]string
-	failed string
-	ended  bool
-}
-
-fn (mut s SmsSpan) set(attr tracing.Attr) {
-	s.attrs[attr.key] = attr.value
-}
-
-fn (mut s SmsSpan) end(failed ?IError) {
-	s.ended = true
-	if e := failed {
-		s.failed = e.msg()
-	}
-}
-
-fn (mut t SmsSpans) start(ctx context.Context, name string, kind tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
-	mut span := &SmsSpan{
-		name: name
-		kind: kind
-	}
-	for a in attrs {
-		span.attrs[a.key] = a.value
-	}
-	t.mu.lock()
-	t.spans << span
-	t.mu.unlock()
-	return ctx, span
-}
-
-fn (mut t SmsSpans) named(name string) ?&SmsSpan {
-	for s in t.spans {
-		if s.name == name {
-			return s
+// sms_span returns the sms.send span among spans.
+fn sms_span(spans []tracing.SpanData) tracing.SpanData {
+	for span in spans {
+		if span.name == 'sms.send' {
+			return span
 		}
 	}
-	return none
+	panic('no sms.send span among ${spans.map(it.name)}')
 }
 
 fn test_a_send_is_a_span_with_the_messages_id_but_not_its_number_or_text() {
 	client := new(laravel.Options{
 		root: '/nonexistent-laravel-root'
 	})
-	mut spans := &SmsSpans{}
-	ctx := tracing.with_tracer(client.context(), tracing.Tracer(spans))
+	mut exporter := tracing.new_memory_exporter()
+	ctx, mut parent := tracing.start(tracing.with_tracer(client.context(), tracing.Tracer(tracing.with_syncer(exporter))),
+		'SignIn')
 
 	sms.to('+15555550123').send(ctx, 'Your code is 913642')!
+	parent.end(none)
 
-	send := spans.named('sms.send') or { panic('no sms.send span') }
-	assert send.kind == .client && send.ended && send.failed == ''
-	assert send.attrs['sms.sender'] == 'log' && send.attrs['sms.driver'] == 'log'
-		&& send.attrs['sms.message.id'].len == 36 && send.attrs.len == 3, 'sms.send has attributes ${send.attrs}, want the sender, its driver, and the message\'s ID alone'
+	send := sms_span(exporter.spans())
+	assert send.parent.span_id == parent.span_context().span_id, 'the sms.send span isn\'t inside SignIn'
+	assert send.kind == .client && send.status == .unset
+	mut got := map[string]string{}
+	for a in send.attrs {
+		got[a.key] = a.value.text()
+	}
+	assert got['sms.sender'] == 'log' && got['sms.driver'] == 'log'
+		&& got['sms.message.id'].len == 36 && got.len == 3, 'sms.send has attributes ${got}, want the sender, its driver, and the message\'s ID alone'
 }
 
 // A Telnyx send puts the ID Telnyx gave the message on its span.
@@ -271,14 +235,16 @@ fn test_a_telnyx_send_records_the_providers_message_id() {
 			'id': 'telnyx_msg_789'
 		}
 	}))
-	mut spans := &SmsSpans{}
-	ctx := tracing.with_tracer(client.context(), tracing.Tracer(spans))
+	mut exporter := tracing.new_memory_exporter()
+	ctx, mut parent := tracing.start(tracing.with_tracer(client.context(), tracing.Tracer(tracing.with_syncer(exporter))),
+		'SignIn')
 
 	sms.to('+15555550123').send(ctx, 'Hi')!
+	parent.end(none)
 
-	send := spans.named('sms.send') or { panic('no sms.send span') }
-	assert send.attrs['sms.driver'] == 'telnyx'
-	assert send.attrs['sms.provider.message_id'] == 'telnyx_msg_789', '${send.attrs}'
+	send := sms_span(exporter.spans())
+	assert send.attr('sms.driver').as_string() == 'telnyx'
+	assert send.attr('sms.provider.message_id').as_string() == 'telnyx_msg_789', '${send.attrs}'
 }
 
 fn test_the_fake_records_sent_and_queued_messages_with_where_they_went() {

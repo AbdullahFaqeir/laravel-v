@@ -6,7 +6,6 @@ import context
 import net.http
 import os
 import sync
-import time
 import laravel
 import laravel.config
 import laravel.jinja
@@ -473,109 +472,71 @@ fn mail_startup_problem(opts laravel.Options) string {
 	return ''
 }
 
-// MailSpans records the spans a tracer starts.
-@[heap]
-struct MailSpans {
-mut:
-	mu    &sync.Mutex = sync.new_mutex()
-	spans []&MailSpan
-}
-
-@[heap]
-struct MailSpan {
-	name string
-	kind tracing.Kind
-mut:
-	attrs  map[string]string
-	failed string
-	ended  bool
-}
-
-fn (mut s MailSpan) set(attr tracing.Attr) {
-	s.attrs[attr.key] = attr.value
-}
-
-fn (mut s MailSpan) end(failed ?IError) {
-	s.ended = true
-	if e := failed {
-		s.failed = e.msg()
-	}
-}
-
-fn (mut t MailSpans) start(ctx context.Context, name string, kind tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
-	mut span := &MailSpan{
-		name: name
-		kind: kind
-	}
-	for attr in attrs {
-		span.attrs[attr.key] = attr.value
-	}
-	t.mu.lock()
-	t.spans << span
-	t.mu.unlock()
-	return ctx, span
-}
-
-fn (mut t MailSpans) named(name string) ?&MailSpan {
-	t.mu.lock()
-	defer {
-		t.mu.unlock()
-	}
-	for span in t.spans {
+fn mail_spans(spans []tracing.SpanData, name string) tracing.SpanData {
+	for span in spans {
 		if span.name == name {
 			return span
 		}
 	}
-	return none
+	panic('no ${name} span among ${spans.map(it.name)}')
 }
 
 fn test_an_email_is_traced_from_its_render_to_its_send() {
+	mut exporter := tracing.new_memory_exporter()
 	mut postmark := &MailOutbox{}
-	mut spans := &MailSpans{}
-	base := new(mailer_options('traced', 'postmark', {
-		'postmark': mail.Transport(postmark)
-	}), Setup{}).context()
-	ctx := tracing.with_tracer(base, tracing.Tracer(spans))
+	client := new(laravel.Options{
+		...mailer_options('traced', 'postmark', {
+			'postmark': mail.Transport(postmark)
+			'resend':   mail.Transport(FailingMailer{})
+		})
+		tracer: tracing.Tracer(tracing.with_syncer(exporter))
+	}, Setup{})
 
-	mail.to(MailCustomer{'Taylor Otwell', 'taylor@laravel.com'}).send(ctx, OrderShipped{
-		order: 42
-	})!
+	client.post('/api/orders/42/ship', {}).assert_redirect('/orders/42')
 
-	id := postmark.sent()[0].id
-	render := spans.named('mail.render') or { panic('no mail.render span') }
-	send := spans.named('mail.send') or { panic('no mail.send span') }
-	assert render.attrs == {
-		'mail.mailable':   'OrderShipped'
-		'mail.message.id': id
+	spans := exporter.spans()
+	request := mail_spans(spans, 'POST /api/orders/{order}/ship')
+	render := mail_spans(spans, 'mail.render')
+	send := mail_spans(spans, 'mail.send')
+	for child in [render, send] {
+		assert child.parent.span_id == request.context.span_id, "${child.name} isn't a child of the request's span"
 	}
-	assert send.kind == .client
-	assert send.attrs == {
+	id := postmark.sent()[0].id
+	assert render.attrs.map('${it.key}=${it.value.text()}') == ['mail.mailable=OrderShipped',
+		'mail.message.id=${id}']
+	mut got := map[string]string{}
+	for a in send.attrs {
+		got[a.key] = a.value.text()
+	}
+	assert got == {
 		'mail.mailer':     'postmark'
 		'mail.transport':  'MailOutbox'
 		'mail.message.id': id
 		'mail.recipients': '1'
 	}
-	assert render.ended && send.ended && send.failed == ''
-	for span in spans.spans {
-		for key, value in span.attrs {
-			assert !value.contains('taylor@laravel.com') && !value.contains('shipped'), 'the span ${span.name} holds ${key}=${value}, an address or subject'
+	assert send.attr('mail.recipients').as_int() == 1
+	assert send.kind == .client
+	for span in spans {
+		for a in span.attrs {
+			value := a.value.text()
+			assert !value.contains('taylor@laravel.com') && !value.contains('shipped'), 'the span ${span.name} holds ${a.key}=${value}, an address or subject'
 		}
 	}
 }
 
 fn test_a_failed_send_marks_its_span_as_failed() {
-	mut spans := &MailSpans{}
-	client := new(mailer_options('traced_failure', 'resend', {
-		'resend': mail.Transport(FailingMailer{})
-	}), Setup{})
+	mut exporter := tracing.new_memory_exporter()
+	client := new(laravel.Options{
+		...mailer_options('traced_failure', 'resend', {
+			'resend': mail.Transport(FailingMailer{})
+		})
+		tracer: tracing.Tracer(tracing.with_syncer(exporter))
+	}, Setup{})
+
 	client.post('/api/orders/42/ship', {}).assert_status(500)
 
-	ctx := tracing.with_tracer(client.context(), tracing.Tracer(spans))
-	mail.to(mail.addr('taylor@laravel.com')).send(ctx, mail.Message{
-		text: 'Hi'
-	}) or { assert err.msg() == "mail: the resend mailer didn't send the email: Resend is down" }
-	send := spans.named('mail.send') or { panic('the failed send started no mail.send span') }
-	assert send.failed == 'Resend is down', "the failed send's span failed with ${send.failed}, want the transport's message"
+	send := mail_spans(exporter.spans(), 'mail.send')
+	assert send.status == .error && send.description == 'Resend is down', "the failed send's span has status ${send.status} ${send.description}, want an error with the transport's message"
 }
 
 fn test_an_unknown_mailer_fails_the_application() {
@@ -916,20 +877,26 @@ fn test_the_resend_mailer_names_its_provider_in_the_span() {
 		answer: '{"id":"re_1"}'
 	}
 	url := serve_resend(mut api, resend_port(3))
-	mut spans := &MailSpans{}
-	base := new(mailer_options('resend_span', 'resend', {
-		'resend': mail.Transport(&resend.Transport{
-			key:      're_123'
-			endpoint: url
+	mut exporter := tracing.new_memory_exporter()
+	base := new(laravel.Options{
+		...mailer_options('resend_span', 'resend', {
+			'resend': mail.Transport(&resend.Transport{
+				key:      're_123'
+				endpoint: url
+			})
 		})
-	}), Setup{}).context()
-	ctx := tracing.with_tracer(base, tracing.Tracer(spans))
+		tracer: tracing.Tracer(tracing.with_syncer(exporter))
+	}, Setup{}).context()
+	// Sending is a span inside the work that sends.
+	ctx, mut work := tracing.start(base, 'orders:notify')
 	mail.to(mail.addr('taylor@laravel.com')).send(ctx, mail.Message{
 		text: 'Hi'
 	})!
-	send := spans.named('mail.send') or { panic('no mail.send span') }
-	assert send.attrs['mail.transport'] == 'resend' && send.attrs['mail.mailer'] == 'resend'
+	work.end(none)
+	send := mail_spans(exporter.spans(), 'mail.send')
+	assert send.attr('mail.transport').as_string() == 'resend'
+		&& send.attr('mail.mailer').as_string() == 'resend'
 	// The ID Resend gave the email is on its span.
-	assert send.attrs['mail.provider.message_id'] == 're_1', '${send.attrs}'
+	assert send.attr('mail.provider.message_id').as_string() == 're_1', '${send.attrs}'
 	assert api.received.contains('"text":"Hi"'), api.received
 }

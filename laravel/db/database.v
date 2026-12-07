@@ -287,37 +287,51 @@ fn (p &Pool) listen(ctx context.Context, stmt string, start time.Time) {
 // as the Go port's finish does. The span holds the statement's SQL with
 // its literals replaced by ?, never its values.
 fn (p &Pool) finish(ctx context.Context, stmt string, start time.Time, failed ?IError) {
-	if mut tracer := tracing.tracer_of(ctx) {
+	// A statement is a span only inside another, such as a request's: the
+	// statements outside any are not traced.
+	mut span_ctx := ctx
+	mut span := ?tracing.Span(none)
+	if mut tracer := tracing.child(ctx) {
 		operation, collection := statement_target(stmt)
 		system := p.dialect.system()
-		mut attrs := [tracing.Attr{'db.system.name', system}]
+		mut attrs := [tracing.str_attr('db.system.name', system)]
 		if operation != '' {
-			attrs << tracing.Attr{'db.operation.name', operation}
+			attrs << tracing.str_attr('db.operation.name', operation)
 		}
 		if collection != '' {
-			attrs << tracing.Attr{'db.collection.name', collection}
+			attrs << tracing.str_attr('db.collection.name', collection)
 		}
 		text, ok := sanitize_sql(stmt, p.dialect.double_quoted_strings())
 		if ok {
-			attrs << tracing.Attr{'db.query.text', text}
+			attrs << tracing.str_attr('db.query.text', text)
 		}
-		_, mut span := tracer.start(ctx, span_name(operation, collection, system), .client,
+		sctx, s := tracer.start(ctx, span_name(operation, collection, system), .client,
 			start, attrs)
+		span_ctx = sctx
+		span = s
+	}
+	// The line is logged inside the statement's span, so it is one of the
+	// span's events.
+	if p.logger != unsafe { nil } && !is_quiet(ctx) && p.logger.enabled(span_ctx, log.level_debug) {
+		elapsed := f64(time.since(start).microseconds()) / 1000
+		line_ctx := if p.dialect.double_quoted_strings() {
+			log.with_double_quoted_strings(span_ctx)
+		} else {
+			span_ctx
+		}
+		p.logger.debug(line_ctx, 'query', log.attr('sql', stmt), log.attr('duration_ms', elapsed),
+			log.attr('dialect', p.dialect.str()))
+	}
+	if mut s := span {
 		if problem := failed {
 			if problem is DriverError && problem.code != '' {
-				span.set(tracing.Attr{'db.response.status_code', problem.code})
+				s.set(tracing.str_attr('db.response.status_code', problem.code))
 			} else if problem is QueryError && problem.code != '' {
-				span.set(tracing.Attr{'db.response.status_code', problem.code})
+				s.set(tracing.str_attr('db.response.status_code', problem.code))
 			}
 		}
-		span.end(failed)
+		s.end(failed)
 	}
-	if p.logger == unsafe { nil } || is_quiet(ctx) || !p.logger.enabled(ctx, log.level_debug) {
-		return
-	}
-	elapsed := f64(time.since(start).microseconds()) / 1000
-	p.logger.debug(ctx, 'query', log.attr('sql', stmt), log.attr('duration_ms', elapsed),
-		log.attr('dialect', p.dialect.str()))
 }
 
 const quiet_key = 'laravel.db.quiet'

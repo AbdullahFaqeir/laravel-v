@@ -54,9 +54,9 @@ fn app_workflows(cfg &config.Config, settings db.Settings, definitions []workflo
 		listed := names[..names.len - 1].join(', ') + ', or ' + names.last()
 		problems << 'laravel: WORKFLOW_STORE is set to "${name}", which isn\'t a workflow store: use ${listed}, or set Options.workflow_store to a store of your own'
 	}
-	workflows := workflow.new(workflows: definitions, store: store, logger: logger) or {
+	workflows := workflow.new(workflows: definitions, store: store, logger: logger.in_package('laravel/workflow')) or {
 		problems << err.msg().split('\n')
-		workflow.new(store: store, logger: logger) or { panic(err) }
+		workflow.new(store: store, logger: logger.in_package('laravel/workflow')) or { panic(err) }
 	}
 	return workflows, problems
 }

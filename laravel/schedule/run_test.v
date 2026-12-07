@@ -10,6 +10,7 @@ import laravel.cache
 import laravel.date
 import laravel.event
 import laravel.log
+import laravel.tracing
 import os
 
 @[heap]
@@ -373,4 +374,27 @@ fn test_commands_programs_and_shell_commands_write_their_output() {
 
 fn os_read(path string) string {
 	return os.read_file(path) or { '' }
+}
+
+// The Go port's TestTasksStartTracesOfTheirOwnWithoutARunSpan: under
+// schedule:work, which is long-running, the runs have the tracer but no
+// span, so each task starts a trace of its own, and a shell task's
+// program sees its span in TRACEPARENT.
+fn test_tasks_start_traces_of_their_own_without_a_run_span() {
+	mut exporter := tracing.new_memory_exporter()
+	output := '/tmp/lv_schedule_traceparent_${time.now().unix_nano()}'
+	mut s := plain_schedule()
+	s.call('prune', fn (_ context.Context) ! {}).every_minute()
+	s.shell('printf %s "$TRACEPARENT"').every_minute().send_output_to(output)
+
+	ctx := tracing.with_tracer(at_minute('2026-10-06 12:00', 1), tracing.Tracer(tracing.with_syncer(exporter)))
+	s.run(ctx, fn (_ Result) {})!
+
+	spans := exporter.spans()
+	prune := spans.filter(it.name == 'prune')
+	shell := spans.filter(it.name == 'printf %s "$TRACEPARENT"')
+	assert prune.len == 1 && shell.len == 1, 'got spans ${spans.map(it.name)}, want one for each task'
+	assert !prune[0].parent.is_valid(), "prune's parent is ${prune[0].parent.span_id}, want it to start a trace"
+	want := '00-${shell[0].context.trace_id}-${shell[0].context.span_id}-01'
+	assert os_read(output) == want, 'the shell task saw TRACEPARENT ${os_read(output)}'
 }

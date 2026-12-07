@@ -349,7 +349,7 @@ fn (t Texter) deliver_message(ctx context.Context, name string, mut sender Sende
 // start_send starts the sms.send span, which names the sender and the
 // message's ID but not its number or text.
 fn start_send(ctx context.Context, name string, sender Sender, message Message) (context.Context, ?tracing.Span) {
-	mut tracer := tracing.tracer_of(ctx) or { return ctx, none }
+	mut tracer := tracing.child(ctx) or { return ctx, none }
 	sctx, span := tracer.start(ctx, 'sms.send', .client, time.now(), [
 		tracing.Attr{'sms.sender', name},
 		tracing.Attr{'sms.driver', driver_name(sender)},

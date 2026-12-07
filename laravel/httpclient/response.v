@@ -4,6 +4,7 @@ import context
 import json2
 import time
 import laravel.date
+import laravel.tracing
 
 // Response is the status, headers, whole body and final URL of a request.
 @[heap]
@@ -197,7 +198,7 @@ pub fn (e ConnectionError) timed_out() bool {
 
 // trace_summary describes the failure by its kind: timeout,
 // connection_refused, tls, dns or _OTHER.
-pub fn (e ConnectionError) trace_summary() (string, string) {
+pub fn (e ConnectionError) trace_summary() tracing.TraceSummary {
 	text := e.cause.msg().to_lower()
 	kind := if e.timeout || e.cause is TimedOut {
 		'timeout'
@@ -211,7 +212,7 @@ pub fn (e ConnectionError) trace_summary() (string, string) {
 	} else {
 		'_OTHER'
 	}
-	return kind, kind
+	return tracing.TraceSummary{kind, kind}
 }
 
 // StatusError is a response with a status outside 2xx, when
@@ -244,8 +245,8 @@ pub fn (e StatusError) permanent() bool {
 }
 
 // trace_summary describes the failure by its status, never its body.
-pub fn (e StatusError) trace_summary() (string, string) {
-	return e.response.status.str(), 'HTTP ${e.response.status}'
+pub fn (e StatusError) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{e.response.status.str(), 'HTTP ${e.response.status}'}
 }
 
 // permanent_status tells whether a status is a client error that sending
@@ -280,8 +281,8 @@ pub fn (e DecodeError) unwrap() IError {
 }
 
 // trace_summary describes the failure without the body.
-pub fn (e DecodeError) trace_summary() (string, string) {
-	return 'decode', 'HTTP response decode failed'
+pub fn (e DecodeError) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{'decode', 'HTTP response decode failed'}
 }
 
 // InvalidError is a request that's never sent, because its URL, a header
@@ -302,8 +303,8 @@ pub fn (e InvalidError) unwrap() IError {
 }
 
 // trace_summary describes the request without quoting it.
-pub fn (e InvalidError) trace_summary() (string, string) {
-	return 'invalid', 'the HTTP request is invalid'
+pub fn (e InvalidError) trace_summary() tracing.TraceSummary {
+	return tracing.TraceSummary{'invalid', 'the HTTP request is invalid'}
 }
 
 // summarize returns the start of a body, for messages.

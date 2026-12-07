@@ -101,7 +101,7 @@ fn (s &Searcher) written(ctx context.Context, ix &Indexed, key db.Value) {
 // that are its fault: in its log, at the error level, and to its report
 // hook.
 fn report(ctx context.Context, err IError) {
-	log.report(ctx, log.from(ctx), err, log.attr('type', err.type_name()))
+	log.report(ctx, log.from(ctx).in_package('laravel/search'), err, log.attr('type', err.type_name()))
 }
 
 // sync_one makes the index match the database for the row with key:

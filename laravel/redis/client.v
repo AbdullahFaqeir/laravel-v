@@ -485,7 +485,7 @@ mut:
 }
 
 fn (c &Client) start_span(ctx context.Context, operation string) CommandSpan {
-	mut tracer := tracing.tracer_of(ctx) or { return CommandSpan{} }
+	mut tracer := tracing.child(ctx) or { return CommandSpan{} }
 	if _ := ctx.value(span_key) {
 		return CommandSpan{}
 	}
@@ -500,7 +500,7 @@ fn (c &Client) start_span(ctx context.Context, operation string) CommandSpan {
 	} else if opts.host != '' {
 		attrs << tracing.Attr{'server.address', opts.host}
 		if opts.port > 0 {
-			attrs << tracing.Attr{'server.port', opts.port.str()}
+			attrs << tracing.int_attr('server.port', opts.port)
 		}
 	}
 	_, span := tracer.start(ctx, operation, .client, time.now(), attrs)
@@ -517,8 +517,8 @@ fn (mut s CommandSpan) end(err ?IError) {
 			return
 		}
 		if e is ServerError {
-			code := e.prefix()
-			if code != '' && code == code.to_upper() && code.bytes().all(it.is_letter()) {
+			code := e.trace_summary().kind
+			if code != '_OTHER' {
 				span.set(tracing.Attr{'db.response.status_code', code})
 			}
 		}

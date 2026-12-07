@@ -118,6 +118,9 @@ pub mut:
 	hashing  Hashing
 	log      Log
 	cloud    LaravelCloud
+	// tracing holds the OpenTelemetry trace exporter's settings, from
+	// OTEL_*.
+	tracing Tracing
 	session  Session
 	cache    Cache
 	inertia  Inertia
@@ -500,6 +503,7 @@ pub fn from_env(mut env Env) Config {
 			ssr:     env.bool('INERTIA_SSR', false)
 			ssr_url: env.string('INERTIA_SSR_URL', 'http://127.0.0.1:13714').trim_right('/')
 		}
+		tracing:  tracing_from_env(mut env)
 		cloud:    LaravelCloud{
 			socket: env.string('LARAVEL_CLOUD_LOG_SOCKET', 'unix:///tmp/cloud-init.sock')
 		}

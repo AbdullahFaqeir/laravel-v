@@ -203,8 +203,9 @@ fn (a &Application) start_tick(tick Tick, host Host) &stdatomic.AtomicVal[bool] 
 	}
 	ctx := with_host(log.with_entry(a.base, log.attr('tick', tick.name)), host)
 	work := tick.run
-	group.start(ctx, fn [work, mut finished] (ctx context.Context) {
-		run_reported(ctx, work, []log.Attr{})
+	name := tick.name
+	group.start(ctx, fn [work, name, mut finished] (ctx context.Context) {
+		run_reported(ctx, work, []log.Attr{}, name, true)
 		finished.store(true)
 	})
 	return finished

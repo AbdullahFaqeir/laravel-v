@@ -2,6 +2,7 @@ module process
 
 import strings
 import time
+import laravel.tracing
 
 // output_limit is how much of each output an error's message holds, from
 // its end.
@@ -58,11 +59,11 @@ pub fn (e ExitError) msg() string {
 }
 
 // trace_summary describes the exit by its status, without the output.
-pub fn (e ExitError) trace_summary() (string, string) {
+pub fn (e ExitError) trace_summary() tracing.TraceSummary {
 	if e.result.exit_code < 0 {
-		return 'signal', 'the process exited with a signal'
+		return tracing.TraceSummary{'signal', 'the process exited with a signal'}
 	}
-	return e.result.exit_code.str(), 'exited with code ${e.result.exit_code}'
+	return tracing.TraceSummary{e.result.exit_code.str(), 'exited with code ${e.result.exit_code}'}
 }
 
 // TimeoutError is a process killed for running past its timeout, or for
@@ -197,4 +198,3 @@ fn fraction(v i64, unit i64) string {
 	}
 	return '${whole}.${digits.trim_right('0')}'
 }
-

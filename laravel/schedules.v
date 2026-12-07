@@ -5,6 +5,7 @@ import os
 import sync
 import sync.stdatomic
 import time
+import laravel.tracing
 import laravel.cache
 import laravel.feature
 import laravel.foundation
@@ -30,7 +31,7 @@ mut:
 fn build_schedule(cfg &config.Config, c &cache.Cache, logger &log.Logger, root string, commands []string, mut holder AppHolder, packages []ScheduleDefinition, own fn (mut s schedule.Schedule)) &schedule.Schedule {
 	mut s := schedule.new(schedule.Config{
 		cache:       c
-		logger:      logger
+		logger:      logger.in_package('laravel/schedule')
 		environment: cfg.app.env
 		base_path:   root
 		commands:    commands
@@ -55,7 +56,7 @@ fn build_schedule(cfg &config.Config, c &cache.Cache, logger &log.Logger, root s
 // scheduled task, without asking questions, and returns what it printed.
 // The Go port runs the program again, in a process of its own; this runs
 // the command in the scheduler's process.
-fn (mut h AppHolder) run_scheduled_command(_ context.Context, args []string) !schedule.CommandOutput {
+fn (mut h AppHolder) run_scheduled_command(ctx context.Context, args []string) !schedule.CommandOutput {
 	if isnil(h.app) {
 		return error("schedule: the application isn't ready to run commands")
 	}
@@ -63,7 +64,9 @@ fn (mut h AppHolder) run_scheduled_command(_ context.Context, args []string) !sc
 	rest << args[1..]
 	mut c := console.parse(rest)
 	c.capture = true
-	code := h.app.run_command(args[0], mut c)
+	// The command's span is the task's child, as the Go port's command
+	// continues the task's trace from TRACEPARENT.
+	code := h.app.run_command_in(args[0], mut c, tracing.carrier(ctx))
 	return schedule.CommandOutput{
 		code:   code
 		output: c.output() + c.error_output()

@@ -58,7 +58,7 @@ fn (mut w Workflows) advance_run(ctx context.Context, id RunID, replacements map
 	mut rctx := restore_context(ctx, record.context)
 	rctx = log.with_entry(rctx, log.attr('workflow', record.workflow), log.attr('workflow_run',
 		id))
-	mut tracer := tracing.tracer_of(rctx) or {
+	mut tracer := tracing.child(rctx) or {
 		return w.advance_claimed(rctx, record, claim.lease, claim.entries, replacements)
 	}
 	sctx, mut span := tracer.start(rctx, 'workflow ' + record.workflow, .internal, time.now(),

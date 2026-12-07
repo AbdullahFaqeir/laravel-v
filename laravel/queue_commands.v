@@ -489,7 +489,7 @@ fn (a &Application) retry_from_cloud(ctx context.Context, mut c console.Console,
 		c.error('no failed jobs were found at `${url}`')
 		return false
 	}
-	logger := a.logger
+	logger := a.logger.in_package('laravel/queue/sqsqueue')
 	return retry_jobs(ctx, mut c, jobs, fn [ctx, managed, logger] (job queue.FailedJob) {
 		sqsqueue.retried(ctx, managed.cloud, logger, job)
 	})

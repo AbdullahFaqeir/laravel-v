@@ -22,7 +22,6 @@ import laravel.mailtest
 import laravel.queue
 import laravel.queuetest
 import laravel.rate
-import laravel.tracing
 
 // Notes are what the test jobs write down, by key.
 @[heap]
@@ -1214,121 +1213,6 @@ fn test_a_hidden_value_that_isnt_json_stops_the_dispatch() {
 		return
 	}
 	assert false, 'the job was dispatched'
-}
-
-// QueueSpans is a tracer that carries its trace in a traceparent, as an
-// OpenTelemetry tracer does, and records each span with its parent.
-@[heap]
-struct QueueSpans {
-mut:
-	mu    &sync.Mutex = sync.new_mutex()
-	spans []&QueueSpan
-}
-
-@[heap]
-struct QueueSpan {
-	id     string
-	parent string
-	name   string
-	kind   tracing.Kind
-mut:
-	attrs  map[string]string
-	failed string
-}
-
-fn (mut s QueueSpan) set(attr tracing.Attr) {
-	s.attrs[attr.key] = attr.value
-}
-
-fn (mut s QueueSpan) end(failed ?IError) {
-	if e := failed {
-		s.failed = e.msg()
-	}
-}
-
-const queue_span_key = 'laraveltest.queue.span'
-
-fn (mut t QueueSpans) start(ctx context.Context, name string, kind tracing.Kind, _ time.Time, attrs []tracing.Attr) (context.Context, tracing.Span) {
-	parent := ctx.value(queue_span_key) or { context.Any('') }
-	t.mu.lock()
-	mut span := &QueueSpan{
-		id:     'span-${t.spans.len + 1}'
-		parent: if parent is string { parent } else { '' }
-		name:   name
-		kind:   kind
-	}
-	for attr in attrs {
-		span.attrs[attr.key] = attr.value
-	}
-	t.spans << span
-	t.mu.unlock()
-	return context.with_value(ctx, queue_span_key, context.Any(span.id)), span
-}
-
-fn (t &QueueSpans) inject(ctx context.Context) map[string]string {
-	id := ctx.value(queue_span_key) or { return map[string]string{} }
-	if id is string {
-		return {
-			'traceparent': '00-trace-${id}-01'
-		}
-	}
-	return map[string]string{}
-}
-
-fn (t &QueueSpans) extract(ctx context.Context, carrier map[string]string) context.Context {
-	if _ := ctx.value(queue_span_key) {
-		return ctx
-	}
-	parts := carrier['traceparent'] or { return ctx }.split('-')
-	if parts.len != 5 {
-		return ctx
-	}
-	return context.with_value(ctx, queue_span_key, context.Any('${parts[2]}-${parts[3]}'))
-}
-
-fn (mut t QueueSpans) named(name string) []&QueueSpan {
-	t.mu.lock()
-	defer {
-		t.mu.unlock()
-	}
-	return t.spans.filter(it.name == name)
-}
-
-// The Go port's tracing_test.go TestAJobContinuesTheTraceThatDispatchedIt:
-// each job's span is a child of the span that dispatched it.
-fn test_a_job_continues_the_trace_that_dispatched_it() {
-	mut spans := &QueueSpans{}
-	c := new(queue_options({
-		'QUEUE_CONNECTION': 'database'
-	}), refresh_database: true)
-	traced := tracing.with_tracer(c.context(), tracing.Tracer(spans))
-	mut tracer := tracing.tracer_of(traced) or { panic('no tracer') }
-	rctx, mut request := tracer.start(traced, 'POST /reports', .server, time.now(), [])
-	key := queue_key('traced')
-	queue.dispatch(rctx, TenantJob{ key: key })!
-	queue.dispatch(rctx, TenantJob{ key: key, fail: true })!
-	request.end(none)
-
-	wctx := tracing.with_tracer(c.context(), tracing.Tracer(spans))
-	mut worker := queue.from(wctx).worker('database')!
-	for {
-		mut job, found := worker.reserve(wctx, ['default'])!
-		if !found {
-			break
-		}
-		worker.process(wctx, mut job)!
-	}
-
-	jobs := spans.named('laraveltest.TenantJob')
-	assert jobs.len == 2
-	for job in jobs {
-		assert job.parent == 'span-1', 'the job span ${job.id} has the parent ${job.parent}, want the request'
-		assert job.kind == .consumer
-		assert job.attrs['messaging.system'] == 'database'
-		assert job.attrs['messaging.destination.name'] == 'default'
-	}
-	assert jobs[0].failed == ''
-	assert jobs[1].failed == "the invoice couldn't be sent"
 }
 
 // QueuedOrder is the event of the queued listener tests.

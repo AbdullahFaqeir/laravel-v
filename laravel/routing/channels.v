@@ -321,7 +321,7 @@ fn refused(r &web.Request, level log.Level, channel string, err IError) web.Resp
 // refuse logs why the subscription to channel was refused, and answers
 // with a 403, which tells the browser nothing more.
 fn refuse(r &web.Request, level log.Level, channel string, reason string) web.Response {
-	log.from(r.ctx).log(r.ctx, level, 'broadcast subscription refused', log.attr('channel',
+	log.from(r.ctx).in_package('laravel/routing').log(r.ctx, level, 'broadcast subscription refused', log.attr('channel',
 		channel), log.attr('reason', reason))
 	return web.abort(403)
 }

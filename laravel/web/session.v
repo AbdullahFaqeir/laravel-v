@@ -68,7 +68,7 @@ pub fn (r Response) with[T](key string, value T) Response {
 	v := session.to_any(value)
 	return r.then(fn [key, v] (mut r Request, mut _ Response) ! {
 		if !r.has_session() {
-			log.from(r).warn(r, 'data flashed with a response was dropped, since the route has no session; flash data needs the StartSession middleware',
+			log.from(r).in_package('laravel/web').warn(r, 'data flashed with a response was dropped, since the route has no session; flash data needs the StartSession middleware',
 				log.attr('key', key))
 			return
 		}

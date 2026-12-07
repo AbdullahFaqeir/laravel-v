@@ -66,7 +66,7 @@ fn (mut f FailoverStore) attempt(ctx context.Context, op fn (mut s Store) !) ! {
 				return err
 			}
 			if member.failed(now) {
-				log.from(ctx).warn(ctx, '${store_name(member.store)} failed, so the failover cache store moved on to its next store: ${err.msg()}')
+				log.from(ctx).in_package('laravel/cache').warn(log.with_logged_error(ctx, err), '${store_name(member.store)} failed, so the failover cache store moved on to its next store: ${err.msg()}')
 			}
 			errs << err.msg()
 			continue
