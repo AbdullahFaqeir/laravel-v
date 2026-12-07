@@ -48,9 +48,16 @@ fn test_serve_content_matches_go() {
 		os.rmdir_all(dir) or {}
 	}
 	modified := time.new(year: 2026, month: 3, day: 4, hour: 5, minute: 6, second: 7)
+	// Each case is served from a file, then from memory.
+	for round in 0 .. 2 {
 	for i, c in cases {
 		path := os.join_path(dir, c.name)
 		os.write_file(path, c.content)!
+		source := if round == 0 {
+			ContentSource(FileContent{path})
+		} else {
+			ContentSource(BytesContent{c.content})
+		}
 		mut r := new_request(c.method, '/')
 		for k, v in c.request {
 			r.header.add_custom(k, v)!
@@ -59,9 +66,7 @@ fn test_serve_content_matches_go() {
 		for k, v in c.preset {
 			res.header.set_custom(k, v)!
 		}
-		serve_content(mut r, mut res, c.name, modified, i64(c.content.len), fn [path] () !os.File {
-			return os.open(path)
-		})
+		serve_content(mut r, mut res, c.name, modified, i64(c.content.len), source)
 		mut body := res.body
 		mut length := res.body.len.str()
 		if res.is_stream() {
@@ -91,5 +96,6 @@ fn test_serve_content_matches_go() {
 			assert (res.header.get_custom(name) or { '' }) == (c.header[name] or { '' }), '${i} ${name}: ${c}'
 		}
 		assert length == (c.header['Content-Length'] or { '' }), '${i} length: ${c}'
+	}
 	}
 }

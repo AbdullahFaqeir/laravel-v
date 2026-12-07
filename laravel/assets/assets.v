@@ -8,7 +8,6 @@ import context
 import hash.fnv1a
 import os
 import sync
-import net.http.mime
 import laravel.urls
 import laravel.web
 
@@ -154,20 +153,9 @@ pub fn (a &Assets) serve(r &web.Request) ?web.Response {
 	} else {
 		'no-cache'
 	}
-	etag := '"${hash}"'
-	if r.header_value('If-None-Match').split(',').any(it.trim_space() == etag) {
-		return web.Response{
-			status: 304
-		}.with_header('ETag', etag).with_header('Cache-Control', cache_control)
-	}
-	ext := os.file_ext(name).trim_left('.').to_lower()
-	mut content_type := mime.get_content_type(mime.get_mime_type(ext))
-	if content_type == '' {
-		content_type = 'application/octet-stream'
-	}
-	return web.Response{
-		body: contents
-	}.with_header('Content-Type', content_type).with_header('ETag', etag).with_header('Cache-Control',
+	// As Go's http.ServeContent: ranges and conditional requests are
+	// answered against the ETag, and the type comes from the name.
+	return web.content(name, contents).with_header('ETag', '"${hash}"').with_header('Cache-Control',
 		cache_control)
 }
 

@@ -497,3 +497,12 @@ fn test_nil_package_callbacks_are_ignored() {
 		]
 	})!
 }
+
+// A package's asset answers range requests, as Go's http.ServeContent
+// does.
+fn test_a_packages_asset_answers_a_range() {
+	c := quotes_client('/nonexistent-laravel-root', {})
+	c.with_header('Range', 'bytes=2-6').get('/vendor/inspire/inspire.css').assert_status(206).assert_see('{ col').assert_header('Content-Range',
+		'bytes 2-6/16').assert_header('Accept-Ranges', 'bytes')
+	c.with_header('Range', 'bytes=40-').get('/vendor/inspire/inspire.css').assert_status(416)
+}

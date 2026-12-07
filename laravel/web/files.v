@@ -51,6 +51,21 @@ fn file_response(path string, kind string, name string) Response {
 	})
 }
 
+// content answers with data named name, as Go's http.ServeContent does
+// with no modification time: range and conditional requests are answered,
+// against an ETag the response sets, and the type comes from the name's
+// extension, or the data's first bytes, unless the response sets one.
+pub fn content(name string, data string) Response {
+	return Response{
+		stream: &Streamed{
+			produce: fn (mut _ StreamWriter, mut _ Request) ! {}
+			prepare: fn [name, data] (mut r Request, mut res Response) {
+				serve_content(mut r, mut res, name, time.Time{}, i64(data.len), BytesContent{data})
+			}
+		}
+	}
+}
+
 // prepare settles a streamed response once the middleware has seen it,
 // as the Go port's server does when it writes it: a file response answers
 // the request's range and conditional headers here. The kernel calls it.
@@ -70,9 +85,7 @@ fn serve_file(mut r Request, mut res Response, path string) {
 		time.unix(modified)
 	} else {
 		time.Time{}
-	}, i64(size), fn [path] () !os.File {
-		return os.open(path)
-	})
+	}, i64(size), FileContent{path})
 }
 
 // ByteRange is a range of a body.
@@ -99,7 +112,7 @@ const no_overlap = 'invalid range: failed to overlap'
 // its first bytes, and a range, several in a multipart body, or all of
 // it. Range and conditional headers describe a GET, so on another method
 // the whole file is the answer.
-fn serve_content(mut r Request, mut res Response, name string, modified time.Time, size i64, open fn () !os.File) {
+fn serve_content(mut r Request, mut res Response, name string, modified time.Time, size i64, source ContentSource) {
 	set_last_modified(mut res, modified)
 	done, range_header := check_preconditions(r, mut res, modified)
 	if done {
@@ -110,22 +123,11 @@ fn serve_content(mut r Request, mut res Response, name string, modified time.Tim
 		content_type = mime.type_by_extension(mime.extension(name))
 		if content_type == '' {
 			// A chunk tells UTF-8 text from binary.
-			mut f := open() or {
+			head := source.head(mime.sniff_len) or {
 				serve_error(mut res, err.msg(), 500)
 				return
 			}
-			mut buf := []u8{len: mime.sniff_len}
-			mut n := 0
-			for n < buf.len {
-				mut rest := unsafe { buf[n..] }
-				got := f.read(mut rest) or { break }
-				if got <= 0 {
-					break
-				}
-				n += got
-			}
-			f.close()
-			content_type = mime.detect_content_type(buf[..n])
+			content_type = mime.detect_content_type(head)
 		}
 		res.header.set_custom('Content-Type', content_type) or {}
 	}
@@ -152,28 +154,28 @@ fn serve_content(mut r Request, mut res Response, name string, modified time.Tim
 	}
 	mut status := 200
 	mut send_size := size
-	mut produce := StreamProducer(fn [open, size] (mut w StreamWriter, mut _ Request) ! {
-		copy_file_range(open, 0, size, w)!
+	mut produce := StreamProducer(fn [source, size] (mut w StreamWriter, mut _ Request) ! {
+		source.copy_range(0, size, w)!
 	})
 	if ranges.len == 1 {
 		b := ranges[0]
 		send_size = b.length
 		status = 206
 		res.header.set_custom('Content-Range', b.content_range(size)) or {}
-		produce = fn [open, b] (mut w StreamWriter, mut _ Request) ! {
-			copy_file_range(open, b.start, b.length, w)!
+		produce = fn [source, b] (mut w StreamWriter, mut _ Request) ! {
+			source.copy_range(b.start, b.length, w)!
 		}
 	} else if ranges.len > 1 {
 		send_size = ranges_mime_size(ranges, content_type, size)
 		status = 206
 		mut parts := mime.new_multipart_writer()
 		res.header.set_custom('Content-Type', 'multipart/byteranges; boundary=${parts.boundary}') or {}
-		produce = fn [open, ranges, parts, content_type, size] (mut w StreamWriter, mut _ Request) ! {
+		produce = fn [source, ranges, parts, content_type, size] (mut w StreamWriter, mut _ Request) ! {
 			mut writer := parts
 			for b in ranges {
 				writer.create_part(b.mime_header(content_type, size))
 				w.write(writer.take())!
-				copy_file_range(open, b.start, b.length, w)!
+				source.copy_range(b.start, b.length, w)!
 			}
 			w.write(writer.close())!
 		}
@@ -194,9 +196,55 @@ fn serve_content(mut r Request, mut res Response, name string, modified time.Tim
 	}
 }
 
+// ContentSource is what serve_content sends: a file, or bytes in memory.
+interface ContentSource {
+	head(n int) ![]u8
+	copy_range(start i64, length i64, w StreamWriter) !
+}
+
+// FileContent is a file opened for each send.
+struct FileContent {
+	path string
+}
+
+fn (c FileContent) head(n int) ![]u8 {
+	mut f := os.open(c.path)!
+	defer {
+		f.close()
+	}
+	mut buf := []u8{len: n}
+	mut got := 0
+	for got < buf.len {
+		mut rest := unsafe { buf[got..] }
+		k := f.read(mut rest) or { break }
+		if k <= 0 {
+			break
+		}
+		got += k
+	}
+	return buf[..got]
+}
+
+fn (c FileContent) copy_range(start i64, length i64, w StreamWriter) ! {
+	copy_file_range(c.path, start, length, w)!
+}
+
+// BytesContent is content held in memory.
+struct BytesContent {
+	data string
+}
+
+fn (c BytesContent) head(n int) ![]u8 {
+	return c.data[..if n < c.data.len { n } else { c.data.len }].bytes()
+}
+
+fn (c BytesContent) copy_range(start i64, length i64, w StreamWriter) ! {
+	w.write(c.data[int(start)..int(start + length)].bytes())!
+}
+
 // copy_file_range sends length bytes of a file from start.
-fn copy_file_range(open fn () !os.File, start i64, length i64, w StreamWriter) ! {
-	mut f := open()!
+fn copy_file_range(path string, start i64, length i64, w StreamWriter) ! {
+	mut f := os.open(path)!
 	defer {
 		f.close()
 	}

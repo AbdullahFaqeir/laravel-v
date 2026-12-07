@@ -568,7 +568,15 @@ fn utf8_sequence_len(s string, i int) int {
 // of at least one digit otherwise.
 fn go_float(f f64) !string {
 	if math.is_nan(f) || math.is_inf(f, 0) {
-		return error('json: unsupported value: ${f}')
+		// Go names them as strconv.FormatFloat does.
+		name := if math.is_nan(f) {
+			'NaN'
+		} else if f > 0 {
+			'+Inf'
+		} else {
+			'-Inf'
+		}
+		return error('json: unsupported value: ${name}')
 	}
 	sign := if math.signbit(f) { '-' } else { '' }
 	if f == 0 {

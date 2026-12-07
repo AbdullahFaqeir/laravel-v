@@ -1,5 +1,6 @@
 module web
 
+import math
 import context
 import laravel.validation
 
@@ -255,4 +256,17 @@ fn test_response_helpers() {
 	assert a.header.get_custom('X-Test') or { '' } == '1'
 	assert b.header.get_custom('X-Test') or { '' } == '2'
 	assert reason(419) == 'Page Expired' && reason(404) == 'Not Found'
+}
+
+// json writes as Go's json.Marshal does, and a value it can't write fails
+// the response as the Go port's JSON does.
+fn test_json_writes_as_go_s_json_marshal() {
+	res := json({
+		'b': '<a href="x">&</a>'
+		'a': 'z'
+	})
+	assert res.body == '{"a":"z","b":"\\u003ca href=\\"x\\"\\u003e\\u0026\\u003c/a\\u003e"}'
+	assert res.header.get_custom('Content-Type') or { '' } == 'application/json'
+	failed := json(math.nan())
+	assert failed.err or { error('') }.msg() == 'web: encoding a JSON response: json: unsupported value: NaN'
 }

@@ -1,7 +1,7 @@
 module web
 
 import net.http
-import json2
+import laravel.jsontext
 import laravel.cookie
 import laravel.mime
 import laravel.urls
@@ -75,9 +75,18 @@ pub fn html(s string) Response {
 	}.with_header('Content-Type', 'text/html; charset=utf-8')
 }
 
+// json answers with v as JSON, written as Go's json.Marshal writes it
+// (a struct's fields in order, a map's keys sorted, <, > and & escaped, a
+// time in RFC 3339); a value it can't write, such as NaN, fails the
+// response, as the Go port's JSON does.
 pub fn json[T](v T) Response {
+	body := jsontext.encode_html(v) or {
+		return Response{
+			err: error('web: encoding a JSON response: ${err.msg()}')
+		}.with_header('Content-Type', 'application/json')
+	}
 	return Response{
-		body: json2.encode(v)
+		body: body
 	}.with_header('Content-Type', 'application/json')
 }
 

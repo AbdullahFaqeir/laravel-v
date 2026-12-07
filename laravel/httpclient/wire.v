@@ -293,11 +293,36 @@ mut:
 }
 
 // new_pool returns a transport with its own connections, sending through
-// the proxies the environment names: http_proxy, https_proxy and no_proxy.
+// the proxies the environment names: http_proxy, https_proxy and no_proxy,
+// read once for the process, as Go's http.ProxyFromEnvironment does.
 pub fn new_pool() &Pool {
 	return &Pool{
-		proxies: proxy_config_from_environment().proxies()
+		proxies: environment_proxies()
 	}
+}
+
+// EnvProxies holds the environment's proxies once they are read.
+@[heap]
+struct EnvProxies {
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	read    bool
+	proxies Proxies
+}
+
+const process_proxies = &EnvProxies{}
+
+fn environment_proxies() Proxies {
+	mut e := unsafe { process_proxies }
+	e.mu.lock()
+	defer {
+		e.mu.unlock()
+	}
+	if !e.read {
+		e.proxies = proxy_config_from_environment().proxies()
+		e.read = true
+	}
+	return e.proxies
 }
 
 // use_proxies sends the pool's requests through the proxies cfg names in

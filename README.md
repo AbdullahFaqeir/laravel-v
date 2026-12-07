@@ -2438,9 +2438,7 @@ A few things differ, because of what V allows:
   derived from a request receives that context, where the Go port gives
   it the request.
 - A package's assets and views are maps of file paths to contents (as
-  `$embed_file` reads them) where Go has an `fs.FS`, and its asset
-  responses don't answer range requests, which Go's `http.ServeContent`
-  does.
+  `$embed_file` reads them) where Go has an `fs.FS`.
 - A request without a Host header (a test's) starts its URLs at APP_URL,
   where the Go port's test requests have the host example.com.
 - Tracing is the framework's own OpenTelemetry SDK, as V has no
@@ -2454,10 +2452,8 @@ A few things differ, because of what V allows:
 - A statement's span ends when the statement returns, with its rows
   read, where Go's lasts until the rows close. SQLite's errors have no
   code, as with Go's SQLite driver, so a failed statement there is
-  `database error` with `error.type` `_OTHER`. V's JSON writer writes
-  what it can't encode, so a JSON response doesn't fail, and some of V's
-  JSON decoding errors are plain messages, which a span exports as the
-  application's.
+  `database error` with `error.type` `_OTHER`. Some of V's JSON decoding
+  errors are plain messages, which a span exports as the application's.
 - The date module's calendar helpers read a time's calendar in UTC, as
   its `for_humans` and `diff_in_days` do, since V's times have no
   location; `date.zoned(t, loc).wall` gives a zone's wall clock to work
@@ -2512,8 +2508,6 @@ A few things differ, because of what V allows:
   and `Map` are `simple` and `transform`; `NewSequence` is `sequence`;
   `FakeDisk` is `Setup.fake_disks`.
 
-- The proxy variables are read when a pool is made, where Go reads them
-  once per process.
 - MiniJinja's optional features are Cargo features chosen when it is
   built; here they are settings of an environment.
 
