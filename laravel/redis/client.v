@@ -202,6 +202,11 @@ pub fn (mut c Client) set(ctx context.Context, key string, value string, ttl tim
 // set_args stores value at key with SET's options. NX or XX that didn't
 // set is NilReply.
 pub fn (mut c Client) set_args(ctx context.Context, key string, value string, args SetArgs) ! {
+	c.do(ctx, ...set_command(key, value, args))!
+}
+
+// set_command is the SET command for set_args, as go-redis writes it.
+fn set_command(key string, value string, args SetArgs) []string {
 	mut command := ['SET', key, value]
 	if args.ttl > 0 {
 		if args.ttl < time.second || args.ttl % time.second != 0 {
@@ -213,7 +218,7 @@ pub fn (mut c Client) set_args(ctx context.Context, key string, value string, ar
 	if args.mode != '' {
 		command << args.mode.to_upper()
 	}
-	c.do(ctx, ...command)!
+	return command
 }
 
 pub fn (mut c Client) del(ctx context.Context, keys ...string) !i64 {

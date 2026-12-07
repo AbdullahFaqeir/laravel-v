@@ -40,6 +40,7 @@ mut:
 	buf    []u8
 	pos    int
 	broken bool
+	closed bool
 }
 
 // Deadline is when a command stops waiting: its context's deadline, or the
@@ -211,7 +212,13 @@ fn (mut c Conn) write_all(data []u8) ! {
 	}
 }
 
+// close closes the connection once: a second close could close another
+// connection that has the same file descriptor by then.
 fn (mut c Conn) close() {
+	if c.closed {
+		return
+	}
+	c.closed = true
 	c.wire.close() or {}
 }
 

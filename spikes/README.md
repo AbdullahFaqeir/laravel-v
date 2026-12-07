@@ -168,3 +168,11 @@ by providers or by the application, not discovered.
   the C doesn't compile. Give the field another name.
 - A function that returns `(?&T, []string)` built in an or-block can
   make C that doesn't compile; returning `!&T` works.
+- A method whose variadic parameter is a struct (`zadd(..., members ...Z)`)
+  is left out of the C: calls to it don't compile ("invalid initializer").
+  Take a list.
+- `context.with_cancel_cause` on a context that isn't a cancel context
+  spawns a thread that waits for the parent to end, which never happens
+  for a background context: one thread per call. A request's timeout uses
+  a small context of its own instead.
+- `min` isn't a builtin function; write the comparison.

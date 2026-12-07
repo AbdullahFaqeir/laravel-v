@@ -53,6 +53,47 @@ fn (mut t Traced) get_checked(ctx context.Context, key string, check ?ValueCheck
 	return value, found
 }
 
+// get_many reads several keys from a ManyStore in one span, as the Go
+// port's traced GetMany.
+fn (mut t Traced) get_many(ctx context.Context, keys []string, check ?ValueCheck) ![]Found {
+	sctx, mut span := t.start(ctx, 'cache.get', '')
+	mut store := t.store
+	mut values := []Found{}
+	if mut store is ManyStore {
+		values = store.get_many(sctx, keys) or {
+			end(mut span, err)
+			return err
+		}
+	}
+	mut failed := ?IError(none)
+	for i, key in keys {
+		t.log(sctx, if values[i].found { 'cache hit' } else { 'cache missed' }, key)
+		if span != none && failed == none && values[i].found {
+			if refuse := check {
+				refuse(key.trim_string_left(t.prefix), values[i].value) or { failed = err }
+			}
+		}
+	}
+	end(mut span, failed)
+	return values
+}
+
+// put_many writes several keys to a ManyStore in one span.
+fn (mut t Traced) put_many(ctx context.Context, values map[string][]u8, ttl time.Duration) ! {
+	sctx, mut span := t.start(ctx, 'cache.put', '')
+	mut store := t.store
+	if mut store is ManyStore {
+		store.put_many(sctx, values, ttl) or {
+			end(mut span, err)
+			return err
+		}
+	}
+	for key, _ in values {
+		t.log(sctx, 'cache written', key)
+	}
+	end(mut span, none)
+}
+
 fn (mut t Traced) put(ctx context.Context, key string, value []u8, ttl time.Duration) ! {
 	sctx, mut span := t.start(ctx, 'cache.put', key)
 	t.store.put(sctx, key, value, ttl) or {

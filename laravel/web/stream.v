@@ -177,7 +177,14 @@ pub fn (res Response) stream_length() i64 {
 pub fn (res Response) send_stream(mut r Request, mut sink StreamSink) ! {
 	s := res.stream or { return }
 	mut parent := r.ctx
-	ctx, cancel := context.with_cancel(mut parent)
+	ctx, cancel_child := context.with_cancel(mut parent)
+	// A handler under a route's timeout holds a copy of the request with
+	// the timeout's context, which the client leaving ends too, as a
+	// child context's would end in the Go port.
+	cancel := context.CancelFn(fn [cancel_child, parent] () {
+		cancel_child()
+		end_timed(parent)
+	})
 	r.ctx = ctx
 	defer {
 		cancel()
@@ -598,4 +605,13 @@ fn (e Event) encode(mut r Request) !string {
 	}
 	text.write_u8(`\n`)
 	return text.str()
+}
+
+// end_timed ends a route timeout's context, once its stream ends.
+fn end_timed(ctx context.Context) {
+	found := ctx.value(timed_key) or { return }
+	if found is &TimedRef {
+		mut t := found.ctx
+		t.cancel(error('context canceled'))
+	}
 }

@@ -4,9 +4,20 @@
 // two routes could answer the same request with neither more specific.
 module routing
 
+import time
 import laravel.head
 import laravel.inertia
+import laravel.log
+import laravel.str
 import laravel.web
+
+// default_timeout is how long a route may take to answer unless it or its
+// router says otherwise.
+pub const default_timeout = 30 * time.second
+
+// no_timeout marks a route that may take as long as it likes; zero means
+// the route keeps its router's timeout.
+const no_timeout = time.Duration(-1)
 
 struct Scope {
 mut:
@@ -19,6 +30,8 @@ mut:
 	group      string
 	limits     web.Limits // zero fields keep the defaults
 	heads      []head.Head
+	domain     string
+	timeout    time.Duration // 0 keeps the default, no_timeout has none
 }
 
 fn (s &Scope) clone() Scope {
@@ -32,6 +45,8 @@ fn (s &Scope) clone() Scope {
 		group:      s.group
 		limits:     s.limits
 		heads:      s.heads.clone()
+		domain:     s.domain
+		timeout:    s.timeout
 	}
 }
 
@@ -115,6 +130,42 @@ pub fn (rt &Router) limits(limits web.Limits) &Router {
 	return d
 }
 
+// timeout returns a router whose routes answer with a 503 Service
+// Unavailable when they take longer than timeout, their middleware
+// included; zero or less removes the limit. A route takes 30 seconds
+// unless it or its router says otherwise.
+pub fn (rt &Router) timeout(timeout time.Duration) &Router {
+	mut d := rt.derive()
+	d.scope.timeout = at_least(timeout)
+	return d
+}
+
+fn at_least(timeout time.Duration) time.Duration {
+	return if timeout <= 0 { no_timeout } else { timeout }
+}
+
+// domain returns a router whose routes answer only requests for a host
+// pattern. A label in braces is a parameter, read with path_value:
+//
+//	route.domain('{account}.example.com').get('/', accounts.show)
+//
+// Routes with a domain match before routes without one, and a domain with
+// fewer parameters before one with more, so admin.example.com wins over
+// {account}.example.com whichever comes first.
+pub fn (rt &Router) domain(domain string) &Router {
+	mut d := rt.derive()
+	d.scope.domain = domain
+	return d
+}
+
+// static serves the files of dir for GET and HEAD requests that no route
+// answers, before the fallback route. A directory answers with its
+// index.html.
+pub fn (rt &Router) static(dir string) {
+	mut t := rt.table
+	t.public = dir
+}
+
 // labelled returns a router that marks its routes as belonging to a
 // middleware group (web or api), for route:list.
 pub fn (rt &Router) labelled(group string) &Router {
@@ -186,6 +237,129 @@ pub fn (mut rt Router) any(uri string, handler web.Handler) &Route {
 // match answers several methods: route.match(['GET', 'POST'], '/search', h).
 pub fn (mut rt Router) match(methods []string, uri string, handler web.Handler) &Route {
 	return rt.add(methods, uri, handler)
+}
+
+// handle answers every method of a path with handler, which reads the
+// request body itself: nothing parses it first. A method before the path
+// restricts it to that method, as in route.handle('POST /webhooks/stripe', h).
+pub fn (mut rt Router) handle(pattern string, handler web.Handler) &Route {
+	mut methods := []string{}
+	mut uri := pattern
+	if pattern.contains(' ') {
+		methods = [pattern.all_before(' ')]
+		uri = pattern.all_after(' ').trim_space()
+	}
+	mut route := rt.add(methods, uri, handler)
+	route.raw = true
+	return route
+}
+
+// Resource holds the handlers of a resource's conventional routes; a
+// handler left out has no route:
+//
+//	route.resource('photos', routing.Resource{
+//		index: photos.index
+//		show:  photos.show
+//		store: photos.store
+//	})
+@[params]
+pub struct Resource {
+pub:
+	// index lists the resources at GET /photos, named photos.index.
+	index web.Handler = unsafe { nil }
+	// create shows the form at GET /photos/create, named photos.create.
+	create web.Handler = unsafe { nil }
+	// store creates one at POST /photos, named photos.store.
+	store web.Handler = unsafe { nil }
+	// show shows one at GET /photos/{photo}, named photos.show.
+	show web.Handler = unsafe { nil }
+	// edit shows its form at GET /photos/{photo}/edit, named photos.edit.
+	edit web.Handler = unsafe { nil }
+	// update changes one at PUT or PATCH /photos/{photo}, named
+	// photos.update.
+	update web.Handler = unsafe { nil }
+	// destroy deletes one at DELETE /photos/{photo}, named photos.destroy.
+	destroy web.Handler = unsafe { nil }
+	// parameter names the member's parameter: the singular of the name,
+	// with underscores for hyphens, when it's empty, so blog-posts has
+	// {blog_post}.
+	parameter string
+}
+
+// resource registers a route for each handler of resource, named
+// <name>.<action>, such as photos.show.
+pub fn (mut rt Router) resource(name string, resource Resource) {
+	trimmed := name.trim('/')
+	parameter := if resource.parameter != '' {
+		resource.parameter
+	} else {
+		str.singular(trimmed).replace('-', '_')
+	}
+	collection := '/' + trimmed
+	member := collection + '/{' + parameter + '}'
+	rt.actions(trimmed, [
+		Action{'index', ['GET'], collection, resource.index},
+		Action{'create', ['GET'], collection + '/create', resource.create},
+		Action{'store', ['POST'], collection, resource.store},
+		Action{'show', ['GET'], member, resource.show},
+		Action{'edit', ['GET'], member + '/edit', resource.edit},
+		Action{'update', ['PUT', 'PATCH'], member, resource.update},
+		Action{'destroy', ['DELETE'], member, resource.destroy},
+	])
+}
+
+// Singleton holds the handlers of a resource that has one instance, such
+// as the signed-in user's profile, so its routes have no parameter and no
+// index; a handler left out has no route.
+@[params]
+pub struct Singleton {
+pub:
+	// create shows the form at GET /profile/create, named profile.create.
+	create web.Handler = unsafe { nil }
+	// store creates it at POST /profile, named profile.store.
+	store web.Handler = unsafe { nil }
+	// show shows it at GET /profile, named profile.show.
+	show web.Handler = unsafe { nil }
+	// edit shows its form at GET /profile/edit, named profile.edit.
+	edit web.Handler = unsafe { nil }
+	// update changes it at PUT or PATCH /profile, named profile.update.
+	update web.Handler = unsafe { nil }
+	// destroy deletes it at DELETE /profile, named profile.destroy.
+	destroy web.Handler = unsafe { nil }
+}
+
+// singleton registers a route for each handler of singleton, named
+// <name>.<action>, such as profile.show.
+pub fn (mut rt Router) singleton(name string, singleton Singleton) {
+	trimmed := name.trim('/')
+	uri := '/' + trimmed
+	rt.actions(trimmed, [
+		Action{'create', ['GET'], uri + '/create', singleton.create},
+		Action{'store', ['POST'], uri, singleton.store},
+		Action{'show', ['GET'], uri, singleton.show},
+		Action{'edit', ['GET'], uri + '/edit', singleton.edit},
+		Action{'update', ['PUT', 'PATCH'], uri, singleton.update},
+		Action{'destroy', ['DELETE'], uri, singleton.destroy},
+	])
+}
+
+// Action is one of a resource's conventional routes.
+struct Action {
+	name    string
+	methods []string
+	uri     string
+	handler web.Handler = unsafe { nil }
+}
+
+// actions registers the actions that have a handler, each named after the
+// resource and the action.
+fn (mut rt Router) actions(resource string, actions []Action) {
+	for action in actions {
+		if action.handler != unsafe { nil } {
+			mut route := rt.match(action.methods, action.uri, action.handler)
+			route.name(resource + '.' + action.name)
+		}
+	}
 }
 
 // redirect answers a path with a 302 to another. The destination may use
@@ -306,6 +480,24 @@ pub fn (mut route Route) limits(limits web.Limits) &Route {
 	return route
 }
 
+// timeout changes how long this route may take before it answers with a
+// 503; zero or less removes the limit, as for a long download or an event
+// stream. At the timeout the request's context ends: pass the request to
+// what the handler waits on so it stops promptly.
+pub fn (mut route Route) timeout(timeout time.Duration) &Route {
+	route.scope.timeout = at_least(timeout)
+	return route
+}
+
+// within puts the route's timeout around handler.
+fn (route &Route) within(handler web.Handler) web.Handler {
+	timeout := if route.scope.timeout == 0 { default_timeout } else { route.scope.timeout }
+	if timeout == no_timeout {
+		return handler
+	}
+	return web.within(handler, timeout, error('routing: ${route.label()} took longer than ${log.duration_text(timeout)} to answer'))
+}
+
 // with_head merges h into the route's <head>, over its router's:
 // route.view('/contact', 'contact', web.nothing).with_head(head.Head{title: 'Contact Us'}).
 pub fn (mut route Route) with_head(h head.Head) &Route {
@@ -331,6 +523,7 @@ fn (route &Route) answered() []string {
 pub fn (route &Route) info() web.Route {
 	return web.Route{
 		name:       route.route_name
+		domain:     route.scope.domain
 		uri:        route.uri
 		methods:    route.answered()
 		middleware: route.stack().map(web.type_name_of(it))

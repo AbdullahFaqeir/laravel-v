@@ -71,7 +71,7 @@ pub fn temporary_signed_url_until(ctx context.Context, path string, expires time
 	reserved(query) or { return error('urls: ${err.msg()}') }
 	mut values := query.clone()
 	values['expires'] = expires.unix().str()
-	link := join(app.config.app.url, '/' + path.trim_left('/')) + '?' + encode_query(values)
+	link := join(root_for(ctx, app), '/' + path.trim_left('/')) + '?' + encode_query(values)
 	return sign(key, link)
 }
 
@@ -86,8 +86,7 @@ fn signed_route_with(ctx context.Context, function string, name string, params P
 	for k, v in params {
 		all[k] = v
 	}
-	path := route_path(app, name, all)!
-	return sign(key, link_of(app.config.app.url, path))
+	return sign(key, route_link(ctx, app, name, all)!)
 }
 
 fn reserved(params Params) ! {
@@ -155,7 +154,7 @@ fn verify_ignoring(ctx context.Context, path string, raw_query string, ignore []
 	if signatures.len != 1 || expiries.len > 1 {
 		return InvalidSignature{}
 	}
-	mut signed := join(app.config.app.url, path)
+	mut signed := join(root_for(ctx, app), path)
 	if kept.len > 0 {
 		signed += '?' + kept.join('&')
 	}

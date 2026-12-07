@@ -730,19 +730,25 @@ fn test_model_queries_have_the_query_builders_clauses() {
 }
 
 // A method of Builder can't take the type an aggregate returns, so these
-// read through to_query, where the Go port has Sum, Avg and the others on
+// read through column, where the Go port has Sum, Avg and the others on
 // the builder itself.
 fn test_model_queries_aggregate_a_column() {
 	for ctx in contexts() {
 		posts := query[Post]()
+		assert posts.column('votes').sum[i64](ctx)! == 611
+		assert posts.where('votes', '>', 1000).column('votes').sum[i64](ctx)! == 0
+		assert posts.scope(only_published).column('votes').avg[f64](ctx)! == 55.5
+		assert posts.where('votes', '>', 1000).column('votes').avg[db.Value](ctx)! is db.Null
+		assert posts.column('votes').min[i64](ctx)! == 12
+		assert posts.scope(only_published).column('votes').max[i64](ctx)! == 99
+		assert posts.column('published_at').max[time.Time](ctx)!.unix() == published.unix()
+		assert posts.latest('votes').column('title').value[string](ctx)! == 'Draft'
+		assert posts.order_by('id').column('votes').pluck[i64](ctx)!.len == posts.count(ctx)!
 		assert posts.to_query().sum[i64](ctx, 'votes')! == 611
-		assert posts.where('votes', '>', 1000).to_query().sum[i64](ctx, 'votes')! == 0
-		assert posts.scope(only_published).to_query().avg[f64](ctx, 'votes')! == 55.5
-		assert posts.to_query().min[i64](ctx, 'votes')! == 12
-		assert posts.scope(only_published).to_query().max[i64](ctx, 'votes')! == 99
-		assert posts.to_query().max[time.Time](ctx, 'published_at')!.unix() == published.unix()
-		assert posts.latest('votes').to_query().value[string](ctx, 'title')! == 'Draft'
-		posts.where('votes', '>', 1000).to_query().value[string](ctx, 'title') or {
+		posts.column('nope').sum[i64](ctx) or {
+			assert err.msg().contains('has no column "nope"'), err.msg()
+		}
+		posts.where('votes', '>', 1000).column('title').value[string](ctx) or {
 			assert db.is_not_found(err)
 			assert posts.count_distinct(ctx, 'status')! == 1
 			continue

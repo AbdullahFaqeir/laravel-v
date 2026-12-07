@@ -142,27 +142,32 @@ fn test_route_list_prints_a_table() {
 	mut a := command_app([])
 	r := run_line(mut a, 'route:list')
 	assert r.err == none
-	assert r.stdout.starts_with('Method    URI            Name        Handler\n' +
-		'GET|HEAD  /up                        health check\n' +
-		'GET|HEAD  /users/{user}  users.show  Closure\n' +
-		'POST      /api/orders                Closure\n'), r.stdout
+	assert r.stdout == 'Method    URI                                   Name            Handler\n' +
+		'GET|HEAD  /up                                                   health check\n' +
+		'GET|HEAD  /users/{user}                         users.show      Closure\n' +
+		'POST      /api/orders                                           Closure\n' +
+		'ANY       /api/{fallback...}                                    Closure\n' +
+		'ANY       /storage/private/local/{fallback...}  storage.local   Closure\n' +
+		'ANY       /storage/{fallback...}                storage.public  Closure\n', r.stdout
 }
 
 // TestRouteListFiltersAndPrintsJSON and TestRouteListFiltersByMethodAndName.
 fn test_route_list_filters_and_prints_json() {
 	mut a := command_app([])
-	mut r := run_line(mut a, 'route:list', '--json', '--path=/api/orders')
-	assert r.stdout == '[{"domain":"","methods":["POST"],"uri":"/api/orders","name":"","handler":"Closure","middleware":[]}]\n'
+	mut r := run_line(mut a, 'route:list', '--json', '--path=/api/')
+	assert r.stdout == '[{"domain":"","methods":["POST"],"uri":"/api/orders","name":"","handler":"Closure","middleware":[]},' +
+		'{"domain":"","methods":[],"uri":"/api/{fallback...}","name":"","handler":"Closure","middleware":[]}]\n', r.stdout
 	r = run_line(mut a, 'route:list', '--path=missing')
 	assert r.err == none && r.stdout == '' && r.stderr == 'No routes found.\n'
 	r = run_line(mut a, 'route:list', '--json', '--path=missing')
 	assert r.stdout == '[]\n'
 	for args, want in {
+		'--method=post':              '/api/orders,/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}'
+		'--method=HEAD':              '/up,/users/{user},/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}'
 		'--name=users':               '/users/{user}'
 		'--name=users|--method=POST': ''
 		'-name|users':                '/users/{user}'
-		'-method=post|--path=/api':   '/api/orders'
-		'--method=HEAD|--path=/u':    '/up,/users/{user}'
+		'-method=post':               '/api/orders,/api/{fallback...},/storage/private/local/{fallback...},/storage/{fallback...}'
 	} {
 		mut line := ['route:list', '--json']
 		line << args.split('|')

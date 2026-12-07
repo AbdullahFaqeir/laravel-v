@@ -406,6 +406,12 @@ pub fn new(opts Options) !&Application {
 		}
 	}
 	mut cfg := config.from_env(mut env)
+	// Paths resolve against APP_BASE_PATH, which is relative to the
+	// directory that holds .env.
+	if !os.is_abs_path(cfg.app.base_path) {
+		cfg.app.base_path = os.join_path(root, cfg.app.base_path)
+	}
+	cfg.app.base_path = os.norm_path(cfg.app.base_path)
 	for provider in opts.providers {
 		if provider.config != unsafe { nil } {
 			provider.config(mut cfg, mut env)
@@ -414,6 +420,7 @@ pub fn new(opts Options) !&Application {
 	if opts.configure != unsafe { nil } {
 		opts.configure(mut cfg, mut env)
 	}
+	base_path := cfg.app.base_path
 	mut app := &foundation.App{
 		config: cfg
 		env:    env
@@ -424,7 +431,7 @@ pub fn new(opts Options) !&Application {
 	app.users = users_by
 	// The build's manifest is read once in production, and again when it
 	// changes in debug mode, as the Go port's.
-	app.assets = vite.new(os.join_path(root, 'public'))
+	app.assets = vite.new(os.join_path(base_path, 'public'))
 	app.assets.cache = !app.config.app.debug
 	mut registrar := &Registrar{
 		services: app.container.registrar()
@@ -437,7 +444,7 @@ pub fn new(opts Options) !&Application {
 	mut log_outputs := &LogOutputs{}
 	mut log_problems := []string{}
 	if logger == unsafe { nil } {
-		logger, log_outputs, log_problems = new_logger(&app.config, root)
+		logger, log_outputs, log_problems = new_logger(&app.config, base_path)
 	}
 	// The logger writes through the log handlers that providers register
 	// later, and the application's, which wraps theirs, since the
@@ -445,7 +452,7 @@ pub fn new(opts Options) !&Application {
 	base_handler := logger.handler()
 	late_handler, log_slot := log.new_late_handler(base_handler)
 	logger = log.new(late_handler)
-	settings := database_settings(app.config.database, opts.drivers, root, logger, opts.query_listener)
+	settings := database_settings(app.config.database, opts.drivers, base_path, logger, opts.query_listener)
 	mut database_problems := db.check(settings)
 	if app.config.database.default != '' && settings.default !in settings.connections {
 		database_problems << 'db: DB_CONNECTION is set to "${settings.default}", but no connection has that name'
@@ -506,7 +513,7 @@ pub fn new(opts Options) !&Application {
 	social_providers, social_problems := social_drivers(registrar.social_providers, opts.social_providers)
 	provider_problems << social_problems
 
-	views_dir := os.join_path(root, 'resources', 'views')
+	views_dir := os.join_path(base_path, 'resources', 'views')
 	mut views := view.Config{
 		app: if opts.views.len > 0 {
 			view.Source(view.Embedded{
@@ -537,8 +544,8 @@ pub fn new(opts Options) !&Application {
 	redis_connections := redis.new(app.config.redis)
 	caches, cache_problems := app_caches(&app.config, settings, redis_connections, cache_stores,
 		opts.cache)
-	disks, storage_problems := storage.open_disks(app.config.filesystems, root, logger.in_package('laravel/storage'))
-	mailers, mail_problems := app_mailers(&app.config, logger, root, disks.with_urls(),
+	disks, storage_problems := storage.open_disks(app.config.filesystems, base_path, logger.in_package('laravel/storage'))
+	mailers, mail_problems := app_mailers(&app.config, logger, base_path, disks.with_urls(),
 		registrar.mailers, opts.mailers)
 	mut all_listeners := registrar.listeners.clone()
 	all_listeners << opts.listeners
@@ -598,7 +605,7 @@ pub fn new(opts Options) !&Application {
 	for name, own in opts.session_stores {
 		session_stores[name] = own
 	}
-	store, store_problem := session_store(&app.config, root, settings, redis_connections,
+	store, store_problem := session_store(&app.config, base_path, settings, redis_connections,
 		session_stores)
 	mut m := Middleware{
 		global: [web.Middleware(middleware.SecurityHeaders{}), middleware.TrustHosts{},
@@ -647,6 +654,15 @@ pub fn new(opts Options) !&Application {
 		mut group := router.prefix(prefix).middleware(...m.api).json().labelled('api')
 		routes(mut group, &app.config)
 	}
+	if api_files.len > 0 {
+		// A path under the prefix that matches no route is a JSON 404, as
+		// the errors of matched API routes are. A fallback of the
+		// application's own comes first.
+		mut api := router.prefix(prefix).middleware(...m.api).json().labelled('api')
+		api.fallback(fn (mut r web.Request) web.Response {
+			return web.abort(404)
+		})
+	}
 	mut bare_files := registrar.bare.clone()
 	if opts.routes.bare != unsafe { nil } {
 		bare_files << opts.routes.bare
@@ -674,7 +690,7 @@ pub fn new(opts Options) !&Application {
 		workflow.routes(mut router)
 	}
 	mut table := router.table()
-	public := os.join_path(root, 'public')
+	public := os.join_path(base_path, 'public')
 	if os.is_dir(public) {
 		table.serve_public(public)
 	}
@@ -727,7 +743,7 @@ pub fn new(opts Options) !&Application {
 	mut command_list := command_names.keys()
 	command_list.sort()
 	mut holder := &AppHolder{}
-	tasks := build_schedule(&app.config, caches.default_cache, logger, root, command_list, mut holder,
+	tasks := build_schedule(&app.config, caches.default_cache, logger, base_path, command_list, mut holder,
 		registrar.schedules, opts.schedule)
 	problems << tasks.check()
 	if problems.len > 0 {
@@ -737,8 +753,12 @@ pub fn new(opts Options) !&Application {
 		}
 	}
 
-	app.routes = fn [table] (name string) ?string {
-		return table.lookup(name)
+	app.routes = fn [table] (name string) ?foundation.NamedRoute {
+		uri := table.lookup(name)?
+		return foundation.NamedRoute{
+			uri:    uri
+			domain: table.lookup_domain(name)
+		}
 	}
 	if opts.services != unsafe { nil } {
 		app.services = opts.services(env, app)
@@ -784,7 +804,7 @@ pub fn new(opts Options) !&Application {
 	bg = slack.with_bot(bg, bot)
 	bg = redis.with_connections(bg, redis_connections)
 	mut http_client := httpclient.new(
-		base_path:  root
+		base_path:  base_path
 		logger:     logger.in_package('laravel/httpclient')
 		user_agent: 'Laravel-V/' + version
 	)
@@ -795,7 +815,7 @@ pub fn new(opts Options) !&Application {
 	bg = storage.with_disk(bg, disks.with_urls())
 	bg = queue.with_queue(bg, queued)
 	bg = feature.with_features(bg, features)
-	bg = process.with_runner(bg, process.new(base_path: root, logger: logger.in_package('laravel/process')))
+	bg = process.with_runner(bg, process.new(base_path: base_path, logger: logger.in_package('laravel/process')))
 	bg = context.with_value(bg, background_key, context.Any(&BackgroundGroup{}))
 	base := foundation.with_app(bg, app)
 	app.container.use_context(base)

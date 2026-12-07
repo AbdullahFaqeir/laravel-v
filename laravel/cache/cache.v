@@ -63,6 +63,26 @@ mut:
 	lock_owner(ctx context.Context, name string) !string
 }
 
+// ManyStore is a store that reads and writes several keys in one round
+// trip, such as Redis's. many and put_many use it when the store is one,
+// and a call per key otherwise.
+pub interface ManyStore {
+	Store
+mut:
+	// get_many returns the bytes stored under each key, in the order of
+	// keys, with found false for a key that has none or expired.
+	get_many(ctx context.Context, keys []string) ![]Found
+	// put_many stores every value under its key for ttl.
+	put_many(ctx context.Context, values map[string][]u8, ttl time.Duration) !
+}
+
+// Found is what a store's get_many found under a key.
+pub struct Found {
+pub:
+	value []u8
+	found bool
+}
+
 // PruningStore is a store that deletes its expired entries only when told
 // to, such as DatabaseStore. Cache.prune and cache:prune call prune.
 pub interface PruningStore {
@@ -237,6 +257,14 @@ pub fn (c &Cache) put_many[T](ctx context.Context, values map[string]T, ttl time
 		cc.forget_memo(ctx, ...values.keys())
 	}
 	mut ops := cc.ops()
+	if cc.store is ManyStore {
+		mut prefixed := map[string][]u8{}
+		for key, raw in raws {
+			prefixed[cc.prefix + key] = raw
+		}
+		ops.put_many(ctx, prefixed, ttl)!
+		return
+	}
 	for key, raw in raws {
 		ops.put(ctx, cc.prefix + key, raw, ttl)!
 	}

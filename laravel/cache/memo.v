@@ -115,9 +115,20 @@ fn (c &Cache) read_many(ctx context.Context, keys []string, check ?ValueCheck) !
 		missing_at << i
 	}
 	mut ops := cc.ops()
-	for i in missing_at {
-		raw, found := ops.get_checked(ctx, cc.prefix + keys[i], check)!
-		reads[i] = Read{raw, found}
+	if cc.store is ManyStore && missing_at.len > 1 {
+		mut prefixed := []string{cap: missing_at.len}
+		for i in missing_at {
+			prefixed << cc.prefix + keys[i]
+		}
+		read := ops.get_many(ctx, prefixed, check)!
+		for j, i in missing_at {
+			reads[i] = Read{read[j].value, read[j].found}
+		}
+	} else {
+		for i in missing_at {
+			raw, found := ops.get_checked(ctx, cc.prefix + keys[i], check)!
+			reads[i] = Read{raw, found}
+		}
 	}
 	if !isnil(memos) {
 		for i in missing_at {

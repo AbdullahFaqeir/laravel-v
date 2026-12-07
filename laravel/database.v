@@ -340,7 +340,7 @@ const schema_dir = 'database/schema'
 // base_path resolves a path from the command line against the
 // application's directory.
 fn (a &Application) base_path(path string) string {
-	return if os.is_abs_path(path) { path } else { os.join_path(a.app.root, path) }
+	return if os.is_abs_path(path) { path } else { os.join_path(a.app.config.app.base_path, path) }
 }
 
 // schema_dump returns the dump that migrate loads into a database that
@@ -367,7 +367,7 @@ fn (a &Application) schema_dump(target Target, path string) ?db.SchemaDump {
 		}
 	}
 	for file in files {
-		contents := os.read_file(os.join_path(a.app.root, schema_dir, file)) or { continue }
+		contents := os.read_file(os.join_path(a.app.config.app.base_path, schema_dir, file)) or { continue }
 		return db.SchemaDump{
 			path:     '${schema_dir}/${file}'
 			contents: contents
@@ -399,7 +399,7 @@ pub const dumps = ${list}
 // one, to embed every dump in database/schema, so the next build of the
 // binary carries the dump that schema:dump just wrote.
 fn (a &Application) embed_dumps() ! {
-	dir := os.join_path(a.app.root, schema_dir)
+	dir := os.join_path(a.app.config.app.base_path, schema_dir)
 	list := os.join_path(dir, 'schema.v')
 	if !os.exists(list) {
 		return
@@ -413,7 +413,7 @@ fn (a &Application) embed_dumps() ! {
 // prune_migrations deletes every migration file, and empties the list in
 // migrations.v so the module still builds. It returns how many it deleted.
 fn (a &Application) prune_migrations() !int {
-	dir := os.join_path(a.app.root, 'database', 'migrations')
+	dir := os.join_path(a.app.config.app.base_path, 'database', 'migrations')
 	list := os.join_path(dir, 'migrations.v')
 	mut emptied := ''
 	if os.exists(list) {
@@ -460,7 +460,7 @@ fn (mut a Application) database_command_run(name string, base context.Context, m
 		if c.has_option('create') && c.has_option('table') {
 			return error("argument `--create` can't be used with `--table`")
 		}
-		path := make_migration(a.app.root, c.args[0], c.option('create', ''), c.option('table',
+		path := make_migration(a.app.config.app.base_path, c.args[0], c.option('create', ''), c.option('table',
 			''), time.utc())!
 		c.success('Migration created at `${path}`.')
 		return 0
@@ -618,7 +618,7 @@ fn is_migration_file(name string) bool {
 // migrations directory that it doesn't list. A server that has only the
 // binary has no directory, and so none.
 fn (a &Application) unlisted_migrations() []string {
-	mut entries := os.ls(os.join_path(a.app.root, 'database', 'migrations')) or { return []string{} }
+	mut entries := os.ls(os.join_path(a.app.config.app.base_path, 'database', 'migrations')) or { return []string{} }
 	entries.sort()
 	mut unlisted := []string{}
 	for entry in entries {

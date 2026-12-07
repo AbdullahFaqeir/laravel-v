@@ -20,13 +20,102 @@ pub mut:
 	routes    []&Route
 	fallbacks []&Route
 mut:
-	entries          []Entry
-	fallback_entries []Entry
-	names            map[string]string // route name to URI pattern
+	// any_host has the routes without a domain, and hosts those with one:
+	// a domain with fewer parameters first, then in the order of first use.
+	any_host Host
+	hosts    []Host
+	names    map[string]string // route name to URI pattern
+	domains  map[string]string // route name to host pattern
 	public           string            // the public directory, or '' for none
 	// vendor serves packages' files that the public directory doesn't
 	// have.
 	vendor fn (r &web.Request) ?web.Response = unsafe { nil }
+}
+
+// Host is the routes and fallbacks of one domain.
+struct Host {
+	pattern string
+	domain  Domain
+mut:
+	entries          []Entry
+	fallback_entries []Entry
+	prefixes         map[string]bool
+}
+
+// Domain is a host pattern: lowercase labels and {parameters}.
+struct Domain {
+	labels []DomainLabel
+	params []string
+}
+
+struct DomainLabel {
+	text  string
+	param bool
+}
+
+// is_host_label reports whether s can be one label of a host name.
+pub fn is_host_label(s string) bool {
+	return s != '' && s.bytes().all(it.is_letter() || it.is_digit() || it in [`-`, `_`])
+}
+
+fn parse_domain(pattern string) !Domain {
+	mut labels := []DomainLabel{}
+	mut params := []string{}
+	for text in pattern.split('.') {
+		if text.starts_with('{') && text.ends_with('}') {
+			name := text[1..text.len - 1]
+			if !is_name(name) {
+				return error('"${text}" isn\'t a domain parameter: write {name}')
+			}
+			labels << DomainLabel{name, true}
+			params << name
+			continue
+		}
+		if !is_host_label(text) {
+			return error('the domain "${pattern}" must be host labels or {parameters}, without a scheme or a port')
+		}
+		labels << DomainLabel{text.to_lower(), false}
+	}
+	return Domain{labels, params}
+}
+
+// match reports whether a host fits the domain, with its parameters.
+fn (d &Domain) match(host string) ?map[string]string {
+	labels := host.to_lower().split('.')
+	if labels.len != d.labels.len {
+		return none
+	}
+	mut params := map[string]string{}
+	for i, label in d.labels {
+		if label.param && is_host_label(labels[i]) {
+			params[label.text] = labels[i]
+		} else if label.param || label.text != labels[i] {
+			return none
+		}
+	}
+	return params
+}
+
+// host returns the index of the host of a domain pattern in t.hosts, or -1
+// for the routes without one, adding a host the first time.
+fn (mut t Table) host_index(pattern string) !int {
+	if pattern == '' {
+		return -1
+	}
+	for i, known in t.hosts {
+		if known.pattern == pattern {
+			return i
+		}
+	}
+	t.hosts << Host{
+		pattern: pattern
+		domain:  parse_domain(pattern)!
+	}
+	return t.hosts.len - 1
+}
+
+fn (mut t Table) host_at(i int) &Host {
+	return if i < 0 { &t.any_host } else { &t.hosts[i] }
 }
 
 // table returns the table this router registers into.
@@ -51,15 +140,22 @@ pub fn (t &Table) lookup(name string) ?string {
 	return t.names[name] or { return none }
 }
 
+// lookup_domain returns the host pattern of a named route, or '' for a
+// route without a domain.
+pub fn (t &Table) lookup_domain(name string) string {
+	return t.domains[name] or { '' }
+}
+
 // compile checks every route and returns the problems it finds, all at
 // once: a path that doesn't parse, a name used twice, a constraint or a
 // redirect that names a parameter the route lacks, and routes that could
 // answer the same request with neither more specific.
 pub fn (mut t Table) compile() []string {
 	mut problems := []string{}
-	t.entries = []Entry{}
-	t.fallback_entries = []Entry{}
+	t.any_host = Host{}
+	t.hosts = []Host{}
 	t.names = map[string]string{}
+	t.domains = map[string]string{}
 	mut named := map[string]string{}
 	for mut route in t.routes {
 		label := route.label()
@@ -67,8 +163,25 @@ pub fn (mut t Table) compile() []string {
 			problems << 'routing: ${label}: the handler is nil'
 			continue
 		}
-		paths, params := expand(route.uri) or {
+		paths, path_params := expand(route.uri) or {
 			problems << 'routing: ${label}: ${err.msg()}'
+			continue
+		}
+		at := t.host_index(route.scope.domain) or {
+			problems << 'routing: ${label}: ${err.msg()}'
+			continue
+		}
+		mut host := t.host_at(at)
+		mut params := path_params.clone()
+		mut clash := false
+		for name in host.domain.params {
+			if name in path_params {
+				problems << 'routing: ${label}: the parameter "${name}" is in both the domain and the path'
+				clash = true
+			}
+			params << name
+		}
+		if clash {
 			continue
 		}
 		for name in placeholder_names(route.redirect_to) {
@@ -87,12 +200,13 @@ pub fn (mut t Table) compile() []string {
 			} else {
 				named[route.route_name] = label
 				t.names[route.route_name] = route.uri
+				t.domains[route.route_name] = route.scope.domain
 			}
 		}
 		methods := if route.methods.len == 0 { [''] } else { route.methods }
 		for path in paths {
 			for method in methods {
-				t.entries << Entry{
+				host.entries << Entry{
 					method:   method
 					segments: path
 					route:    route
@@ -102,10 +216,55 @@ pub fn (mut t Table) compile() []string {
 		route.pipeline = route.build()
 	}
 	mut reported := map[string]bool{}
-	for i in 0 .. t.entries.len {
-		for j in i + 1 .. t.entries.len {
-			a := t.entries[i]
-			b := t.entries[j]
+	for i in -1 .. t.hosts.len {
+		host := t.host_at(i)
+		problems << conflicts(host.entries, mut reported)
+	}
+	for mut route in t.fallbacks {
+		if route.handler == unsafe { nil } {
+			problems << 'routing: fallback under ${route.scope.prefix}: the handler is nil'
+			continue
+		}
+		paths, _ := expand(join(route.scope.prefix, '/')) or {
+			problems << 'routing: fallback under ${route.scope.prefix}: ${err.msg()}'
+			continue
+		}
+		at := t.host_index(route.scope.domain) or {
+			problems << 'routing: fallback under ${route.scope.prefix}: ${err.msg()}'
+			continue
+		}
+		mut host := t.host_at(at)
+		key := uri_of(paths[0])
+		if key in host.prefixes {
+			continue // the first fallback registered for a prefix answers it
+		}
+		host.prefixes[key] = true
+		host.fallback_entries << Entry{
+			segments: paths[0]
+			route:    route
+		}
+		route.pipeline = route.build()
+	}
+	// Fewer domain parameters first; a stable sort keeps the first use's
+	// order among equals.
+	for i in 1 .. t.hosts.len {
+		mut j := i
+		for j > 0 && t.hosts[j - 1].domain.params.len > t.hosts[j].domain.params.len {
+			t.hosts[j - 1], t.hosts[j] = t.hosts[j], t.hosts[j - 1]
+			j--
+		}
+	}
+	return problems
+}
+
+// conflicts reports routes of one host that could answer the same request
+// with neither more specific.
+fn conflicts(entries []Entry, mut reported map[string]bool) []string {
+	mut problems := []string{}
+	for i in 0 .. entries.len {
+		for j in i + 1 .. entries.len {
+			a := entries[i]
+			b := entries[j]
 			if voidptr(a.route) == voidptr(b.route) {
 				continue
 			}
@@ -126,27 +285,6 @@ pub fn (mut t Table) compile() []string {
 			}
 		}
 	}
-	mut prefixes := map[string]bool{}
-	for mut route in t.fallbacks {
-		if route.handler == unsafe { nil } {
-			problems << 'routing: fallback under ${route.scope.prefix}: the handler is nil'
-			continue
-		}
-		paths, _ := expand(join(route.scope.prefix, '/')) or {
-			problems << 'routing: fallback under ${route.scope.prefix}: ${err.msg()}'
-			continue
-		}
-		key := uri_of(paths[0])
-		if key in prefixes {
-			continue // the first fallback registered for a prefix answers it
-		}
-		prefixes[key] = true
-		t.fallback_entries << Entry{
-			segments: paths[0]
-			route:    route
-		}
-		route.pipeline = route.build()
-	}
 	return problems
 }
 
@@ -161,7 +299,7 @@ fn (route &Route) build() web.Handler {
 		}
 		return handler(mut r)
 	}
-	guarded := route.constrained(web.through(inner, route.stack()))
+	guarded := route.constrained(route.within(web.through(inner, route.stack())))
 	info := route.info()
 	limits := route.scope.limits
 	heads := route.scope.heads.clone()
@@ -248,23 +386,40 @@ fn split_path(raw string) ![]string {
 	return parts
 }
 
-// find picks the most specific route for a method and an escaped path. A
-// GET route also answers HEAD.
+// find picks the most specific route without a domain for a method and
+// an escaped path. A GET route also answers HEAD.
 pub fn (t &Table) find(method string, raw_path string) Found {
 	parts := split_path(raw_path) or {
 		return Found{
 			outcome: .bad_request
 		}
 	}
+	found := find_in(t.any_host.entries, method, parts)
+	if found.outcome != .method_not_allowed {
+		return found
+	}
+	mut allowed := found.allowed.clone()
+	if 'GET' in allowed && 'HEAD' !in allowed {
+		allowed << 'HEAD'
+	}
+	allowed.sort()
+	return Found{
+		outcome: .method_not_allowed
+		allowed: allowed
+		json:    found.json
+	}
+}
+
+fn find_in(entries []Entry, method string, parts []string) Found {
 	mut best := -1
 	mut best_params := map[string]string{}
 	mut allowed := []string{}
 	mut json := false
-	for i, e in t.entries {
+	for i, e in entries {
 		params := match_segments(e.segments, parts) or { continue }
 		if e.method == '' || e.method == method || (method == 'HEAD' && e.method == 'GET') {
-			if best < 0 || combine(compare_methods(e.method, t.entries[best].method), compare_paths(e.segments,
-				t.entries[best].segments)) == .more_specific {
+			if best < 0 || combine(compare_methods(e.method, entries[best].method), compare_paths(e.segments,
+				entries[best].segments)) == .more_specific {
 				best = i
 				best_params = params.clone()
 			}
@@ -278,15 +433,11 @@ pub fn (t &Table) find(method string, raw_path string) Found {
 	if best >= 0 {
 		return Found{
 			outcome: .found
-			route:   t.entries[best].route
+			route:   entries[best].route
 			params:  best_params
 		}
 	}
 	if allowed.len > 0 {
-		if 'GET' in allowed && 'HEAD' !in allowed {
-			allowed << 'HEAD'
-		}
-		allowed.sort()
 		return Found{
 			outcome: .method_not_allowed
 			allowed: allowed
@@ -298,73 +449,113 @@ pub fn (t &Table) find(method string, raw_path string) Found {
 	}
 }
 
-// find_fallback returns the fallback whose prefix holds the path, the
-// longest prefix first, and the rest of the path after the prefix.
-fn (t &Table) find_fallback(raw_path string) ?(&Route, string) {
-	parts := split_path(raw_path) or { return none }
+// find_fallback returns the fallback of a host whose prefix holds the
+// path, the longest prefix first, and the rest of the path after the
+// prefix.
+fn find_fallback(entries []Entry, parts []string) ?(&Route, string) {
 	mut best := -1
-	for i, e in t.fallback_entries {
+	for i, e in entries {
 		if e.segments.len > parts.len {
 			continue
 		}
 		_ := match_segments(e.segments, parts[..e.segments.len]) or { continue }
-		if best < 0 || e.segments.len > t.fallback_entries[best].segments.len {
+		if best < 0 || e.segments.len > entries[best].segments.len {
 			best = i
 		}
 	}
 	if best < 0 {
 		return none
 	}
-	e := t.fallback_entries[best]
+	e := entries[best]
 	return e.route, parts[e.segments.len..].join('/')
+}
+
+// HostMatch is a host whose domain fits a request's, with the domain's
+// parameters.
+struct HostMatch {
+	host   &Host = unsafe { nil }
+	params map[string]string
 }
 
 // dispatch answers a request: the matching route, a 405 when the path has
 // routes for other methods, a file from the public directory, the
 // fallback route, or a 404.
 pub fn (t &Table) dispatch(mut r web.Request) web.Response {
-	found := t.find(r.method, r.raw_path)
-	match found.outcome {
-		.found {
-			r.set_path_values(found.params)
-			run := found.route.pipeline
-			return run(mut r)
-		}
-		.bad_request {
-			return web.abort(400)
-		}
-		.method_not_allowed {
-			allow := found.allowed.join(', ')
-			if r.method == 'OPTIONS' {
-				return web.no_content().with_status(200).with_header('Allow', allow)
-			}
-			r.set_route(web.Route{
-				json: found.json
-			})
-			return web.fail(web.HttpError{
-				status:  405
-				headers: {
-					'Allow': allow
-				}
-			})
-		}
-		.not_found {
-			if res := t.file(r) {
-				return res
-			}
-			if t.vendor != unsafe { nil } {
-				if res := t.vendor(r) {
-					return res
-				}
-			}
-			if route, rest := t.find_fallback(r.raw_path) {
-				r.set_path_value('fallback', rest)
-				run := route.pipeline
-				return run(mut r)
-			}
-			return web.abort(404)
+	parts := split_path(r.raw_path) or { return web.abort(400) }
+	hostname := r.hostname()
+	mut hosts := []HostMatch{}
+	for i in 0 .. t.hosts.len {
+		if params := t.hosts[i].domain.match(hostname) {
+			hosts << HostMatch{&t.hosts[i], params}
 		}
 	}
+	hosts << HostMatch{
+		host: &t.any_host
+	}
+	mut allowed := []string{}
+	mut json := false
+	for h in hosts {
+		found := find_in(h.host.entries, r.method, parts)
+		match found.outcome {
+			.found {
+				for name, value in h.params {
+					r.set_path_value(name, value)
+				}
+				for name, value in found.params {
+					r.set_path_value(name, value)
+				}
+				run := found.route.pipeline
+				return run(mut r)
+			}
+			.method_not_allowed {
+				for method in found.allowed {
+					if method !in allowed {
+						allowed << method
+					}
+				}
+				json = json || found.json
+			}
+			else {}
+		}
+	}
+	if allowed.len > 0 {
+		if 'GET' in allowed && 'HEAD' !in allowed {
+			allowed << 'HEAD'
+		}
+		allowed.sort()
+		allow := allowed.join(', ')
+		if r.method == 'OPTIONS' {
+			return web.no_content().with_status(200).with_header('Allow', allow)
+		}
+		r.set_route(web.Route{
+			json: json
+		})
+		return web.fail(web.HttpError{
+			status:  405
+			headers: {
+				'Allow': allow
+			}
+		})
+	}
+	if res := t.file(r) {
+		return res
+	}
+	if t.vendor != unsafe { nil } {
+		if res := t.vendor(r) {
+			return res
+		}
+	}
+	for h in hosts {
+		if route, rest := find_fallback(h.host.fallback_entries, parts) {
+			for name, value in h.params {
+				r.set_path_value(name, value)
+			}
+			r.set_path_value('fallback', rest)
+			run := route.pipeline
+			return run(mut r)
+		}
+	}
+	return web.abort(404)
 }
 
 // file answers a GET request with a file from the public directory. A

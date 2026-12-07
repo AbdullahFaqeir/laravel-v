@@ -35,6 +35,9 @@ fn (a &Application) list_routes(mut c console.Console, filter RouteFilter, as_js
 	for route in a.table.routes {
 		routes << route.info()
 	}
+	for route in a.table.fallbacks {
+		routes << route.info()
+	}
 	rows := routes.filter(filter.keeps(it))
 	if as_json {
 		mut b := strings.new_builder(256)
@@ -43,7 +46,7 @@ fn (a &Application) list_routes(mut c console.Console, filter RouteFilter, as_js
 			if i > 0 {
 				b.write_u8(`,`)
 			}
-			b.write_string('{"domain":"","methods":${json_strings(row.methods)},"uri":${jsontext.encode(row.uri)!},"name":${jsontext.encode(row.name)!},"handler":${jsontext.encode(row.handler)!},"middleware":${json_strings(row.middleware)}}')
+			b.write_string('{"domain":${jsontext.encode(row.domain)!},"methods":${json_strings(row.methods)},"uri":${jsontext.encode(row.uri)!},"name":${jsontext.encode(row.name)!},"handler":${jsontext.encode(row.handler)!},"middleware":${json_strings(row.middleware)}}')
 		}
 		b.write_u8(`]`)
 		c.line(b.str())
@@ -53,8 +56,13 @@ fn (a &Application) list_routes(mut c console.Console, filter RouteFilter, as_js
 		c.info('No routes found.')
 		return
 	}
+	domains := rows.any(it.domain != '')
 	names := rows.any(it.name != '')
-	mut headers := ['Method', 'URI']
+	mut headers := ['Method']
+	if domains {
+		headers << 'Domain'
+	}
+	headers << 'URI'
 	if names {
 		headers << 'Name'
 	}
@@ -62,7 +70,11 @@ fn (a &Application) list_routes(mut c console.Console, filter RouteFilter, as_js
 	mut cells := [][]string{}
 	for row in rows {
 		methods := if row.methods.len > 0 { row.methods.join('|') } else { 'ANY' }
-		mut cell := [c.paint(.accent, methods), row.uri]
+		mut cell := [c.paint(.accent, methods)]
+		if domains {
+			cell << row.domain
+		}
+		cell << row.uri
 		if names {
 			cell << row.name
 		}

@@ -547,13 +547,41 @@ pub fn transaction_with_attempts(ctx context.Context, attempts int, work fn (ctx
 	}
 	for attempt in 1 .. tries + 1 {
 		transaction(ctx, work) or {
-			if attempt < tries && failure_of(err) in [.deadlock, .lock_timeout] {
+			if attempt < tries && retries_after(ctx, err) {
 				continue
 			}
 			return err
 		}
 		return
 	}
+}
+
+// retries_after reports whether a transaction that failed with err runs
+// again: after a deadlock or a lock wait that timed out, while its
+// context goes on.
+fn retries_after(ctx context.Context, err IError) bool {
+	mut c := ctx
+	return failure_of(err) in [.deadlock, .lock_timeout] && c.err() is none
+}
+
+// transaction_value_with_attempts runs work in a transaction like
+// db.transaction_value, and runs it again after a deadlock or a lock wait
+// that timed out, as db.transaction_with_attempts does.
+pub fn transaction_value_with_attempts[T](ctx context.Context, attempts int, work fn (ctx context.Context) !T) !T {
+	mut tries := if attempts < 1 { 1 } else { attempts }
+	if in_transaction(ctx) {
+		tries = 1
+	}
+	for _ in 1 .. tries {
+		value := transaction_value[T](ctx, work) or {
+			if retries_after(ctx, err) {
+				continue
+			}
+			return err
+		}
+		return value
+	}
+	return transaction_value[T](ctx, work)
 }
 
 // in_transaction reports whether a context's queries run in a transaction.

@@ -28,6 +28,8 @@ pub fn (a &Application) handle(mut r web.Request) web.Response {
 	r.ctx = log.with_request_id(db.track_writes(a.base), r.id)
 	mut span := a.start_request_span(mut r, started)
 	a.proxies.apply(mut r)
+	// The request's URLs start at the scheme and host it arrived at.
+	r.ctx = foundation.with_url_root(r.ctx, r.root())
 	if served := a.serving {
 		r.ctx = with_host(r.ctx, served)
 	}
@@ -111,7 +113,7 @@ fn (a &Application) trim_trailing_slashes(mut r web.Request) {
 	if r.raw_path.len <= 1 || !r.raw_path.ends_with('/') {
 		return
 	}
-	if !r.path.contains('..') && os.is_dir(os.join_path(a.app.root, 'public', r.path.trim('/'))) {
+	if !r.path.contains('..') && os.is_dir(a.app.config.app.public_path(r.path.trim('/'))) {
 		return
 	}
 	r.raw_path = r.raw_path.trim_right('/')

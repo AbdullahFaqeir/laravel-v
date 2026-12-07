@@ -14,9 +14,34 @@ import laravel.vite
 
 pub const version = '0.1.0'
 
-// RouteLookup returns the URI pattern of a named route, such as
-// `/users/{user}` for `users.show`.
-pub type RouteLookup = fn (name string) ?string
+// RouteLookup returns a named route's patterns, such as `/users/{user}`
+// for `users.show`.
+pub type RouteLookup = fn (name string) ?NamedRoute
+
+// NamedRoute is a named route's path pattern and its host pattern, such as
+// {account}.example.com, or '' when it answers every host.
+pub struct NamedRoute {
+pub:
+	uri    string
+	domain string
+}
+
+// params lists the route's parameters in order: the domain's, then the
+// path's.
+pub fn (route NamedRoute) params() []string {
+	mut parts := []string{}
+	if route.domain != '' {
+		parts << route.domain.split('.')
+	}
+	parts << route.uri.split('/')
+	mut names := []string{}
+	for part in parts {
+		if part.starts_with('{') && part.ends_with('}') {
+			names << part[1..part.len - 1].trim_right('?').trim_string_right('...').all_before(':')
+		}
+	}
+	return names
+}
 
 @[heap]
 pub struct App {
@@ -118,6 +143,24 @@ pub fn (app &App) encrypter() !&crypt.Encrypter {
 pub struct NoServices {}
 
 const app_key = 'laravel.app'
+
+const url_root_key = 'laravel.url_root'
+
+// with_url_root returns a context whose URLs start at root, the scheme and
+// host a request arrived at, in place of APP_URL.
+pub fn with_url_root(parent context.Context, root string) context.Context {
+	return context.with_value(parent, url_root_key, context.Any(root))
+}
+
+// url_root returns the root a context's URLs start at: the request's, or
+// none outside a request, where they start at APP_URL.
+pub fn url_root(ctx context.Context) ?string {
+	v := ctx.value(url_root_key)?
+	if v is string {
+		return v
+	}
+	return none
+}
 
 // with_app returns a context that carries app, its configuration and its
 // service container.

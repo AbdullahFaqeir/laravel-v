@@ -1,6 +1,7 @@
 module config
 
 import context
+import os
 import time
 import laravel.crypt
 
@@ -27,11 +28,36 @@ pub mut:
 	signed_url_ignore []string
 	// cipher is the encryption algorithm, read from APP_CIPHER.
 	cipher crypt.Cipher
+	// base_path is the application's directory, read from APP_BASE_PATH.
+	// The application resolves a relative one against the directory that
+	// holds its .env file, and relative paths such as public and storage
+	// against it.
+	base_path string
 	// cloud reports whether the application runs on Laravel Cloud, read
 	// from LARAVEL_CLOUD. On Cloud it trusts Cloud's proxies, listens
 	// where Cloud expects, and reads DATABASE_URL's credentials as Cloud
 	// writes them.
 	cloud bool
+}
+
+// storage_path joins parts onto the storage directory under base_path,
+// where the application keeps the files it writes:
+//
+//	invoice := cfg.app.storage_path('app', 'invoices', '1234.pdf')
+pub fn (a App) storage_path(parts ...string) string {
+	mut all := ['storage']
+	all << parts
+	return os.join_path(a.base_path, ...all)
+}
+
+// public_path joins parts onto the public directory under base_path,
+// which the application serves as static files:
+//
+//	logo := cfg.app.public_path('images', 'logo.svg')
+pub fn (a App) public_path(parts ...string) string {
+	mut all := ['public']
+	all << parts
+	return os.join_path(a.base_path, ...all)
 }
 
 pub struct Server {
@@ -437,6 +463,7 @@ pub fn from_env(mut env Env) Config {
 			previous_keys: env.list('APP_PREVIOUS_KEYS')
 			signed_url_ignore: env.list('APP_SIGNED_URL_IGNORE')
 			cipher:        env.value('APP_CIPHER', crypt.Cipher.aes_256_cbc, parse_cipher)
+			base_path:     env.string('APP_BASE_PATH', '.')
 			cloud:         cloud
 		}
 		server: Server{

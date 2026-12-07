@@ -43,7 +43,7 @@ fn (a &Application) publish_views(mut c console.Console) ! {
 	for path in names {
 		target := os.join_path(dir, path)
 		display := target.replace(os.path_separator, '/')
-		full := os.join_path(a.app.root, target)
+		full := os.join_path(a.app.config.app.base_path, target)
 		os.mkdir_all(os.dir(full))!
 		if os.exists(full) {
 			c.warn('View `${display}` already exists, so it was left as it is.')

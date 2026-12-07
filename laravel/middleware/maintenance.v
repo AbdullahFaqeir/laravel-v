@@ -31,7 +31,7 @@ pub fn (m PreventRequestsDuringMaintenance) handle(mut r web.Request, next web.N
 	app := foundation.app_from(r.ctx) or { return next(mut r) }
 	// The down file is read on every request, so down and up from another
 	// process take effect at once.
-	mode, problem := maintenance.read(maintenance.path(os.join_path(app.root, 'storage'))) or {
+	mode, problem := maintenance.read(maintenance.path(app.config.app.storage_path())) or {
 		return next(mut r)
 	}
 	if err := problem {

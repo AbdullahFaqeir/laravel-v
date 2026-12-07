@@ -18,8 +18,20 @@ pub:
 	headers map[string]string // sent with the error's response, such as Retry-After
 }
 
+// msg is the error's message, or its status's reason phrase, followed by
+// its cause when it has one and no message, as the Go port's web.Error.
 pub fn (e HttpError) msg() string {
+	if e.message == '' {
+		if cause := e.cause {
+			return reason(e.status) + ': ' + cause.msg()
+		}
+	}
 	return if e.message != '' { e.message } else { reason(e.status) }
+}
+
+// unwrap returns the error's cause, or none.
+pub fn (e HttpError) unwrap() IError {
+	return e.cause or { none }
 }
 
 pub fn (e HttpError) code() int {

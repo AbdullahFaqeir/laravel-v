@@ -38,7 +38,7 @@ fn (a &Application) make_command(mut c console.Console) ! {
 	if file.ends_with('_test') {
 		return error("command name `${name}` can't end in `test`, since V builds a file whose name ends in `_test.v` only for tests")
 	}
-	dir := os.join_path(a.app.root, commands_dir)
+	dir := os.join_path(a.app.config.app.base_path, commands_dir)
 	display := '${commands_dir}/${file}.v'
 	target := os.join_path(dir, file + '.v')
 	if os.exists(target) {
@@ -136,7 +136,7 @@ fn (a &Application) make_job(mut c console.Console) ! {
 	}
 	name := c.args[0]
 	pkg_dir, type_name, file := parse_job_name(name)!
-	base := a.app.root
+	base := a.app.config.app.base_path
 	list_dir := os.join_path(base, jobs_dir)
 	mut entry := 'queue.job[${type_name}]()'
 	mut import_path := ''

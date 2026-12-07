@@ -131,6 +131,58 @@ pub fn (b Builder[T]) to_query() db.Query {
 	return b.q
 }
 
+// column returns a read of one column of the matching models, checked and
+// written with the table as a clause's column is, for the reads whose type
+// a method of Builder can't take:
+//
+//	votes := model.query[Post]().where_eq('user_id', user.id).column('votes').sum[i64](r)!
+//	titles := model.query[Post]().order_by('title').column('title').pluck[string](r)!
+pub fn (b Builder[T]) column(name string) ColumnRead {
+	checked := column_of[T](name)
+	return ColumnRead{
+		q:    if checked.problem != '' { b.q.fail(checked.problem) } else { b.q }
+		name: checked.name
+	}
+}
+
+// ColumnRead reads one column of a model query's rows: see Builder.column.
+pub struct ColumnRead {
+	q    db.Query
+	name string
+}
+
+// sum returns the column's total, 0 when no model matches.
+pub fn (c ColumnRead) sum[V](ctx context.Context) !V {
+	return c.q.sum[V](ctx, c.name)
+}
+
+// avg returns the column's average. No matching model reads NULL, which
+// only a db.Value holds.
+pub fn (c ColumnRead) avg[V](ctx context.Context) !V {
+	return c.q.avg[V](ctx, c.name)
+}
+
+// min returns the column's smallest value: see avg.
+pub fn (c ColumnRead) min[V](ctx context.Context) !V {
+	return c.q.min[V](ctx, c.name)
+}
+
+// max returns the column's largest value: see avg.
+pub fn (c ColumnRead) max[V](ctx context.Context) !V {
+	return c.q.max[V](ctx, c.name)
+}
+
+// value returns the column of the first matching model, or a
+// db.NotFoundError when none matches.
+pub fn (c ColumnRead) value[V](ctx context.Context) !V {
+	return c.q.value[V](ctx, c.name)
+}
+
+// pluck returns the column of every matching model.
+pub fn (c ColumnRead) pluck[V](ctx context.Context) ![]V {
+	return c.q.pluck[V](ctx, c.name)
+}
+
 // select returns a query of the columns named, in place of the model's
 // own, for a read of rows that aren't whole models.
 pub fn (b Builder[T]) select(columns []string) db.Query {

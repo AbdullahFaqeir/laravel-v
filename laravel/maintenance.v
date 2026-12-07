@@ -25,7 +25,7 @@ pub fn is_down_for_maintenance(ctx context.Context) bool {
 }
 
 fn down_file(app &foundation.App) string {
-	return maintenance.path(os.join_path(app.root, 'storage'))
+	return maintenance.path(app.config.app.storage_path())
 }
 
 fn maintenance_builtins() []Builtin {

@@ -68,6 +68,47 @@ pub fn (mut s CacheStore) put(ctx context.Context, key string, value []u8, ttl t
 	s.values.set(ctx, key, value.bytestr(), lifetime(ttl))!
 }
 
+// get_many reads every key in one pipeline and returns their values in
+// the order of keys. A pipeline lets a Redis Cluster split the keys
+// across its nodes, where MGET fails across hash slots.
+pub fn (mut s CacheStore) get_many(ctx context.Context, keys []string) ![]cache.Found {
+	mut commands := [][]string{cap: keys.len}
+	for key in keys {
+		commands << ['GET', key]
+	}
+	replies := s.values.pipeline(ctx, commands)!
+	mut values := []cache.Found{cap: keys.len}
+	for reply in replies {
+		if failed := reply.err {
+			if failed !is NilReply {
+				return failed
+			}
+		}
+		if reply.value is Null {
+			values << cache.Found{}
+			continue
+		}
+		values << cache.Found{
+			value: reply.value.text()!.bytes()
+			found: true
+		}
+	}
+	return values
+}
+
+// put_many stores every value in one pipeline, each expiring after ttl.
+pub fn (mut s CacheStore) put_many(ctx context.Context, values map[string][]u8, ttl time.Duration) ! {
+	mut commands := [][]string{cap: values.len}
+	for key, value in values {
+		commands << set_command(key, value.bytestr(), ttl: lifetime(ttl))
+	}
+	for reply in s.values.pipeline(ctx, commands)! {
+		if failed := reply.err {
+			return failed
+		}
+	}
+}
+
 pub fn (mut s CacheStore) compare_and_swap(ctx context.Context, key string, old ?[]u8, value []u8, ttl time.Duration) !bool {
 	mut compare := '0'
 	mut previous := ''

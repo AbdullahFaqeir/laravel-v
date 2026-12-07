@@ -33,7 +33,7 @@ fn file_response(path string, kind string, name string) Response {
 		mut full := path
 		if !os.is_abs_path(full) {
 			if app := foundation.app_from(r.ctx) {
-				full = os.join_path(app.root, full)
+				full = os.join_path(app.config.app.base_path, full)
 			}
 		}
 		if !os.is_file(full) {

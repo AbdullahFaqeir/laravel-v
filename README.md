@@ -521,8 +521,10 @@ Where models differ from the Go port's:
   be written inside a model query's chain (`db.raw(...)`,
   `db.table('x').select('id')`): put its result in a variable first.
 - Sums and other aggregates, `pluck` and `value` are read through
-  `to_query()`: `model.query[Post]().to_query().sum[i64](r, 'votes')!`. A
-  method of a generic struct can't take a type of its own.
+  `column`, which checks the column and writes it with the table as the
+  Go port's builder does: `model.query[Post]().column('votes').sum[i64](r)!`.
+  A method of a generic struct can't take a type of its own.
+  `to_query()` gives the plain query.
 - A column that a model's query doesn't have is an error when the query
   runs, where the Go port stops the program when the clause is written.
 - A method named like a hook with other parameters is an ordinary method
@@ -2207,6 +2209,36 @@ take `answer` and `signal`, and a recording client keeps the mistakes
 of the script (a question asked out of order, an answer left over, a
 signal not received). The Go port's command tests are ported.
 
+## Phase 6 gate: the rest of the gate
+
+- Routing: `resource` and `singleton` register the conventional routes,
+  `domain('{account}.example.com')` routes by host (more specific domains
+  first, the domain's parameters read with `path_value`), `timeout` limits
+  a router's or a route's time to answer (30 seconds by default, a 503
+  past it, the request's context ended with the cause), `static` serves a
+  directory, and `handle('POST /path', h)` mounts a handler that reads the
+  body itself. `route:list` shows domains and fallbacks. A path under the
+  API prefix that no route answers is a JSON 404 from the API group's own
+  fallback, after any of the application's. `web.within` is the Go port's
+  `Handler.Within`.
+- URLs built in a request start at the scheme and host the request
+  arrived at, and at APP_URL elsewhere, as the Go port's request scope; a
+  named route with a domain is built on that host, and signatures verify
+  against the same root.
+- `APP_BASE_PATH` (relative to the directory of `.env`) is where public,
+  storage, views, migrations, logs and the rest resolve;
+  `cfg.app.public_path(...)` and `cfg.app.storage_path(...)` join onto it.
+- Redis: `publish`, `subscribe` and `psubscribe` (a subscription on a
+  connection of its own that connects again and subscribes again when it
+  is lost), hashes, lists, sets and sorted sets (`zadd`,
+  `zrange_by_score` with `ZRangeBy` and the others). The Redis cache store
+  is a `cache.ManyStore`, so `many` and `put_many` take one round trip.
+- `db.transaction_value_with_attempts`, and a transaction that retries
+  stops when its context ends.
+- `HttpError`'s message carries its cause when it has no message of its
+  own ("Service Unavailable: routing: GET /quick took longer than 1ms to
+  answer"), and `unwrap` returns it.
+
 ## Differences from the Go port
 
 A few things differ, because of what V allows:
@@ -2420,5 +2452,23 @@ A few things differ, because of what V allows:
   or an Inertia page, and middleware by its short type name (there is
   no fuller name at `-vv`). A signal prints by Go's names through
   `console.signal_name`.
+
+- Handlers run on a thread of their own under a route's timeout, as Go
+  runs them on a goroutine; the request is a copy until the handler
+  answers in time. A request's context in `web.within` ends with the
+  timeout's cause as its `err()`. Go's `Handle` takes an `http.Handler`;
+  V's takes a `web.Handler` that reads `r.body` itself.
+- `zadd` takes a list of members where go-redis takes them variadic: V
+  drops a method whose variadic parameter is a struct. The Redis client
+  has typed methods for the common commands; `do` runs any other.
+- `db.Query.chunk`'s callback forms are `row_pages` and `row_pages_by_id`
+  (pages of rows a caller turns into values), and the paginators' are
+  `paginate_with`, `simple_paginate_with` and `cursor_paginate_with`.
+  `WithMorphs` and `WhereGroupOn` aren't needed: a V morph is a sum type,
+  not a runtime registry. Mail's `AttachFS` is `attach_files`, `IsText` is
+  the `mail_text` view global, and queued mail goes through the
+  application's queue rather than a `QueueFunc`. Pagination's `NewSimple`
+  and `Map` are `simple` and `transform`; `NewSequence` is `sequence`;
+  `FakeDisk` is `Setup.fake_disks`.
 
 Notes about the V compiler found along the way are in `spikes/README.md`.

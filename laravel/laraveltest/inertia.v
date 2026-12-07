@@ -195,7 +195,7 @@ pub fn (t TestResponse) assert_inertia(component string) TestResponse {
 	if isnil(t.client) || isnil(t.client.app) || isnil(t.client.app.app) {
 		return t
 	}
-	pages := os.join_path(t.client.app.app.root, 'resources', 'js', 'pages')
+	pages := os.join_path(t.client.app.app.config.app.base_path, 'resources', 'js', 'pages')
 	if !os.is_dir(pages) {
 		return t
 	}

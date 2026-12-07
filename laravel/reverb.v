@@ -43,7 +43,7 @@ fn (mut a Application) reverb_start(ctx context.Context, mut c console.Console) 
 	mut scheme := 'ws'
 	listener := if settings.tls_certificate != '' {
 		scheme = 'wss'
-		tls := reverb.tls_config(settings.tls_certificate, settings.tls_key, a.app.root)!
+		tls := reverb.tls_config(settings.tls_certificate, settings.tls_key, a.app.config.app.base_path)!
 		reverb.Acceptor(reverb.listen_tls(address, tls) or {
 			return error('failed to listen on `${address}`: ${err.msg()}')
 		})

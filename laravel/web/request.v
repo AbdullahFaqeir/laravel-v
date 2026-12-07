@@ -17,7 +17,10 @@ import laravel.validation
 // Route describes the route that matched a request.
 pub struct Route {
 pub:
-	name       string
+	name string
+	// domain is the route's host pattern, such as {account}.example.com,
+	// or '' when it answers every host.
+	domain     string
 	uri        string
 	methods    []string
 	middleware []string // the route's middleware, outermost first

@@ -21,8 +21,9 @@ fn route_helper(mut state jinja.State, args []jinja.Value) !jinja.Value {
 		return jinja.new_error(.invalid_operation, 'urls: no route is named "${name}"')
 	}
 	lookup := app.routes
-	pattern := lookup(name) or { return jinja.new_error(.invalid_operation, 'urls: no route is named "${name}"') }
-	placeholders := placeholders_of(pattern)
+	named := lookup(name) or { return jinja.new_error(.invalid_operation, 'urls: no route is named "${name}"') }
+	mut placeholders := placeholders_of(named.domain.replace('.', '/'))
+	placeholders << placeholders_of(named.uri)
 	mut params := urls.Params{}
 	values := positional[1..]
 	if values.len > placeholders.len {

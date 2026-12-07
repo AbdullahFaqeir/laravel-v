@@ -35,8 +35,11 @@ fn signer(s Signer) context.Context {
 				signed_url_ignore: s.ignore
 			}
 		}
-		routes: fn [routes] (name string) ?string {
-			return routes[name] or { return none }
+		routes: fn [routes] (name string) ?foundation.NamedRoute {
+			uri := routes[name] or { return none }
+			return foundation.NamedRoute{
+				uri: uri
+			}
 		}
 	}
 	mut clock := date.new_clock()
