@@ -1,6 +1,7 @@
 module laravel
 
 import crypto.rand
+import net.urllib
 import os
 import time
 import laravel.broadcast
@@ -109,6 +110,10 @@ fn reload_response() web.Response {
 
 // trim_trailing_slashes makes /users/ reach the route for /users. A
 // directory in public/ keeps its slash, so its index.html is served.
+//
+// The slashes are trimmed from the path as it was sent, and the decoded
+// path is decoded from that again, as the Go port does, so an encoded
+// slash that ends a parameter, as in /users/a%2F/, stays part of it.
 fn (a &Application) trim_trailing_slashes(mut r web.Request) {
 	if r.raw_path.len <= 1 || !r.raw_path.ends_with('/') {
 		return
@@ -120,10 +125,7 @@ fn (a &Application) trim_trailing_slashes(mut r web.Request) {
 	if r.raw_path == '' {
 		r.raw_path = '/'
 	}
-	r.path = r.path.trim_right('/')
-	if r.path == '' {
-		r.path = '/'
-	}
+	r.path = urllib.path_unescape(r.raw_path) or { r.raw_path }
 }
 
 // is_reasonable_id reports whether an ID from a header is 1 to 128

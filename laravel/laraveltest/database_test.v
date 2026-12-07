@@ -251,8 +251,9 @@ fn test_pagination_reads_the_page_from_the_request() {
 	// request's query string.
 	assert body.contains('"next_page_url":"https://demo.test/api/subscribers?page=3"')
 	assert body.contains('"path":"https://demo.test/api/subscribers"')
+	// web.json escapes & as Go's json.Marshal does.
 	kept := c.get('/api/subscribers/kept?page=2&sort=new').body()
-	assert kept.contains('"next_page_url":"https://demo.test/api/subscribers/kept?sort=new&page=3"')
+	assert kept.contains('"next_page_url":"https://demo.test/api/subscribers/kept?sort=new\\u0026page=3"')
 	feed := c.get('/api/subscribers/feed')
 	feed.assert_ok()
 	first := feed.body()

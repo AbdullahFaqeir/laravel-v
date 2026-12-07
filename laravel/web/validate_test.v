@@ -3038,3 +3038,30 @@ fn test_bind_fills_a_map_of_values() {
 	assert res.status == 200, res.body
 	assert res.body == '{"k":"v"}'
 }
+
+// Ported from the Go port's TestDeeplyNestedBracketKeysAreDropped: a
+// multipart form keeps text fields and files up to 64 bracket levels.
+fn test_multipart_fields_and_files_nested_too_deep_are_dropped() {
+	h := fn (mut r Request) Response {
+		r.parse_input() or { return fail(err) }
+		mut names := r.data().keys()
+		names.sort()
+		mut files := r.input.files.keys()
+		files.sort()
+		return Response{
+			body: '${names.join(',')} ${files.join(',')}'
+		}
+	}
+	res := upload(h, '/', [['ok' + '[a]'.repeat(64), '1'], ['deep' + '[a]'.repeat(65), '1'],
+		['name', 'Taylor']], [TestFile{
+		field:   'file_ok' + '[a]'.repeat(64)
+		name:    'ok.txt'
+		content: 'ok'
+	}, TestFile{
+		field:   'file_deep' + '[a]'.repeat(65)
+		name:    'deep.txt'
+		content: 'deep'
+	}])
+	assert res.status == 200, res.body
+	assert res.body == 'name,ok /file_ok' + '/a'.repeat(64)
+}

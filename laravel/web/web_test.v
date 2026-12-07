@@ -270,3 +270,13 @@ fn test_json_writes_as_go_s_json_marshal() {
 	failed := json(math.nan())
 	assert failed.err or { error('') }.msg() == 'web: encoding a JSON response: json: unsupported value: NaN'
 }
+
+// Ported from the Go port's TestDeeplyNestedBracketKeysAreDropped: the
+// query string keeps keys up to 64 bracket levels, as the body does.
+fn test_the_query_string_drops_keys_nested_too_deep() {
+	query := 'ok${'%5Ba%5D'.repeat(64)}=1&deep${'%5Ba%5D'.repeat(65)}=1&empty${'%5B%5D'.repeat(65)}=1&name=Taylor'
+	mut r := new_request('GET', '/?${query}')
+	mut names := r.query_data()!.keys()
+	names.sort()
+	assert names == ['name', 'ok']
+}
