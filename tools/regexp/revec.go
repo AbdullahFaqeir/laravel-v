@@ -107,7 +107,8 @@ func main() {
 	defer out.Flush()
 
 	// Go's own regexp tests: every string literal, as a pattern.
-	src := "/home/claude/refs/goroot/src/regexp/"
+	// GOROOT names a Go 1.27 source tree.
+	src := os.Getenv("GOROOT") + "/src/regexp/"
 	var lits []string
 	for _, name := range []string{"syntax/parse_test.go", "syntax/simplify_test.go", "syntax/prog_test.go", "find_test.go", "all_test.go", "exec_test.go", "onepass_test.go"} {
 		lits = append(lits, literals(src+name)...)

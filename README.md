@@ -121,14 +121,14 @@ change ports behaviour from the Go or Rust port, port its tests too.
 
 ## Security Vulnerabilities
 
-If you discover a security vulnerability, please report it privately to
-the repository's maintainers rather than in a public issue.
+If you discover a security vulnerability within Laravel V, please send an
+e-mail to Abdullah Al-Faqeir via [abdullah@devloops.net](mailto:abdullah@devloops.net)
+rather than opening a public issue. All security vulnerabilities will be
+promptly addressed.
 
 ## License
 
-The repository has no license file of its own yet. What it takes from
-other projects keeps their licenses, in the files beside it:
-`laravel/fasthttp/LICENSE`, `laravel/mimetype/LICENSE`,
-`laravel/jinja/testdata/LICENSE` (MiniJinja's test data),
-`laravel/console/TAILWIND-LICENSE.txt` (the Tailwind palette) and the
-licenses of the Unicode tables in `tools/jinja/`.
+Laravel V is open-sourced software licensed under the [MIT license](LICENSE.md).
+
+It is a port of Laravel and of other open-source projects, whose parts
+keep their own licenses: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

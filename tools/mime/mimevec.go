@@ -104,7 +104,8 @@ func main() {
 	w := bufio.NewWriter(f)
 	defer w.Flush()
 	r := rand.New(rand.NewSource(1027))
-	src := "/home/claude/refs/goroot/src/mime/"
+	// GOROOT names a Go 1.27 source tree, whose tests supply the strings.
+	src := os.Getenv("GOROOT") + "/src/mime/"
 	seen := map[string]bool{}
 	m := func(v string) {
 		if seen[v] {

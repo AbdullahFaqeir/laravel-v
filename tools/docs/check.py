@@ -11,11 +11,14 @@ the attributes it puts on a field must be ones the framework reads.
 """
 import os
 import re
+import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FRAMEWORK = os.path.join(ROOT, 'laravel')
-VLIB = os.environ.get('VLIB', '/home/claude/refs/vlang-src/vlib')
+# VLIB names V's standard library; by default, the vlib beside the `v` on PATH.
+VLIB = os.environ.get('VLIB') or os.path.join(
+    os.path.dirname(os.path.realpath(shutil.which('v') or 'v')), 'vlib')
 
 
 def sources(directory, recursive=False):
