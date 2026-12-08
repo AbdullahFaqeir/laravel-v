@@ -1,3 +1,5 @@
+<p align="center"><img src="art/banner.svg" width="100%" alt="Expressive web apps, compiled to native code"></p>
+
 <p align="center"><strong>Laravel for V</strong></p>
 
 <p align="center">
